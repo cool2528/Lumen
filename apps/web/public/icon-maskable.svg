@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="lumenStrokeM" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="55%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+    <radialGradient id="lumenDotM" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="55%" stop-color="#67e8f9" />
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- maskable：整块底色铺满，主体缩进到 80% 安全区 -->
+  <rect width="512" height="512" fill="#0a1020" />
+
+  <g transform="translate(256 256) scale(0.78) translate(-256 -256)">
+    <path
+      d="M186 130 V 332 H 340"
+      fill="none"
+      stroke="url(#lumenStrokeM)"
+      stroke-width="46"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="372" cy="180" r="46" fill="url(#lumenDotM)" />
+    <circle cx="372" cy="180" r="14" fill="#e0f2fe" />
+  </g>
+</svg>

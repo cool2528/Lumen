@@ -1,0 +1,39 @@
+{
+  "name": "lumen",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lumen 流明 — 跨平台局域网 / 互联网文件快传与即时聊天",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @lumen/server",
+    "dev:web": "npm run dev -w @lumen/web",
+    "dev:worker": "npm run dev -w @lumen/worker",
+    "build": "npm run build -w @lumen/web && npm run build -w @lumen/server",
+    "build:web": "npm run build -w @lumen/web",
+    "build:server": "npm run build -w @lumen/server",
+    "start": "npm run start -w @lumen/server",
+    "serve": "npm run build && npm run start",
+    "typecheck": "npm run typecheck -w @lumen/web && npm run typecheck -w @lumen/server",
+    "deploy:worker": "npm run build:web && npm run deploy -w @lumen/worker",
+    "desktop": "npm run dev -w @lumen/desktop",
+    "desktop:pack": "npm run build && npm run pack -w @lumen/desktop",
+    "mobile:add": "npm run build:web && npx cap sync",
+    "mobile:android": "npx cap open android",
+    "mobile:ios": "npx cap open ios",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "allowScripts": {
+    "esbuild@0.24.2": true,
+    "esbuild@0.28.2": true,
+    "esbuild@0.21.5": true,
+    "workerd@1.20261127.1": true,
+    "electron@33.4.11": true
+  }
+}

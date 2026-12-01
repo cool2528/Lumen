@@ -1,0 +1,227 @@
+# Lumen 流明
+
+跨平台局域网 / 互联网文件快传与即时聊天。同一套前端，四种运行形态：
+
+| 形态 | 平台 | 传输通道 |
+|------|------|----------|
+| **PWA** | 手机 / 平板 / 桌面浏览器 | 局域网直连 或 Cloudflare |
+| **本地服务** | Windows / macOS / Linux | 局域网满速 + 服务端中转 |
+| **Electron 桌面端** | Windows / macOS / Linux | 内置服务 + 托盘常驻 |
+| **Capacitor 原生端** | Android / iOS | 可上架应用商店 |
+
+## 核心能力
+
+- **三层传输策略**：小图内嵌 → 点对点直连（WebRTC DataChannel）→ 服务端 / R2 中转兜底。局域网内 P2P 可跑满带宽，不经过服务器。
+- **实时聊天**：基于 WebSocket 的房间广播 + 输入状态 + 历史消息 + 系统通知。
+- **扫码配对**：房间二维码 + 邀请链接，手机扫一扫即加入。
+- **移动端友好**：响应式触屏布局、相机直传、系统分享面板接收文件、PWA 可安装到桌面。
+- **零公网 IP**：Cloudflare Tunnel 免费内网穿透，或部署到 Cloudflare Workers 边缘节点。
+- **完全免费**：所有依赖的服务免费额度足够个人 / 小团队。
+
+---
+
+## 5 分钟跑起来
+
+### 前置要求
+
+- Node.js 18+（推荐 20 / 22 / 24）
+- npm 10+（Node 24 自带 npm 12）
+
+### 一键启动
+
+```bash
+cd lumen
+npm install
+npm run serve       # 构建前端 + 启动本地服务端
+```
+
+启动后终端会打印：
+
+```
+  ╭─────────────────────────────────────────────╮
+  │  LUMEN 流明 · 局域网快传 & 聊天              │
+  ╰─────────────────────────────────────────────╯
+
+  本机      http://localhost:8787
+  局域网    http://192.168.1.23:8787
+  数据目录  ./data
+```
+
+**手机与电脑连同一个 WiFi，浏览器打开「局域网」地址即可**。两边输入同一个房间号（或扫码）就能互传。
+
+### 开发模式（热重载）
+
+```bash
+# 终端 1：服务端
+npm run dev
+
+# 终端 2：前端（http://localhost:5173，手机可用局域网 IP 访问）
+npm run dev:web
+```
+
+前端 Vite 开发服务器把 `/api` 和 `/ws` 代理到 8787 端口，无需改代码。
+
+---
+
+## 部署到互联网（Cloudflare 免费层）
+
+### 方案 A：Workers 边缘部署（推荐）
+
+```bash
+# 1. 登录 Cloudflare
+npx wrangler login
+
+# 2. 创建 R2 存储桶（中转文件）
+npx wrangler r2 bucket create lumen-files
+
+# 3. 构建前端 + 部署
+npm run deploy:worker
+```
+
+部署完成后会得到一个 `https://lumen.<your-subdomain>.workers.dev` 地址，全球可访问，手机浏览器直接打开即可。
+
+**免费额度**：Workers 10 万请求/天 · Durable Objects 1 万请求/天 · R2 10GB 存储 + 零出站流量费。个人使用极难触达上限。
+
+### 方案 B：Cloudflare Tunnel（保留本地服务）
+
+不想把文件放云上？用 Tunnel 把本地服务安全暴露到公网：
+
+```bash
+# 安装 cloudflared
+winget install Cloudflare.cloudflared          # Windows
+brew install cloudflare/cloudflare/cloudflared # macOS
+
+# 临时公网地址（无需账号）
+cloudflared tunnel --url http://localhost:8787
+
+# 固定域名（需 Cloudflare 账号 + 免费托管域名）
+cloudflared tunnel login
+cloudflared tunnel create lumen
+cloudflared tunnel route dns lumen share.yourdomain.com
+cloudflared tunnel run lumen
+```
+
+### 多机中转 / TURN 服务器
+
+WebRTC 在对称 NAT 下可能直连失败，此时自动回退到 R2 / 服务端中转，功能不受影响。若想强制 P2P，可在 `apps/web/src/lib/rtc.ts` 的 `ICE_SERVERS` 中添加你自己的 TURN 服务器。
+
+---
+
+## 桌面端（Electron）
+
+```bash
+# 开发运行（自动拉起内置服务）
+npm run desktop
+
+# 打包三平台安装包 → release/ 目录
+npm run desktop:pack
+```
+
+产物：
+- Windows：`Lumen 流明 Setup.exe` + 便携版
+- macOS：`Lumen 流明.dmg`（universal）
+- Linux：AppImage + deb
+
+桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。也可设置 `LUMEN_URL` 环境变量直接加载已部署的 Workers 地址。
+
+---
+
+## 移动端（Android / iOS）
+
+### 方式一：PWA（零安装）
+
+手机浏览器打开服务地址 → 菜单 → 「添加到主屏幕」。之后像原生 App 一样全屏运行，支持：
+- 相机直接拍照发送
+- 系统分享面板「分享到 Lumen」
+- 离线 App Shell
+
+### 方式二：Capacitor 原生壳
+
+```bash
+# 首次添加平台
+npm run build:web
+cd apps/mobile
+npx cap add android
+npx cap add ios
+
+# 每次前端改动后
+npx cap sync
+
+# 打开原生 IDE 编译
+npx cap open android    # Android Studio
+npx cap open ios        # Xcode（macOS）
+```
+
+连接云端部署：
+
+```bash
+export LUMEN_SERVER_URL=https://lumen.your-subdomain.workers.dev
+npx cap sync
+```
+
+详见 [apps/mobile/README.md](apps/mobile/README.md)。
+
+---
+
+## 项目结构
+
+```
+lumen/
+├── packages/shared/       协议与公共类型（三端共用）
+├── apps/
+│   ├── server/            本地 / 局域网 Node 服务端
+│   │   └── src/
+│   │       ├── index.ts   HTTP + WS + 静态托管
+│   │       ├── rooms.ts   房间 / 广播 / 信令
+│   │       ├── storage.ts 中转文件存储 + Range
+│   │       └── discovery.ts mDNS 服务发现
+│   ├── worker/            Cloudflare Workers + DO + R2
+│   ├── web/               React PWA（移动优先）
+│   │   ├── public/        manifest / sw / 图标
+│   │   └── src/
+│   │       ├── lib/       rtc / useLumen / relay / session
+│   │       └── components/ Gate / ChatView / MessageList / Composer / QrSheet
+│   ├── desktop/           Electron 壳
+│   └── mobile/            Capacitor 配置
+└── scripts/smoke.mjs      端到端冒烟测试
+```
+
+---
+
+## 验证
+
+```bash
+npm run smoke     # 9 项端到端测试：健康接口 / 中转上传下载 / Range / WS 聊天 / 信令 / 静态托管
+```
+
+## GitHub 仓库
+
+- 地址：`https://github.com/cool2528/Lumen.git`
+- CI / 部署 / 打包三大 GitHub Actions 已配置在 `.github/workflows/`
+- 部署所需 Secrets 与步骤见 [DEPLOY.md](DEPLOY.md)
+
+当前结果：**9/9 通过**。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `PORT` | `8787` | 本地服务端口 |
+| `LUMEN_HOST` | `0.0.0.0` | 监听地址 |
+| `LUMEN_DATA` | `./data` | 中转文件目录 |
+| `LUMEN_WEB_DIST` | `../web/dist` | 前端产物目录 |
+| `LUMEN_URL` | — | Electron 直接加载的远程地址 |
+| `LUMEN_SERVER_URL` | — | Capacitor 原生壳加载的远程地址 |
+
+## 安全设计
+
+- 房间号隔离：不同房间的消息、成员、文件互不干扰。
+- 信令定向转发：WebRTC offer/answer 只发给指定 peer，不广播。
+- 路径穿越防护：文件路径经过 `path.resolve` 校验前缀。
+- 上传体积限制：服务端 / Worker 双层限额，超限立即中断。
+- 中转 TTL：默认 24 小时自动清理过期文件。
+- 无第三方追踪：所有数据只经过你自己的服务端或 Cloudflare 账户。
+
+## License
+
+MIT

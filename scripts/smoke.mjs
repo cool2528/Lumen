@@ -1,0 +1,166 @@
+/**
+ * Lumen 端到端冒烟测试
+ *
+ * 启动内置服务端 → 验证健康接口 / 信息接口 / 中转上传下载 /
+ * WebSocket 双客户端聊天与信令转发 → 输出结果 → 自动关闭。
+ *
+ * 用法：node scripts/smoke.mjs [port]
+ */
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.argv[2] || 18991);
+const BASE = `http://127.0.0.1:${PORT}`;
+
+let child = null;
+const results = [];
+
+function check(name, ok, detail = '') {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? '  ✓' : '  ✗'} ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+function httpReq(method, pathname, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      `${BASE}${pathname}`,
+      { method, headers },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      },
+    );
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function waitHealth(tries = 80) {
+  return new Promise((resolve, reject) => {
+    const tick = (n) => {
+      httpReq('GET', '/api/health')
+        .then((r) => (r.status === 200 ? resolve() : retry(n)))
+        .catch(() => retry(n));
+    };
+    const retry = (n) => (n <= 0 ? reject(new Error('健康检查超时')) : setTimeout(() => tick(n - 1), 200));
+    tick(tries);
+  });
+}
+
+async function main() {
+  console.log(`\n  LUMEN 冒烟测试 · ${BASE}\n`);
+
+  // 1. 启动服务端
+  child = spawn(process.execPath, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'apps/server/src/index.ts')], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(PORT), LUMEN_HOST: '127.0.0.1', LUMEN_DATA: path.join(ROOT, 'data-smoke') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stderr.on('data', (d) => process.stderr.write(`[server] ${d}`));
+
+  await waitHealth();
+  check('服务端启动 + /api/health', true);
+
+  // 2. /api/info
+  const info = await httpReq('GET', '/api/info');
+  const infoJson = JSON.parse(info.body.toString());
+  check('/api/info 返回模式与端口', info.status === 200 && infoJson.mode === 'lan' && infoJson.port === PORT);
+
+  // 3. 中转上传
+  const payload = Buffer.from('lumen-relay-smoke-' + Date.now());
+  const up = await httpReq('POST', `/api/upload?name=${encodeURIComponent('smoke.txt')}&mime=text/plain`, payload, {
+    'content-type': 'text/plain',
+  });
+  const upJson = JSON.parse(up.body.toString());
+  check('中转上传', up.status === 200 && !!upJson.url && upJson.size === payload.length, upJson.url);
+
+  // 4. 中转下载
+  const down = await httpReq('GET', upJson.url);
+  check('中转下载内容一致', down.status === 200 && down.body.equals(payload));
+
+  // 5. Range 请求
+  const range = await httpReq('GET', upJson.url, null, { range: 'bytes=0-3' });
+  check('HTTP Range 分片', range.status === 206 && range.body.length === 4);
+
+  // 6. WebSocket 双端聊天 + 信令
+  const WebSocket = (await import('ws')).default;
+  const a = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  const b = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  const got = { welcomeA: false, welcomeB: false, peersA: false, chatB: false, signalB: false };
+  let idA = '';
+  let idB = '';
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('WebSocket 测试超时')), 8000);
+    const maybeDone = () => {
+      if (Object.values(got).every(Boolean)) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    const wire = (ws, label) => {
+      ws.on('message', (raw) => {
+        const m = JSON.parse(raw.toString());
+        if (m.t === 'welcome') {
+          // 服务端在 join 时为无 id 的 peer 自动分配，welcome 中返回最终身份
+          if (label === 'a') {
+            got.welcomeA = true;
+            idA = m.you.id;
+          } else {
+            got.welcomeB = true;
+            idB = m.you.id;
+          }
+        }
+        if (m.t === 'peers' && label === 'a' && m.peers.length === 2) got.peersA = true;
+        if (m.t === 'chat' && label === 'b' && m.record?.text === 'hello-lumen') got.chatB = true;
+        if (m.t === 'signal' && label === 'b' && m.data?.kind === 'offer') got.signalB = true;
+        maybeDone();
+      });
+    };
+    wire(a, 'a');
+    wire(b, 'b');
+    a.on('open', () => a.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '甲' } })));
+    b.on('open', () => setTimeout(() => b.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '乙' } })), 80));
+    a.on('error', reject);
+    b.on('error', reject);
+
+    // 等两边进房后发消息和信令（用 b 在 welcome 中拿到的真实 id）
+    setTimeout(() => {
+      a.send(JSON.stringify({ t: 'chat', kind: 'text', text: 'hello-lumen' }));
+      a.send(JSON.stringify({ t: 'signal', to: idB, data: { kind: 'offer', sdp: 'v=0' } }));
+    }, 350);
+  });
+
+  check('WebSocket 双人入房', got.welcomeA && got.welcomeB && got.peersA);
+  check('聊天广播', got.chatB);
+  check('WebRTC 信令定向转发', got.signalB);
+
+  a.close();
+  b.close();
+
+  // 7. 静态资源（如果已构建）
+  try {
+    const html = await httpReq('GET', '/');
+    check('静态前端可访问', html.status === 200 && html.body.length > 0);
+  } catch {
+    check('静态前端可访问', false, '前端未构建，跳过');
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n  结果：${results.length - failed.length}/${results.length} 通过\n`);
+  if (failed.length) process.exitCode = 1;
+}
+
+main()
+  .catch((err) => {
+    console.error('\n  冒烟测试异常:', err);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    if (child && !child.killed) child.kill('SIGTERM');
+  });

@@ -1,0 +1,41 @@
+# Lumen 流明 · Cloudflare Workers 部署配置
+#
+# 三步上线：
+#   1) wrangler login
+#   2) wrangler r2 bucket create lumen-files
+#   3) npm run build && npm run deploy:worker
+#
+# 免费额度足够个人/小团队：
+#   Workers  10 万请求/天 · Durable Objects 1 万请求/天 · R2 10 GB + 零出站流量费
+
+name = "lumen"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+
+# 前端静态资源（PWA），由 wrangler 直接托管，不再经过 Worker 逻辑
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[durable_objects]
+bindings = [
+  { name = "ROOMS", class_name = "ChatRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["ChatRoom"]
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "lumen-files"
+
+[observability]
+enabled = true
+
+[vars]
+# 中转文件保留秒数（R2 生命周期策略需在控制台另行设置，这里用于展示给客户端）
+RELAY_TTL = "86400"
+# 单文件上限（字节）。免费版 Worker 请求体上限约 100 MB
+MAX_UPLOAD = "104857600"

@@ -1,0 +1,64 @@
+name: Lumen Desktop Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 1.0.1）'
+        required: true
+        default: '1.0.0'
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-lumen
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 打包桌面端 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: pack:win
+            ext: '*.exe'
+          - os: macos-latest
+            script: pack:mac
+            ext: '*.dmg'
+          - os: ubuntu-latest
+            script: pack:linux
+            ext: '*.AppImage'
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建 Web + Server
+        run: npm run build
+
+      - name: 打包 Electron
+        run: npm run ${{ matrix.script }} -w @lumen/desktop
+
+      - name: 上传 Release 资产
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/${{ matrix.ext }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
