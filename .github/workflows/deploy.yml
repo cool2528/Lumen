@@ -119,7 +119,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           if [ $CODE -ne 0 ]; then
-            echo "::error::wrangler deploy 失败（退出码 $CODE），详细输出见本页 Summary。"
+            # 把真实错误压缩成单行写入 annotation（换行用 %0A 转义），API 可直接读取
+            ERR=$(grep -iE "error|✘|permission|authentication|invalid|failed|not found" /tmp/lumen-deploy.log | head -8 | tr '\n' '|' | head -c 900)
+            echo "::error::wrangler 失败(码$CODE): $ERR"
             exit $CODE
           fi
 
