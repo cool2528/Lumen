@@ -4,7 +4,7 @@
  * 启动流程：
  * 本地服务提供 App 界面；聊天默认连接云端，用户也可选择局域网服务。
  */
-import { app, BrowserWindow, Menu, Tray, shell, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, Menu, Tray, shell, dialog, ipcMain, session } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -72,6 +72,21 @@ function normalizeOrigin(value) {
   return url.origin;
 }
 
+function normalizeProxyOrigin(value) {
+  let url;
+  try {
+    url = new URL(String(value).trim());
+  } catch {
+    throw new Error('请输入有效的代理地址，例如 http://127.0.0.1:7890');
+  }
+  const hostIsValid = /^[a-z0-9.-]+$/i.test(url.hostname) || /^\[[0-9a-f:.]+\]$/i.test(url.hostname);
+  if (!['http:', 'https:', 'socks5:'].includes(url.protocol) || !hostIsValid ||
+      url.username || url.password || !['', '/'].includes(url.pathname) || url.search || url.hash) {
+    throw new Error('代理地址需使用 HTTP、HTTPS 或 SOCKS5，且不包含账号密码或路径');
+  }
+  return `${url.protocol}//${url.host}`;
+}
+
 function readConnection() {
   let saved = {};
   try {
@@ -86,7 +101,15 @@ function readConnection() {
   } catch {
     // 无效的旧地址不阻止 App 启动。
   }
-  return { mode: process.env.LUMEN_URL ? 'cloud' : saved.mode === 'lan' ? 'lan' : 'cloud', cloudUrl };
+  let proxyUrl = '';
+  try {
+    if (saved.proxyUrl) proxyUrl = normalizeProxyOrigin(saved.proxyUrl);
+  } catch {
+    // 无效的旧代理配置不阻止 App 启动。
+  }
+  const proxyMode = saved.proxyMode === 'direct' ? 'direct' :
+    saved.proxyMode === 'custom' && proxyUrl ? 'custom' : 'system';
+  return { mode: process.env.LUMEN_URL ? 'cloud' : saved.mode === 'lan' ? 'lan' : 'cloud', cloudUrl, proxyMode, proxyUrl };
 }
 
 function lanAddress() {
@@ -175,9 +198,29 @@ async function stopServer() {
   });
 }
 
+async function applyProxy(settings) {
+  const config = settings.mode === 'lan' || settings.proxyMode === 'direct'
+    ? { mode: 'direct' }
+    : settings.proxyMode === 'custom'
+      ? { mode: 'fixed_servers', proxyRules: settings.proxyUrl, proxyBypassRules: '<local>' }
+      : { mode: 'system' };
+  await session.defaultSession.setProxy(config);
+  // Chromium 可能复用旧连接，关闭连接后新的设置才会立即生效。
+  await session.defaultSession.closeAllConnections();
+}
+
 async function updateConnection(next) {
   if (!next || !['cloud', 'lan'].includes(next.mode)) throw new Error('请选择有效的连接方式');
-  const updated = { mode: next.mode, cloudUrl: next.mode === 'lan' ? connection.cloudUrl : normalizeOrigin(next.cloudUrl) };
+  if (next.mode === 'cloud' && !['system', 'direct', 'custom'].includes(next.proxyMode)) {
+    throw new Error('请选择有效的代理方式');
+  }
+  const updated = {
+    mode: next.mode,
+    cloudUrl: next.mode === 'lan' ? connection.cloudUrl : normalizeOrigin(next.cloudUrl),
+    proxyMode: next.mode === 'lan' ? connection.proxyMode : next.proxyMode,
+    proxyUrl: next.mode === 'cloud' && next.proxyMode === 'custom'
+      ? normalizeProxyOrigin(next.proxyUrl) : connection.proxyUrl,
+  };
   const previous = connection;
   if (updated.mode !== previous.mode) {
     await stopServer();
@@ -189,15 +232,18 @@ async function updateConnection(next) {
       throw err;
     }
   }
+  const proxyChanged = updated.mode !== previous.mode || updated.proxyMode !== previous.proxyMode || updated.proxyUrl !== previous.proxyUrl;
   try {
+    if (proxyChanged) await applyProxy(updated);
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
     fs.writeFileSync(settingsPath, JSON.stringify(updated), { mode: 0o600 });
   } catch (err) {
+    if (proxyChanged) await applyProxy(previous).catch(() => {});
     if (updated.mode !== previous.mode) {
       await stopServer();
       await startServer(previous.mode);
     }
-    throw new Error(`无法保存连接设置：${err.message}`);
+    throw new Error(`无法应用连接设置：${err.message}`);
   }
   connection = updated;
   return connectionInfo();
@@ -316,6 +362,7 @@ function createTray() {
 app.whenReady().then(async () => {
   try {
     const url = await startServer();
+    await applyProxy(connection);
     buildMenu();
     createTray();
     createWindow(url);

@@ -21,6 +21,9 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const [busy, setBusy] = useState(false);
   const [connectionMode, setConnectionMode] = useState<'cloud' | 'lan'>(DESKTOP_CONNECTION?.mode || 'cloud');
   const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || ORIGIN);
+  const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'custom'>(DESKTOP_CONNECTION?.proxyMode || 'system');
+  const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
+  const [proxyExpanded, setProxyExpanded] = useState(DESKTOP_CONNECTION?.proxyMode === 'custom');
   const [serverError, setServerError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -36,7 +39,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const mode = IS_DESKTOP_APP ? connectionMode : info?.mode === 'cloud' ? 'cloud' : info?.mode === 'lan' ? 'lan' : null;
 
   const applyConnection = async () => {
-    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl);
+    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl);
     else if (IS_NATIVE_APP) setServerOrigin(serverUrl);
   };
 
@@ -125,6 +128,34 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
               />
               <span className="field-hint">输入可访问的 Lumen 服务地址，之后可随时修改</span>
             </label>
+          )}
+          {IS_DESKTOP_APP && connectionMode === 'cloud' && (
+            <details className="proxy-settings" open={proxyExpanded} onToggle={(e) => setProxyExpanded(e.currentTarget.open)}>
+              <summary>
+                <span>代理设置</span>
+                <span>{proxyMode === 'custom' ? '自定义代理' : proxyMode === 'direct' ? '不使用代理' : '跟随系统'}</span>
+              </summary>
+              <div className="proxy-fields">
+                <label className="field">
+                  <span className="field-label">代理方式</span>
+                  <select className="input" value={proxyMode} disabled={busy} onChange={(e) => { setProxyMode(e.target.value as typeof proxyMode); setServerError(''); }}>
+                    <option value="system">跟随系统设置</option>
+                    <option value="custom">自定义代理</option>
+                    <option value="direct">不使用代理</option>
+                  </select>
+                </label>
+                {proxyMode === 'custom' && (
+                  <label className="field">
+                    <span className="field-label">代理地址</span>
+                    <input className="input" type="text" value={proxyUrl} disabled={busy}
+                      onChange={(e) => { setProxyUrl(e.target.value); setServerError(''); }}
+                      placeholder="http://127.0.0.1:7890" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+                    <span className="field-hint">支持 HTTP、HTTPS 和 SOCKS5，不支持账号密码</span>
+                  </label>
+                )}
+                <span className="field-hint">代理用于云端聊天和文件中转；文件 P2P 直连不经过代理</span>
+              </div>
+            </details>
           )}
           <label className="field">
             <span className="field-label">你的昵称</span>

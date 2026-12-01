@@ -15,6 +15,8 @@ interface ImportMeta {
 interface LumenDesktopConnection {
   mode: 'cloud' | 'lan';
   cloudUrl: string;
+  proxyMode: 'system' | 'direct' | 'custom';
+  proxyUrl: string;
   localOrigin: string;
   lanOrigin: string | null;
 }
@@ -23,6 +25,6 @@ interface Window {
   lumenDesktop?: {
     isDesktop: boolean;
     connection: LumenDesktopConnection;
-    setConnection: (settings: { mode: 'cloud' | 'lan'; cloudUrl: string }) => Promise<LumenDesktopConnection>;
+    setConnection: (settings: { mode: 'cloud' | 'lan'; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string }) => Promise<LumenDesktopConnection>;
   };
 }

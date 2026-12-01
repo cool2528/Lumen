@@ -32,9 +32,29 @@ export function setServerOrigin(value: string): void {
   localStorage.setItem(SERVER_KEY, ORIGIN);
 }
 
-export async function setDesktopConnection(mode: 'cloud' | 'lan', cloudUrl: string): Promise<void> {
+function normalizeProxyOrigin(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error('请输入有效的代理地址，例如 http://127.0.0.1:7890');
+  }
+  const hostIsValid = /^[a-z0-9.-]+$/i.test(url.hostname) || /^\[[0-9a-f:.]+\]$/i.test(url.hostname);
+  if (!['http:', 'https:', 'socks5:'].includes(url.protocol) || !hostIsValid ||
+      url.username || url.password || !['', '/'].includes(url.pathname) || url.search || url.hash) {
+    throw new Error('代理地址需使用 HTTP、HTTPS 或 SOCKS5，且不包含账号密码或路径');
+  }
+  return `${url.protocol}//${url.host}`;
+}
+
+export async function setDesktopConnection(mode: 'cloud' | 'lan', cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
-  const info = await window.lumenDesktop.setConnection({ mode, cloudUrl: mode === 'cloud' ? normalizeServerOrigin(cloudUrl) : cloudUrl });
+  const info = await window.lumenDesktop.setConnection({
+    mode,
+    cloudUrl: mode === 'cloud' ? normalizeServerOrigin(cloudUrl) : cloudUrl,
+    proxyMode,
+    proxyUrl: mode === 'cloud' && proxyMode === 'custom' ? normalizeProxyOrigin(proxyUrl) : proxyUrl,
+  });
   DESKTOP_CONNECTION = info;
   ORIGIN = info.mode === 'lan' ? info.localOrigin : info.cloudUrl;
   INVITE_ORIGIN = info.mode === 'lan' ? info.lanOrigin : info.cloudUrl;

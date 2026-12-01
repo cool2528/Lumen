@@ -60,7 +60,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-button, input, textarea {
+button, input, textarea, select {
   font: inherit;
   color: inherit;
 }
@@ -152,11 +152,11 @@ a { color: inherit; text-decoration: none; }
 
 .gate {
   position: relative;
-  min-height: 100dvh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   padding: calc(28px + var(--safe-t)) 20px calc(20px + var(--safe-b));
   overflow-y: auto;
   isolation: isolate;
@@ -197,6 +197,7 @@ a { color: inherit; text-decoration: none; }
 .gate-main {
   width: 100%;
   max-width: 460px;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 22px;
@@ -271,6 +272,11 @@ a { color: inherit; text-decoration: none; }
 .connection-option span { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
 .connection-option b { font-size: 13px; color: var(--text); }
 .connection-option small { font-size: 11px; color: var(--text-3); }
+
+.proxy-settings { border: 1px solid var(--line); border-radius: 12px; background: rgba(7, 12, 23, 0.32); }
+.proxy-settings summary { cursor: pointer; padding: 11px 12px; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.proxy-settings summary span:last-child { float: right; color: var(--text-3); font-weight: 400; }
+.proxy-fields { display: flex; flex-direction: column; gap: 12px; padding: 0 12px 12px; }
 
 .field { display: flex; flex-direction: column; gap: 8px; }
 .field-label {
@@ -377,6 +383,7 @@ a { color: inherit; text-decoration: none; }
 .gate-foot {
   width: 100%;
   max-width: 460px;
+  flex: 0 0 auto;
   margin-top: 24px;
   display: flex;
   align-items: center;
