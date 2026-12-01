@@ -11,7 +11,7 @@ type Props = {
   typing: Peer[];
   onRetry: (fileId: string) => void;
   room: string;
-  mode: 'lan' | 'cloud';
+  mode: 'lan' | 'cloud' | 'unknown';
 };
 
 export default function MessageList({
@@ -52,10 +52,10 @@ export default function MessageList({
       <div className="msgs" ref={scroller} onScroll={onScroll}>
         <div className="msgs-inner">
           <div className="room-intro">
-            <div className="room-intro-badge">{mode === 'cloud' ? '☁️ 边缘节点' : '📶 局域网'}</div>
+            <div className="room-intro-badge">{mode === 'cloud' ? '☁️ 云端' : mode === 'lan' ? '📶 局域网' : '连接房间'}</div>
             <h3>房间 {room}</h3>
             <p>
-              发送文件时优先走点对点直连；P2P 无法建立时自动切换{mode === 'cloud' ? ' Cloudflare R2 ' : '服务端'}中转。
+              发送文件时优先走点对点直连；P2P 无法建立时使用服务端中转。
             </p>
           </div>
 

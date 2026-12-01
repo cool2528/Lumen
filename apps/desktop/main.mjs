@@ -2,15 +2,12 @@
  * Lumen Electron 主进程
  *
  * 启动流程：
- *   1. 在随机端口拉起已打包的内置 Node 服务端
- *   2. 等待 /api/health 就绪
- *   3. 创建无边框程度较低的 BrowserWindow，加载 http://127.0.0.1:<port>
- *   4. 托盘常驻 + 关闭时隐藏（可配置）
- *
- * 也支持 LUMEN_URL 环境变量直接加载已部署的 Cloudflare Workers 地址。
+ * 本地服务提供 App 界面；聊天默认连接云端，用户也可选择局域网服务。
  */
-import { app, BrowserWindow, Menu, Tray, shell, dialog } from 'electron';
+import { app, BrowserWindow, Menu, Tray, shell, dialog, ipcMain } from 'electron';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +20,9 @@ let tray = null;
 let serverProc = null;
 let childPort = 0;
 let isQuitting = false;
+const DEFAULT_CLOUD_URL = 'https://glmd.de5.net';
+const settingsPath = path.join(app.getPath('userData'), 'connection.json');
+let connection = readConnection();
 
 const RES_DIR = app.isPackaged
   ? path.join(process.resourcesPath, 'web')
@@ -58,11 +58,63 @@ function waitHealth(port, tries = 60) {
   });
 }
 
-async function startServer() {
-  const target = process.env.LUMEN_URL;
-  if (target) return target.replace(/\/$/, '');
+function normalizeOrigin(value) {
+  let url;
+  try {
+    url = new URL(String(value).trim());
+  } catch {
+    throw new Error('请输入完整的服务器地址，例如 https://example.com');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('请输入完整的服务器地址，例如 https://example.com');
+  }
+  return url.origin;
+}
 
-  childPort = await getPort();
+function readConnection() {
+  let saved = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  } catch {
+    // 首次启动或配置文件损坏时恢复默认值。
+  }
+  if (!saved || typeof saved !== 'object') saved = {};
+  let cloudUrl = DEFAULT_CLOUD_URL;
+  try {
+    cloudUrl = normalizeOrigin(process.env.LUMEN_URL || saved.cloudUrl || DEFAULT_CLOUD_URL);
+  } catch {
+    // 无效的旧地址不阻止 App 启动。
+  }
+  return { mode: process.env.LUMEN_URL ? 'cloud' : saved.mode === 'lan' ? 'lan' : 'cloud', cloudUrl };
+}
+
+function lanAddress() {
+  const candidates = [];
+  for (const [name, addresses] of Object.entries(os.networkInterfaces())) {
+    for (const address of addresses || []) {
+      if (address.family === 'IPv4' && !address.internal && !address.address.startsWith('169.254.')) {
+        const virtual = /^(utun|tun|tap|wg|docker|veth|vmnet|vbox|bridge)/i.test(name);
+        candidates.push({ address: address.address, virtual });
+      }
+    }
+  }
+  candidates.sort((a, b) => Number(a.virtual) - Number(b.virtual));
+  return candidates[0]?.address || null;
+}
+
+function connectionInfo() {
+  const ip = lanAddress();
+  return {
+    ...connection,
+    localOrigin: `http://127.0.0.1:${childPort}`,
+    lanOrigin: ip ? `http://${ip}:${childPort}` : null,
+  };
+}
+
+async function startServer(mode = connection.mode) {
+  if (!childPort) childPort = await getPort();
+
   // 打包后使用 esbuild 预编译的 server.mjs；开发态使用本地构建产物。
   const serverScript = app.isPackaged
     ? path.join(process.resourcesPath, 'server/server.mjs')
@@ -75,7 +127,7 @@ async function startServer() {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(childPort),
-      LUMEN_HOST: '127.0.0.1',
+      LUMEN_HOST: mode === 'lan' ? '0.0.0.0' : '127.0.0.1',
       LUMEN_WEB_DIST: RES_DIR,
       LUMEN_DATA: path.join(app.getPath('userData'), 'relay'),
     },
@@ -85,9 +137,79 @@ async function startServer() {
   serverProc.stdout.on('data', (d) => process.stdout.write(`[lumen-server] ${d}`));
   serverProc.stderr.on('data', (d) => process.stderr.write(`[lumen-server] ${d}`));
 
-  await waitHealth(childPort);
+  const child = serverProc;
+  let onError;
+  let onExit;
+  const failed = new Promise((_, reject) => {
+    onError = (err) => reject(err);
+    onExit = (code) => reject(new Error(`本地服务提前退出（${code ?? '已终止'}）`));
+    child.once('error', onError);
+    child.once('exit', onExit);
+  });
+  try {
+    await Promise.race([waitHealth(childPort), failed]);
+  } finally {
+    child.removeListener('error', onError);
+    child.removeListener('exit', onExit);
+  }
   return `http://127.0.0.1:${childPort}`;
 }
+
+async function stopServer() {
+  const child = serverProc;
+  serverProc = null;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve();
+    }, 5000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    if (!child.kill('SIGTERM')) {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+async function updateConnection(next) {
+  if (!next || !['cloud', 'lan'].includes(next.mode)) throw new Error('请选择有效的连接方式');
+  const updated = { mode: next.mode, cloudUrl: next.mode === 'lan' ? connection.cloudUrl : normalizeOrigin(next.cloudUrl) };
+  const previous = connection;
+  if (updated.mode !== previous.mode) {
+    await stopServer();
+    try {
+      await startServer(updated.mode);
+    } catch (err) {
+      await stopServer();
+      await startServer(previous.mode);
+      throw err;
+    }
+  }
+  try {
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    fs.writeFileSync(settingsPath, JSON.stringify(updated), { mode: 0o600 });
+  } catch (err) {
+    if (updated.mode !== previous.mode) {
+      await stopServer();
+      await startServer(previous.mode);
+    }
+    throw new Error(`无法保存连接设置：${err.message}`);
+  }
+  connection = updated;
+  return connectionInfo();
+}
+
+ipcMain.on('lumen:get-connection', (event) => {
+  event.returnValue = event.sender === mainWindow?.webContents ? connectionInfo() : null;
+});
+ipcMain.handle('lumen:set-connection', async (event, next) => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('无权修改连接设置');
+  return updateConnection(next);
+});
 
 function createWindow(url) {
   mainWindow = new BrowserWindow({
@@ -156,7 +278,8 @@ function buildMenu() {
 }
 
 async function getServerUrl() {
-  return process.env.LUMEN_URL || `http://127.0.0.1:${childPort}`;
+  const info = connectionInfo();
+  return connection.mode === 'lan' ? info.lanOrigin || info.localOrigin : connection.cloudUrl;
 }
 
 async function clipboardWrite(text) {
@@ -208,8 +331,7 @@ app.on('window-all-closed', () => {
 
 app.on('activate', () => {
   if (!mainWindow) {
-    const url = process.env.LUMEN_URL || `http://127.0.0.1:${childPort}`;
-    createWindow(url);
+    createWindow(`http://127.0.0.1:${childPort}`);
   } else {
     mainWindow.show();
   }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { ORIGIN } from '../lib/env';
+import { inviteUrl } from '../lib/env';
 import { IconCheck, IconCopy, IconX } from './icons';
 
 type Props = {
@@ -13,10 +13,13 @@ export default function QrSheet({ open, room, onClose }: Props) {
   const [dataUrl, setDataUrl] = useState('');
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
 
-  const url = `${ORIGIN}/?room=${room}`;
+  const url = inviteUrl(room);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !url) {
+      setDataUrl('');
+      return;
+    }
     void QRCode.toDataURL(url, {
       width: 520,
       margin: 1,
@@ -40,7 +43,8 @@ export default function QrSheet({ open, room, onClose }: Props) {
 
   const copy = async (kind: 'link' | 'code') => {
     try {
-      await navigator.clipboard.writeText(kind === 'link' ? url : room);
+      if (kind === 'link' && !url) return;
+      await navigator.clipboard.writeText(kind === 'link' ? url! : room);
       setCopied(kind);
       setTimeout(() => setCopied(null), 1600);
     } catch {
@@ -50,6 +54,7 @@ export default function QrSheet({ open, room, onClose }: Props) {
 
   const share = async () => {
     try {
+      if (!url) return;
       if (navigator.share) {
         await navigator.share({ title: 'Lumen 流明 · 加入房间', text: `房间号 ${room}`, url });
       } else {
@@ -72,7 +77,7 @@ export default function QrSheet({ open, room, onClose }: Props) {
         <p className="sheet-sub">用另一台设备的相机扫描，即可进入同一个房间</p>
 
         <div className="qr-box">
-          {dataUrl ? <img src={dataUrl} alt={`房间 ${room} 二维码`} /> : <div className="qr-loading">生成中…</div>}
+          {dataUrl ? <img src={dataUrl} alt={`房间 ${room} 二维码`} /> : <div className="qr-loading">{url ? '生成中…' : '未找到局域网地址'}</div>}
         </div>
 
         <button className="code-pill" onClick={() => copy('code')}>
@@ -81,10 +86,10 @@ export default function QrSheet({ open, room, onClose }: Props) {
         </button>
 
         <div className="sheet-actions">
-          <button className="btn ghost" onClick={() => copy('link')}>
+          <button className="btn ghost" onClick={() => copy('link')} disabled={!url}>
             {copied === 'link' ? '已复制链接' : '复制邀请链接'}
           </button>
-          <button className="btn primary" onClick={share}>
+          <button className="btn primary" onClick={share} disabled={!url}>
             分享
           </button>
         </div>

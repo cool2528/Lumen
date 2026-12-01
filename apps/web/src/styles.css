@@ -249,6 +249,29 @@ a { color: inherit; text-decoration: none; }
 }
 .gate-card { padding: 22px; display: flex; flex-direction: column; gap: 18px; }
 
+.connection-field { min-width: 0; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 8px; }
+.connection-field legend { padding: 0 0 8px; }
+.connection-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.connection-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(7, 12, 23, 0.45);
+  cursor: pointer;
+}
+.connection-option.selected { border-color: rgba(34, 211, 238, 0.65); background: rgba(34, 211, 238, 0.1); }
+.connection-option:focus-within { box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.18); }
+.connection-option input { position: absolute; opacity: 0; }
+.connection-option svg { flex: none; color: var(--accent); }
+.connection-option span { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.connection-option b { font-size: 13px; color: var(--text); }
+.connection-option small { font-size: 11px; color: var(--text-3); }
+
 .field { display: flex; flex-direction: column; gap: 8px; }
 .field-label {
   display: flex;

@@ -2,19 +2,46 @@
 
 // 原生 App 的页面来自本地 WebView，服务端地址由用户设置，可随时修改。
 export const IS_NATIVE_APP = import.meta.env.VITE_LUMEN_NATIVE_APP === 'true';
+export const IS_DESKTOP_APP = !!window.lumenDesktop?.isDesktop;
+export let DESKTOP_CONNECTION = IS_DESKTOP_APP ? window.lumenDesktop?.connection || null : null;
 const SERVER_KEY = 'lumen-server-origin';
-export let ORIGIN = IS_NATIVE_APP
-  ? localStorage.getItem(SERVER_KEY) || import.meta.env.VITE_LUMEN_SERVER_URL || ''
-  : location.origin;
+export let ORIGIN = IS_DESKTOP_APP
+  ? DESKTOP_CONNECTION?.mode === 'lan' ? DESKTOP_CONNECTION.localOrigin : DESKTOP_CONNECTION?.cloudUrl || 'https://glmd.de5.net'
+  : IS_NATIVE_APP ? localStorage.getItem(SERVER_KEY) || import.meta.env.VITE_LUMEN_SERVER_URL || '' : location.origin;
+export let INVITE_ORIGIN: string | null = DESKTOP_CONNECTION?.mode === 'lan'
+  ? DESKTOP_CONNECTION.lanOrigin
+  : ORIGIN;
 
-export function setServerOrigin(value: string): void {
-  const url = new URL(value.trim());
+function normalizeServerOrigin(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error('请输入完整的服务器地址，例如 https://example.com');
+  }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
       url.pathname !== '/' || url.search || url.hash) {
     throw new Error('请输入完整的服务器地址，例如 https://example.com');
   }
-  ORIGIN = url.origin;
+  return url.origin;
+}
+
+export function setServerOrigin(value: string): void {
+  ORIGIN = normalizeServerOrigin(value);
+  INVITE_ORIGIN = ORIGIN;
   localStorage.setItem(SERVER_KEY, ORIGIN);
+}
+
+export async function setDesktopConnection(mode: 'cloud' | 'lan', cloudUrl: string): Promise<void> {
+  if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
+  const info = await window.lumenDesktop.setConnection({ mode, cloudUrl: mode === 'cloud' ? normalizeServerOrigin(cloudUrl) : cloudUrl });
+  DESKTOP_CONNECTION = info;
+  ORIGIN = info.mode === 'lan' ? info.localOrigin : info.cloudUrl;
+  INVITE_ORIGIN = info.mode === 'lan' ? info.lanOrigin : info.cloudUrl;
+}
+
+export function inviteUrl(room: string): string | null {
+  return INVITE_ORIGIN ? `${INVITE_ORIGIN}/?room=${encodeURIComponent(room)}` : null;
 }
 
 export function wsUrl(room: string): string {

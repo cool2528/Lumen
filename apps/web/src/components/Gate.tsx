@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeRoom, randomRoomCode } from '@lumen/shared';
 import { fetchInfo } from '../lib/relay';
-import { IS_NATIVE_APP, ORIGIN, setServerOrigin } from '../lib/env';
+import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, ORIGIN, inviteUrl, setDesktopConnection, setServerOrigin } from '../lib/env';
 import { getName, getRooms, getSoundOn, setName, setSoundOn } from '../lib/session';
 import type { SharedPayload } from '../App';
 import { IconBolt, IconCloud, IconCopy, IconWifi } from './icons';
@@ -19,7 +19,8 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const [info, setInfo] = useState<any>(null);
   const [sound, setSound] = useState(() => getSoundOn());
   const [busy, setBusy] = useState(false);
-  const [serverUrl, setServerUrl] = useState(ORIGIN);
+  const [connectionMode, setConnectionMode] = useState<'cloud' | 'lan'>(DESKTOP_CONNECTION?.mode || 'cloud');
+  const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || ORIGIN);
   const [serverError, setServerError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -32,39 +33,44 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   }, []);
 
   const recent = useMemo(() => getRooms().slice(0, 4), []);
-  const mode = info?.mode === 'cloud' ? 'cloud' : 'lan';
+  const mode = IS_DESKTOP_APP ? connectionMode : info?.mode === 'cloud' ? 'cloud' : info?.mode === 'lan' ? 'lan' : null;
 
-  const submit = (e: React.FormEvent) => {
+  const applyConnection = async () => {
+    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl);
+    else if (IS_NATIVE_APP) setServerOrigin(serverUrl);
+  };
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     onClearError();
-    if (IS_NATIVE_APP) {
-      try {
-        setServerOrigin(serverUrl);
-        setServerError('');
-      } catch {
-        setServerError('请输入完整的服务器地址，例如 https://example.com');
-        return;
-      }
+    setBusy(true);
+    try {
+      await applyConnection();
+      setServerError('');
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : '无法切换连接方式');
+      setBusy(false);
+      return;
     }
     const code = normalizeRoom(room) || randomRoomCode();
     const nickname = (name || '我').trim().slice(0, 32);
     setName(nickname);
-    setBusy(true);
     onEnter(code, nickname);
   };
 
-  const copyLink = () => {
-    if (IS_NATIVE_APP) {
-      try {
-        setServerOrigin(serverUrl);
-        setServerError('');
-      } catch {
-        setServerError('请先填写有效的服务器地址');
-        return;
-      }
+  const copyLink = async () => {
+    setBusy(true);
+    try {
+      await applyConnection();
+      const url = inviteUrl(normalizeRoom(room));
+      if (!url) throw new Error('未找到可用的局域网地址，请检查网络连接');
+      await navigator.clipboard.writeText(url);
+      setServerError('');
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : '无法复制邀请链接');
+    } finally {
+      setBusy(false);
     }
-    const url = `${ORIGIN}/?room=${normalizeRoom(room)}`;
-    navigator.clipboard?.writeText(url).catch(() => {});
   };
 
   return (
@@ -84,7 +90,25 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
         </header>
 
         <form className="card gate-card" onSubmit={submit}>
-          {IS_NATIVE_APP && (
+          {IS_DESKTOP_APP && (
+            <fieldset className="connection-field" disabled={busy}>
+              <legend className="field-label">连接方式</legend>
+              <div className="connection-options">
+                <label className={`connection-option ${connectionMode === 'cloud' ? 'selected' : ''}`}>
+                  <input type="radio" name="connection" value="cloud" checked={connectionMode === 'cloud'} onChange={() => setConnectionMode('cloud')} />
+                  <IconCloud />
+                  <span><b>云端</b><small>跨网络连接</small></span>
+                </label>
+                <label className={`connection-option ${connectionMode === 'lan' ? 'selected' : ''}`}>
+                  <input type="radio" name="connection" value="lan" checked={connectionMode === 'lan'} onChange={() => setConnectionMode('lan')} />
+                  <IconWifi />
+                  <span><b>局域网</b><small>同一 Wi-Fi</small></span>
+                </label>
+              </div>
+              <span className="field-hint">{connectionMode === 'cloud' ? '使用云端房间，文件仍会优先点对点传输' : '在这台电脑创建房间，其他设备需连接同一网络'}</span>
+            </fieldset>
+          )}
+          {(IS_NATIVE_APP || (IS_DESKTOP_APP && connectionMode === 'cloud')) && (
             <label className="field">
               <span className="field-label">服务器地址</span>
               <input
@@ -96,6 +120,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
+                disabled={busy}
                 required
               />
               <span className="field-hint">输入可访问的 Lumen 服务地址，之后可随时修改</span>
@@ -138,7 +163,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                 spellCheck={false}
                 enterKeyHint="go"
               />
-              <button type="button" className="icon-btn" onClick={copyLink} title="复制邀请链接">
+              <button type="button" className="icon-btn" onClick={copyLink} title="复制邀请链接" disabled={busy}>
                 <IconCopy />
               </button>
             </div>
@@ -212,11 +237,11 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
       </main>
 
       <footer className="gate-foot">
-        <span className={`badge ${mode}`}>
+        {mode && <span className={`badge ${mode}`}>
           <i />
-          {mode === 'cloud' ? 'Cloudflare 边缘节点' : '本地 / 局域网服务'}
-        </span>
-        {info?.urls?.length > 0 && (
+          {mode === 'cloud' ? '云端服务' : '本地 / 局域网服务'}
+        </span>}
+        {!IS_DESKTOP_APP && info?.urls?.length > 0 && (
           <span className="foot-url">手机访问 {info.urls[0]}</span>
         )}
         <label className="switch">

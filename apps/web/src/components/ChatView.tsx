@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { useLumen } from '../lib/useLumen';
 import type { SharedPayload } from '../App';
-import { PLATFORM_ICON } from '../lib/env';
+import { IS_DESKTOP_APP, PLATFORM_ICON } from '../lib/env';
 import { fetchInfo } from '../lib/relay';
 import MessageList from './MessageList';
 import Composer from './Composer';
@@ -20,10 +20,10 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
   const [qrOpen, setQrOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [mode, setMode] = useState<'lan' | 'cloud'>('lan');
+  const [mode, setMode] = useState<'lan' | 'cloud' | 'unknown'>('unknown');
 
   useEffect(() => {
-    void fetchInfo().then((i) => setMode(i?.mode === 'cloud' ? 'cloud' : 'lan'));
+    void fetchInfo().then((i) => setMode(i?.mode === 'cloud' ? 'cloud' : i?.mode === 'lan' ? 'lan' : 'unknown'));
   }, []);
 
   /* 桌面端拖拽上传 */
@@ -67,6 +67,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
   );
   const p2pOpen = Object.values(lumen.links).filter((s) => s === 'open').length;
   const online = lumen.status === 'online';
+  const modeLabel = mode === 'cloud' ? '云端' : mode === 'lan' ? '局域网' : '服务模式未知';
 
   return (
     <div className="chat">
@@ -95,7 +96,13 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
                     P2P ×{p2pOpen}
                   </span>
                 )}
-                <span className={`status-pill ${mode}`}>{mode === 'cloud' ? '云中转' : '局域网'}</span>
+                {IS_DESKTOP_APP ? (
+                  <button className={`status-pill ${mode}`} onClick={lumen.disconnect} title="离开房间并切换连接方式" aria-label={`当前${modeLabel}，切换连接方式`}>
+                    {modeLabel} ▾
+                  </button>
+                ) : (
+                  <span className={`status-pill ${mode}`}>{modeLabel}</span>
+                )}
               </>
             ) : (
               <span className="status-pill warn">

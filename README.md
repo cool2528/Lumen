@@ -128,7 +128,9 @@ npm run desktop:pack
 - macOS：`.dmg` + `.zip`（universal）
 - Linux：AppImage + deb
 
-桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。也可设置 `LUMEN_URL` 环境变量直接加载已部署的 Workers 地址。
+桌面端默认连接云端 `https://glmd.de5.net`，也可以在入房界面选择「局域网」，让同一网络的设备通过邀请链接加入。云端和局域网使用不同的房间服务，设备需要选择同一服务并输入相同房间号。桌面端会记住上次选择，房间顶部的模式标签可返回切换。
+
+桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。`LUMEN_URL` 环境变量可覆盖启动时的云端地址。
 
 推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**；取消发布选项时，仅在 Actions 运行记录中保留构建产物。
 
@@ -223,7 +225,7 @@ npm run smoke     # 9 项端到端测试：健康接口 / 中转上传下载 / R
 | `LUMEN_HOST` | `0.0.0.0` | 监听地址 |
 | `LUMEN_DATA` | `./data` | 中转文件目录 |
 | `LUMEN_WEB_DIST` | `../web/dist` | 前端产物目录 |
-| `LUMEN_URL` | — | Electron 直接加载的远程地址 |
+| `LUMEN_URL` | `https://glmd.de5.net` | Electron 启动时使用的云端服务地址 |
 | `LUMEN_SERVER_URL` | — | Capacitor 原生壳加载的远程地址 |
 
 ## 安全设计

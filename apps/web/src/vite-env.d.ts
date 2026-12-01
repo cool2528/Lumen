@@ -11,3 +11,18 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+interface LumenDesktopConnection {
+  mode: 'cloud' | 'lan';
+  cloudUrl: string;
+  localOrigin: string;
+  lanOrigin: string | null;
+}
+
+interface Window {
+  lumenDesktop?: {
+    isDesktop: boolean;
+    connection: LumenDesktopConnection;
+    setConnection: (settings: { mode: 'cloud' | 'lan'; cloudUrl: string }) => Promise<LumenDesktopConnection>;
+  };
+}

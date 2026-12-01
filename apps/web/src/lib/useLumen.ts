@@ -291,6 +291,7 @@ export function useLumen() {
           return;
         }
         setStatus('connecting');
+        setError('无法连接服务器，正在重试。请检查网络或返回修改连接方式。');
         scheduleReconnect(peer, roomCode);
       };
 
