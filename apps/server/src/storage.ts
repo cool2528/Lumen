@@ -62,7 +62,7 @@ export class FileStore {
 
     const out = createWriteStream(target, { flags: 'wx' });
     const guard = new Transform({
-      transform(chunk: Buffer, _enc: string, cb: (e?: Error, c?: Buffer) => void) {
+      transform(chunk: Buffer, _enc: BufferEncoding, cb: (e?: Error | null, c?: Buffer) => void) {
         size += chunk.length;
         if (size > opts.limit) {
           aborted = true;

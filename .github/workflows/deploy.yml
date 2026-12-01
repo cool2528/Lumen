@@ -47,25 +47,67 @@ jobs:
       - name: 构建前端
         run: npm run build:web
 
+      - name: 校验 Cloudflare 凭据
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::缺少 CLOUDFLARE_API_TOKEN 或 CLOUDFLARE_ACCOUNT_ID，请在仓库 Secrets 中配置。"
+            exit 1
+          fi
+          echo "凭据已配置（Token 长度 ${#CLOUDFLARE_API_TOKEN}，账户 ID 长度 ${#CLOUDFLARE_ACCOUNT_ID}）"
+
       - name: 确保 R2 存储桶存在
         working-directory: apps/worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npx wrangler r2 bucket create lumen-files || echo "存储桶已存在或已由管理员创建"
+          set +e
+          OUT=$(npx wrangler r2 bucket create lumen-files 2>&1)
+          CODE=$?
+          set -e
+          echo "$OUT"
+          # 只容忍「已存在」类错误，其余（鉴权/权限）必须暴露
+          if [ $CODE -ne 0 ]; then
+            if echo "$OUT" | grep -qiE "already exists|already exists in account|已存在"; then
+              echo "存储桶已存在，继续。"
+            else
+              echo "::error::R2 存储桶创建失败，请检查 Token 的 R2:Edit 权限。"
+              exit 1
+            fi
+          fi
 
       - name: 部署 Worker
+        id: deploy
         working-directory: apps/worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy
+        run: |
+          set +e
+          npx wrangler deploy 2>&1 | tee /tmp/lumen-deploy.log
+          CODE=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### Lumen Deploy 输出"
+            echo ""
+            echo '```'
+            cat /tmp/lumen-deploy.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $CODE -ne 0 ]; then
+            echo "::error::wrangler deploy 失败（退出码 $CODE），详细输出见本页 Summary。"
+            exit $CODE
+          fi
 
       - name: 输出部署信息
         run: |
           echo "### Lumen 部署完成 :rocket:" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "地址: https://lumen.${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.workers.dev" >> $GITHUB_STEP_SUMMARY
+          echo "Worker 名称: lumen" >> $GITHUB_STEP_SUMMARY
+          echo "默认地址形如: https://lumen.<你的 workers.dev 子域>.workers.dev" >> $GITHUB_STEP_SUMMARY
+          echo "（精确地址见上方 wrangler 输出，或 Cloudflare 控制台 Workers 页面。）" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "记得在 Cloudflare 控制台设置 R2 生命周期规则（TTL 清理）。" >> $GITHUB_STEP_SUMMARY
