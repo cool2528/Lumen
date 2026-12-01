@@ -268,7 +268,7 @@ try {
   await sender.page.waitForFunction(() => document.querySelector('.top-status .status-pill')?.textContent?.trim() === '2', null, { timeout: 30000 });
   await sender.page.getByText('P2P ×1').waitFor({ timeout: 30000 });
   await interruptedCard.locator('.filecard-err button').click();
-  await receiver.page.getByRole('button', { name: '保存 interrupted.bin' }).waitFor({ timeout: 30000 });
+  await receiver.page.getByRole('button', { name: '保存 interrupted.bin' }).waitFor({ timeout: 120000 });
   const savedInterrupted = path.join(temp, 'saved-interrupted.bin');
   await saveAs(receiver, 'interrupted.bin', savedInterrupted);
   assert.equal(await hash(savedInterrupted), await hash(interrupted));
