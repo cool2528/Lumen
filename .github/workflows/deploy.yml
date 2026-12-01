@@ -108,20 +108,16 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set +e
-          npx wrangler deploy 2>&1 | tee /tmp/lumen-deploy.log
-          CODE=${PIPESTATUS[0]}
+          npx wrangler deploy > /tmp/lumen-deploy.log 2>&1
+          CODE=$?
           set -e
-          {
-            echo "### Lumen Deploy 输出"
-            echo ""
-            echo '```'
-            cat /tmp/lumen-deploy.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "===== WRANGLER OUTPUT BEGIN ====="
+          cat /tmp/lumen-deploy.log
+          echo "===== WRANGLER OUTPUT END ====="
+          # 把全部输出（去特殊字符）写入 annotation，API 可直接读取诊断
+          ERR=$(tr '\n' '|' < /tmp/lumen-deploy.log | head -c 1200)
           if [ $CODE -ne 0 ]; then
-            # 把真实错误压缩成单行写入 annotation（换行用 %0A 转义），API 可直接读取
-            ERR=$(grep -iE "error|✘|permission|authentication|invalid|failed|not found" /tmp/lumen-deploy.log | head -8 | tr '\n' '|' | head -c 900)
-            echo "::error::wrangler 失败(码$CODE): $ERR"
+            echo "::error::DEPLOY_FAILED_CODE_${CODE}_OUT_${ERR}"
             exit $CODE
           fi
 
