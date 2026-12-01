@@ -223,6 +223,7 @@ try {
   await failed.locator('.filecard-err button').click();
   await receiver.page.getByRole('button', { name: '保存 large.bin' }).waitFor({ timeout: 90000 });
   const saved = path.join(temp, 'saved-large.bin');
+  await fsp.writeFile(saved, 'old content');
   await saveAs(receiver, 'large.bin', saved);
   assert.equal(await hash(saved), expectedHash);
   assert.equal(uploadCount, 0);
@@ -287,6 +288,7 @@ try {
   await receiver.page.getByRole('button', { name: '离开房间' }).click();
   await join(receiver, 'RELAY1', '接收端');
   const relaySaved = path.join(temp, 'saved-relay.bin');
+  await fsp.writeFile(relaySaved, 'old content');
   await receiver.app.evaluate(({ dialog }, file) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
   }, relaySaved);
