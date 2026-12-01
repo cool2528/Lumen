@@ -20,10 +20,10 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 安装 Node.js 20
+      - name: 安装 Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
 
       - name: 安装依赖
@@ -37,6 +37,10 @@ jobs:
 
       - name: 构建 Web + Server
         run: npm run build
+
+      - name: 验证 Worker 部署打包
+        working-directory: apps/worker
+        run: npx wrangler deploy --dry-run
 
       - name: 端到端冒烟测试
         run: npm run smoke

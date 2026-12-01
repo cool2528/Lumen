@@ -26,7 +26,8 @@ bindings = [
 
 [[migrations]]
 tag = "v1"
-new_classes = ["ChatRoom"]
+# 免费套餐支持 SQLite-backed Durable Objects。
+new_sqlite_classes = ["ChatRoom"]
 
 # KV 命名空间：把 `wrangler kv namespace create LUMEN_FILES` 输出的 id 填到 id 字段。
 # GitHub Actions 部署时会用 CLOUDFLARE_KV_NAMESPACE_ID secret 自动替换占位符。
