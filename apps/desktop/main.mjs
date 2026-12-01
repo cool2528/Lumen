@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,8 +21,11 @@ let tray = null;
 let serverProc = null;
 let childPort = 0;
 let isQuitting = false;
+const incomingFiles = new Map();
 const DEFAULT_CLOUD_URL = 'https://glmd.de5.net';
 const settingsPath = path.join(app.getPath('userData'), 'connection.json');
+const incomingRoot = path.join(app.getPath('userData'), 'incoming');
+const incomingSessionDir = path.join(incomingRoot, `${process.pid}-${randomBytes(8).toString('hex')}`);
 let connection = readConnection();
 
 const RES_DIR = app.isPackaged
@@ -257,6 +261,183 @@ ipcMain.handle('lumen:set-connection', async (event, next) => {
   return updateConnection(next);
 });
 
+function requireMainWindow(event) {
+  if (event.sender !== mainWindow?.webContents) throw new Error('无权执行此操作');
+}
+
+function validTransferId(id) {
+  return typeof id === 'string' && /^[a-z0-9-]{6,64}$/.test(id);
+}
+
+function safeFileName(name) {
+  return String(name || 'file').replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').slice(0, 180) || 'file';
+}
+
+function fileError(err) {
+  if (err?.code === 'ENOSPC') return new Error('磁盘空间不足，请清理空间后重试');
+  if (err?.code === 'EACCES' || err?.code === 'EPERM') return new Error('没有文件写入权限，请选择其他保存位置');
+  return err;
+}
+
+async function cleanupOldIncoming() {
+  const sessions = await fs.promises.readdir(incomingRoot, { withFileTypes: true }).catch(() => []);
+  for (const dir of sessions) {
+    const match = /^(\d+)-[a-f0-9]{16}$/.exec(dir.name);
+    if (!dir.isDirectory() || !match) continue;
+    let alive = true;
+    try { process.kill(Number(match[1]), 0); } catch (err) { alive = err.code !== 'ESRCH' && err.code !== 'EINVAL'; }
+    if (alive) continue;
+    const oldDir = path.join(incomingRoot, dir.name);
+    const files = await fs.promises.readdir(oldDir, { withFileTypes: true }).catch(() => []);
+    for (const file of files) {
+      if (file.isFile() && /^[a-f0-9]{32}\.part$/.test(file.name)) {
+        await fs.promises.unlink(path.join(oldDir, file.name)).catch(() => {});
+      }
+    }
+    await fs.promises.rmdir(oldDir).catch(() => {});
+  }
+}
+
+async function chooseSavePath(name) {
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: '保存文件',
+    defaultPath: path.join(app.getPath('downloads'), safeFileName(name)),
+  });
+  return result.canceled ? null : result.filePath || null;
+}
+
+async function writeAll(handle, value) {
+  const buffer = Buffer.from(value);
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset);
+    if (!bytesWritten) throw new Error('写入文件失败');
+    offset += bytesWritten;
+  }
+}
+
+async function saveStream(event, id, destination, source, expected) {
+  const temp = path.join(path.dirname(destination), `.${path.basename(destination)}.${randomBytes(8).toString('hex')}.part`);
+  let handle;
+  let received = 0;
+  let lastUpdate = 0;
+  try {
+    handle = await fs.promises.open(temp, 'wx', 0o600);
+    for await (const chunk of source) {
+      await writeAll(handle, chunk);
+      received += chunk.byteLength;
+      if (received > expected) throw new Error('文件大小与消息不一致');
+      const now = Date.now();
+      if (now - lastUpdate >= 100 || received === expected) {
+        if (!event.sender.isDestroyed()) event.sender.send('lumen:download-progress', { id, received, total: expected });
+        lastUpdate = now;
+      }
+    }
+    if (received !== expected) throw new Error('文件数据不完整，请重试');
+    await handle.close();
+    handle = null;
+    await fs.promises.rename(temp, destination);
+  } catch (err) {
+    if (handle) await handle.close().catch(() => {});
+    await fs.promises.unlink(temp).catch(() => {});
+    throw fileError(err);
+  }
+}
+
+ipcMain.handle('lumen:download', async (event, { id, url, name, size } = {}) => {
+  requireMainWindow(event);
+  if (!validTransferId(id) || !Number.isSafeInteger(size) || size < 0) throw new Error('无效的文件信息');
+  const target = new URL(url);
+  const expectedOrigin = connection.mode === 'lan' ? `http://127.0.0.1:${childPort}` : connection.cloudUrl;
+  if (target.origin !== expectedOrigin || !/^\/api\/file\/[a-z0-9-]{6,64}$/.test(target.pathname) || target.search || target.hash) {
+    throw new Error('无效的文件下载地址');
+  }
+  const destination = await chooseSavePath(name);
+  if (!destination) return { cancelled: true };
+  const response = await session.defaultSession.fetch(target.href, { redirect: 'error', cache: 'no-store' });
+  if (!response.ok) {
+    if (response.status === 404) throw new Error('文件不存在、尚未同步或已过期，请稍后重试');
+    throw new Error(`下载失败（${response.status}）`);
+  }
+  if (!response.body) throw new Error('下载响应为空');
+  await saveStream(event, id, destination, response.body, size);
+  return { cancelled: false, path: destination };
+});
+
+ipcMain.handle('lumen:receive-start', async (event, { id, size } = {}) => {
+  requireMainWindow(event);
+  if (!validTransferId(id) || !Number.isSafeInteger(size) || size < 0) throw new Error('无效的接收文件信息');
+  const dir = incomingSessionDir;
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 }).catch((err) => { throw fileError(err); });
+  const space = await fs.promises.statfs(dir).catch(() => null);
+  if (space && size > Math.max(0, space.bavail * space.bsize - 16 * 1024 * 1024)) {
+    throw new Error('磁盘空间不足，请清理空间后重试');
+  }
+  const token = randomBytes(16).toString('hex');
+  const temp = path.join(dir, `${token}.part`);
+  const handle = await fs.promises.open(temp, 'wx', 0o600).catch((err) => { throw fileError(err); });
+  incomingFiles.set(token, { temp, handle, size, written: 0, complete: false, owned: true });
+  return token;
+});
+
+ipcMain.handle('lumen:receive-write', async (event, { token, data } = {}) => {
+  requireMainWindow(event);
+  const entry = incomingFiles.get(token);
+  if (!entry || entry.complete || !(data instanceof ArrayBuffer) || data.byteLength > 2 * 1024 * 1024 || entry.written + data.byteLength > entry.size) {
+    throw new Error('无效的文件分块');
+  }
+  await writeAll(entry.handle, data).catch((err) => { throw fileError(err); });
+  entry.written += data.byteLength;
+});
+
+ipcMain.handle('lumen:receive-finish', async (event, token) => {
+  requireMainWindow(event);
+  const entry = incomingFiles.get(token);
+  if (!entry || entry.complete || entry.written !== entry.size) throw new Error('接收的文件不完整');
+  await entry.handle.close();
+  entry.handle = null;
+  entry.complete = true;
+});
+
+async function discardIncoming(token) {
+  const entry = incomingFiles.get(token);
+  if (!entry) return;
+  incomingFiles.delete(token);
+  if (entry.handle) await entry.handle.close().catch(() => {});
+  if (entry.owned) await fs.promises.unlink(entry.temp).catch(() => {});
+}
+
+ipcMain.handle('lumen:receive-discard', async (event, token) => {
+  requireMainWindow(event);
+  await discardIncoming(token);
+});
+
+ipcMain.handle('lumen:receive-save', async (event, { id, token, name } = {}) => {
+  requireMainWindow(event);
+  if (!validTransferId(id)) throw new Error('无效的文件信息');
+  const entry = incomingFiles.get(token);
+  if (!entry?.complete) throw new Error('文件尚未接收完成或已失效');
+  const destination = await chooseSavePath(name);
+  if (!destination) return { cancelled: true };
+  if (entry.owned) {
+    try {
+      await fs.promises.rename(entry.temp, destination);
+      entry.temp = destination;
+      entry.owned = false;
+      return { cancelled: false, path: destination };
+    } catch (err) {
+      if (err.code !== 'EXDEV') throw fileError(err);
+    }
+  }
+  await saveStream(event, id, destination, fs.createReadStream(entry.temp), entry.size);
+  if (entry.owned) {
+    await fs.promises.unlink(entry.temp).catch(() => {});
+    entry.temp = destination;
+    entry.owned = false;
+  }
+  return { cancelled: false, path: destination };
+});
+
 function createWindow(url) {
   mainWindow = new BrowserWindow({
     width: 1180,
@@ -361,6 +542,7 @@ function createTray() {
 
 app.whenReady().then(async () => {
   try {
+    await cleanupOldIncoming();
     const url = await startServer();
     await applyProxy(connection);
     buildMenu();
@@ -389,4 +571,10 @@ app.on('before-quit', () => {
   if (serverProc && !serverProc.killed) {
     serverProc.kill('SIGTERM');
   }
+  for (const entry of incomingFiles.values()) {
+    try { if (entry.handle?.fd !== undefined) fs.closeSync(entry.handle.fd); } catch { /* 已关闭 */ }
+    try { if (entry.owned) fs.unlinkSync(entry.temp); } catch { /* 已清理 */ }
+  }
+  incomingFiles.clear();
+  try { fs.rmdirSync(incomingSessionDir); } catch { /* 目录不存在或仍有文件 */ }
 });

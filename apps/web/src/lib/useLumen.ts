@@ -4,7 +4,7 @@
  * 传输策略（按优先级）：
  *   1. 图片 ≤ 512 KB      → base64 内嵌，一条消息直达，零握手
  *   2. 房间里有在线对端   → WebRTC DataChannel 点对点，局域网可跑满带宽
- *   3. 无人 / P2P 打不通  → 服务端中转（本地落盘 或 Cloudflare R2）
+ *   3. 小文件 P2P 不通   → 服务端中转；大文件不自动上传云端
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -19,9 +19,9 @@ import {
   type Peer,
   type ServerMsg,
 } from '@lumen/shared';
-import { detectPlatform, wsUrl } from './env';
-import { RtcManager, rtcSupported, type IncomingMeta, type SignalData } from './rtc';
-import { uploadFile } from './relay';
+import { detectPlatform, fileUrl, IS_DESKTOP_APP, wsUrl } from './env';
+import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type SignalData } from './rtc';
+import { downloadFile, uploadFile } from './relay';
 import { beep, getPeerId, notify, pushRoom } from './session';
 
 export type TransferState = {
@@ -35,14 +35,21 @@ export type TransferState = {
   status: 'pending' | 'active' | 'done' | 'failed';
   mode: 'p2p' | 'relay' | 'inline';
   blobUrl?: string;
+  diskToken?: string;
+  retryable?: boolean;
   error?: string;
   ts: number;
 };
 
 export type LinkState = 'connecting' | 'open' | 'closed';
+export type DownloadState = {
+  status: 'starting' | 'active' | 'done' | 'failed';
+  progress: number;
+  error?: string;
+};
 
-const P2P_WAIT = Math.min(P2P_TIMEOUT, 6000);
-const MAX_FILE_MB = 200;
+const P2P_WAIT = P2P_TIMEOUT;
+const MAX_AUTO_RELAY = 25 * 1024 * 1024;
 
 export function useLumen() {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'online' | 'error'>('idle');
@@ -52,6 +59,7 @@ export function useLumen() {
   const [messages, setMessages] = useState<ChatRecord[]>([]);
   const [typingPeers, setTypingPeers] = useState<string[]>([]);
   const [transfers, setTransfers] = useState<Record<string, TransferState>>({});
+  const [downloads, setDownloads] = useState<Record<string, DownloadState>>({});
   const [links, setLinks] = useState<Record<string, LinkState>>({});
   const [error, setError] = useState<string | null>(null);
   const [reconnectIn, setReconnectIn] = useState(0);
@@ -68,9 +76,23 @@ export function useLumen() {
   const heartbeatTimer = useRef<number | null>(null);
   const typingTimers = useRef<Map<string, number>>(new Map());
   const lastTypingSent = useRef(0);
-  /** 发送中的原始 File，用于失败后重试中转 */
+  /** 发送中的原始 File，用于失败后重试。 */
   const pendingFiles = useRef<Map<string, File>>(new Map());
+  const announcedFiles = useRef<Set<string>>(new Set());
+  const activeUploads = useRef<Map<string, AbortController>>(new Map());
+  const generation = useRef(0);
   const blobUrls = useRef<Set<string>>(new Set());
+  const diskTokens = useRef<Set<string>>(new Set());
+  const diskTokenById = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    if (!IS_DESKTOP_APP || !window.lumenDesktop?.onDownloadProgress) return;
+    return window.lumenDesktop.onDownloadProgress(({ id, received, total }) => {
+      setDownloads((prev) => prev[id] ? {
+        ...prev, [id]: { status: 'active', progress: total ? Math.min(received / total, 1) : 0 },
+      } : prev);
+    });
+  }, []);
 
   /* ───────────── 工具 ───────────── */
 
@@ -109,7 +131,7 @@ export function useLumen() {
 
   /* ───────────── 接收文件（P2P 侧） ───────────── */
 
-  const handleIncomingStart = useCallback((from: string, meta: IncomingMeta) => {
+  const handleIncomingStart = useCallback(async (from: string, meta: IncomingMeta, flow: boolean): Promise<IncomingWriter> => {
     addTransfer({
       id: meta.id,
       name: meta.name,
@@ -122,6 +144,45 @@ export function useLumen() {
       mode: 'p2p',
       ts: Date.now(),
     });
+    if (!/^[a-z0-9-]{6,64}$/.test(meta.id) || !Number.isSafeInteger(meta.size) || meta.size < 0) {
+      throw new Error('无效的接收文件信息');
+    }
+    if (!flow && meta.size > MAX_AUTO_RELAY) {
+      throw new Error('发送方客户端版本过旧，请双方更新后再传输大文件');
+    }
+    if (IS_DESKTOP_APP && window.lumenDesktop?.receiveStart) {
+      const desktop = window.lumenDesktop;
+      const previous = diskTokenById.current.get(meta.id);
+      if (previous) {
+        await desktop.receiveDiscard(previous).catch(() => {});
+        diskTokens.current.delete(previous);
+        diskTokenById.current.delete(meta.id);
+      }
+      const token = await desktop.receiveStart({ id: meta.id, size: meta.size });
+      diskTokens.current.add(token);
+      diskTokenById.current.set(meta.id, token);
+      return {
+        write: (data) => desktop.receiveWrite(token, data),
+        finish: async () => {
+          await desktop.receiveFinish(token);
+          return { onDisk: true, diskToken: token };
+        },
+        abort: async () => {
+          await desktop.receiveDiscard(token);
+          diskTokens.current.delete(token);
+          if (diskTokenById.current.get(meta.id) === token) diskTokenById.current.delete(meta.id);
+        },
+      };
+    }
+    if (meta.size > 200 * 1024 * 1024) {
+      throw new Error('浏览器接收文件上限为 200 MiB，请使用新版桌面端接收更大的文件');
+    }
+    const chunks: BlobPart[] = [];
+    return {
+      write: async (data) => { chunks.push(data); },
+      finish: async () => ({ blob: new Blob(chunks, { type: meta.mime }), onDisk: false }),
+      abort: async () => { chunks.length = 0; },
+    };
   }, [addTransfer]);
 
   const handleIncomingProgress = useCallback(
@@ -133,10 +194,10 @@ export function useLumen() {
   );
 
   const handleIncomingDone = useCallback(
-    (from: string, meta: IncomingMeta, blob: Blob) => {
-      const url = URL.createObjectURL(blob);
-      blobUrls.current.add(url);
-      patchTransfer(meta.id, { progress: 1, status: 'done', blobUrl: url });
+    (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => {
+      const url = result.blob ? URL.createObjectURL(result.blob) : undefined;
+      if (url) blobUrls.current.add(url);
+      patchTransfer(meta.id, { progress: 1, status: 'done', blobUrl: url, diskToken: result.diskToken });
       beep('in');
       notify(`收到文件：${meta.name}`, '点对点直传完成 · 点击查看');
       void from;
@@ -181,15 +242,39 @@ export function useLumen() {
             }
             peersRef.current = msg.peers || [];
             setPeers(msg.peers || []);
+            for (const p of msg.peers || []) {
+              if (p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
+            }
             const history = msg.history || [];
-            msgIdsRef.current = new Set(history.map((h) => h.id));
-            setMessages(history.slice(-400));
+            for (const record of history) msgIdsRef.current.add(record.id);
+            setMessages((prev) => {
+              const combined = new Map<string, ChatRecord>();
+              for (const record of [...history, ...prev]) combined.set(record.id, record);
+              return [...combined.values()].sort((a, b) => a.ts - b.ts || (a.seq || 0) - (b.seq || 0)).slice(-400);
+            });
+            setTransfers((prev) => {
+              const next = { ...prev };
+              for (const record of history) {
+                const file = record.file;
+                if (!file || file.mode !== 'p2p' || next[file.id]) continue;
+                next[file.id] = {
+                  id: file.id, name: file.name, size: file.size, mime: file.mime,
+                  dir: record.from === meRef.current?.id ? 'out' : 'in',
+                  progress: 0, status: 'failed', mode: 'p2p', retryable: false,
+                  error: '直连文件不保存在云端，请发送方重新发送', ts: record.ts,
+                };
+              }
+              return next;
+            });
             break;
           }
 
           case 'peers': {
             peersRef.current = msg.peers || [];
             setPeers(msg.peers || []);
+            for (const p of msg.peers || []) {
+              if (p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
+            }
             // 对端离线时主动回收链路
             const alive = new Set((msg.peers || []).map((p) => p.id));
             for (const id of Object.keys(linksRef.current)) {
@@ -206,7 +291,7 @@ export function useLumen() {
 
             if (record.kind === 'file' && record.file) {
               if (record.file.mode === 'p2p' && !mine) {
-                addTransfer({
+                const incoming: TransferState = {
                   id: record.file.id,
                   name: record.file.name,
                   size: record.file.size,
@@ -217,9 +302,10 @@ export function useLumen() {
                   status: 'pending',
                   mode: 'p2p',
                   ts: record.ts,
-                });
+                };
+                setTransfers((prev) => prev[incoming.id] ? prev : { ...prev, [incoming.id]: incoming });
               } else if (record.file.mode === 'relay' && !mine) {
-                addTransfer({
+                const incoming: TransferState = {
                   id: record.file.id,
                   name: record.file.name,
                   size: record.file.size,
@@ -230,7 +316,8 @@ export function useLumen() {
                   status: 'done',
                   mode: 'relay',
                   ts: record.ts,
-                });
+                };
+                setTransfers((prev) => prev[incoming.id] ? prev : { ...prev, [incoming.id]: incoming });
               }
             }
 
@@ -339,6 +426,7 @@ export function useLumen() {
 
   const connect = useCallback(
     (roomCode: string, nickname: string) => {
+      generation.current++;
       closedByUserRef.current = false;
       retryRef.current = 0;
       msgIdsRef.current = new Set();
@@ -385,6 +473,9 @@ export function useLumen() {
   );
 
   const disconnect = useCallback(() => {
+    generation.current++;
+    for (const controller of activeUploads.current.values()) controller.abort();
+    activeUploads.current.clear();
     closedByUserRef.current = true;
     if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
     if (heartbeatTimer.current) window.clearInterval(heartbeatTimer.current);
@@ -395,12 +486,17 @@ export function useLumen() {
     rtcRef.current = null;
     for (const url of blobUrls.current) URL.revokeObjectURL(url);
     blobUrls.current.clear();
+    for (const token of diskTokens.current) void window.lumenDesktop?.receiveDiscard(token).catch(() => {});
+    diskTokens.current.clear();
+    diskTokenById.current.clear();
     pendingFiles.current.clear();
+    announcedFiles.current.clear();
     setStatus('idle');
     setPeers([]);
     setLinks({});
     setMessages([]);
     setTransfers({});
+    setDownloads({});
     setMe(null);
     setRoom('');
   }, [sendRaw]);
@@ -423,12 +519,13 @@ export function useLumen() {
 
   /** 单文件发送：内嵌 → P2P → 中转，逐级回退 */
   const sendOneFile = useCallback(
-    async (file: File) => {
-      if (file.size > MAX_FILE_MB * 1024 * 1024) {
-        setError(`单个文件超过 ${MAX_FILE_MB} MB 上限`);
+    async (file: File, retryId?: string) => {
+      const currentGeneration = generation.current;
+      if (!Number.isSafeInteger(file.size) || file.size < 0) {
+        setError('无法读取文件大小');
         return;
       }
-      const fileId = randomId(12);
+      const fileId = retryId || randomId(12);
       const mime = file.type || 'application/octet-stream';
       pendingFiles.current.set(fileId, file);
 
@@ -436,6 +533,7 @@ export function useLumen() {
       if (file.size <= INLINE_LIMIT && isImageMime(mime)) {
         try {
           const dataUrl = await toDataUrl(file);
+          if (generation.current !== currentGeneration) return;
           sendRaw({
             t: 'chat',
             kind: 'image',
@@ -454,7 +552,17 @@ export function useLumen() {
       }
 
       /* 2. WebRTC 直连 */
+      if (generation.current !== currentGeneration) return;
+      addTransfer({
+        id: fileId, name: file.name, size: file.size, mime,
+        dir: 'out', progress: 0, status: 'pending', mode: 'p2p', ts: Date.now(),
+      });
       const targets = peersRef.current.filter((p) => p.id !== meRef.current?.id);
+      if (retryId) {
+        for (const peer of targets) {
+          if (!rtcRef.current?.isOpen(peer.id)) rtcRef.current?.restart(peer.id);
+        }
+      }
       if (rtcSupported && targets.length > 0) {
         const results = await Promise.all(
           targets.map(async (p) => {
@@ -463,35 +571,69 @@ export function useLumen() {
             return ok ? p.id : null;
           }),
         );
-        const reachable = results.filter((x): x is string => !!x);
+        if (generation.current !== currentGeneration) return;
+        const currentTargets = peersRef.current.filter((p) => p.id !== meRef.current?.id);
+        const currentIds = new Set(currentTargets.map((p) => p.id));
+        const reachable = results.filter((x): x is string => !!x && currentIds.has(x));
 
-        if (reachable.length > 0) {
-          sendRaw({
-            t: 'chat',
-            kind: 'file',
-            text: '',
-            file: { id: fileId, name: file.name, size: file.size, mime, mode: 'p2p' },
-          });
-          addTransfer({
-            id: fileId, name: file.name, size: file.size, mime,
-            dir: 'out', progress: 0, status: 'active', mode: 'p2p', ts: Date.now(),
-          });
+        if (currentTargets.length > 0 && reachable.length === currentTargets.length) {
+          if (!announcedFiles.current.has(fileId)) {
+            const sent = sendRaw({
+              t: 'chat',
+              kind: 'file',
+              text: '',
+              file: { id: fileId, name: file.name, size: file.size, mime, mode: 'p2p' },
+            });
+            if (!sent) {
+              patchTransfer(fileId, { status: 'failed', error: '房间连接已断开，请重试' });
+              return;
+            }
+            announcedFiles.current.add(fileId);
+          }
+          patchTransfer(fileId, { progress: 0, status: 'active', mode: 'p2p' });
+          const sentByPeer = new Map(reachable.map((id) => [id, 0]));
+          const completed = new Set<string>();
+          let failed = false;
+          let lastUpdate = 0;
 
           for (const peerId of reachable) {
+            if (failed) break;
             rtcRef.current?.enqueue(peerId, fileId, file, (sent, total) => {
-              const finished = total > 0 && sent >= total;
-              patchTransfer(fileId, {
-                progress: total ? sent / total : 0,
-                status: finished ? 'done' : 'active',
-              });
+              if (failed) return;
+              sentByPeer.set(peerId, sent);
+              if (sent >= total) completed.add(peerId);
+              const finished = completed.size === reachable.length;
+              const now = Date.now();
+              if (finished || now - lastUpdate >= 100) {
+                const sum = [...sentByPeer.values()].reduce((a, b) => a + b, 0);
+                patchTransfer(fileId, {
+                  progress: total ? sum / (total * reachable.length) : completed.size / reachable.length,
+                  status: finished ? 'done' : 'active',
+                });
+                lastUpdate = now;
+              }
               if (finished) {
                 pendingFiles.current.delete(fileId);
                 beep('out');
               }
+            }, (reason) => {
+              if (failed) return;
+              failed = true;
+              rtcRef.current?.cancelFile(fileId);
+              patchTransfer(fileId, { status: 'failed', error: reason });
             });
           }
           return;
         }
+      }
+
+      // 大文件和已经发布的直连文件不会静默退回云端 KV。
+      if (file.size > MAX_AUTO_RELAY || announcedFiles.current.has(fileId)) {
+        patchTransfer(fileId, {
+          status: 'failed',
+          error: '无法与所有接收方建立直连，请确认对方在线及网络可用后重试；文件未上传云端',
+        });
+        return;
       }
 
       /* 3. 服务端中转 */
@@ -499,11 +641,15 @@ export function useLumen() {
         id: fileId, name: file.name, size: file.size, mime,
         dir: 'out', progress: 0, status: 'active', mode: 'relay', ts: Date.now(),
       });
+      const controller = new AbortController();
+      activeUploads.current.set(fileId, controller);
       try {
         const res = await uploadFile(file, (sent, total) => {
+          if (generation.current !== currentGeneration) return;
           patchTransfer(fileId, { progress: total ? sent / total : 0, status: 'active' });
-        });
-        sendRaw({
+        }, controller.signal);
+        if (generation.current !== currentGeneration) return;
+        if (!sendRaw({
           t: 'chat',
           kind: 'file',
           text: '',
@@ -515,12 +661,15 @@ export function useLumen() {
             mode: 'relay',
             url: res.url,
           },
-        });
+        })) throw new Error('文件上传完成，但房间连接已断开，请重试');
         patchTransfer(fileId, { progress: 1, status: 'done' });
         pendingFiles.current.delete(fileId);
       } catch (err: any) {
+        if (generation.current !== currentGeneration) return;
         patchTransfer(fileId, { status: 'failed', error: err?.message || '上传失败' });
         setError(err?.message || '中转上传失败');
+      } finally {
+        if (activeUploads.current.get(fileId) === controller) activeUploads.current.delete(fileId);
       }
     },
     [addTransfer, patchTransfer, sendRaw],
@@ -529,46 +678,63 @@ export function useLumen() {
   const sendFiles = useCallback(
     async (files: FileList | File[]) => {
       const list = Array.from(files).filter((f) => f && f.size >= 0);
+      const currentGeneration = generation.current;
       for (const f of list) {
+        if (generation.current !== currentGeneration) break;
         await sendOneFile(f);
       }
     },
     [sendOneFile],
   );
 
-  /** P2P 失败后手动改用中转 */
-  const retryViaRelay = useCallback(
+  /** 重新尝试发送，保留大文件仅走直连的策略。 */
+  const retryFile = useCallback(
     async (fileId: string) => {
       const file = pendingFiles.current.get(fileId);
       if (!file) {
         setError('原始文件已不在内存中，请重新选择文件发送');
         return;
       }
-      addTransfer({
-        id: fileId, name: file.name, size: file.size, mime: file.type,
-        dir: 'out', progress: 0, status: 'active', mode: 'relay', ts: Date.now(),
-      });
-      try {
-        const res = await uploadFile(file, (sent, total) => {
-          patchTransfer(fileId, { progress: total ? sent / total : 0 });
-        });
-        sendRaw({
-          t: 'chat', kind: 'file', text: '',
-          file: { id: fileId, name: res.name, size: res.size, mime: res.mime, mode: 'relay', url: res.url },
-        });
-        patchTransfer(fileId, { progress: 1, status: 'done' });
-        pendingFiles.current.delete(fileId);
-      } catch (err: any) {
-        patchTransfer(fileId, { status: 'failed', error: err?.message || '重试失败' });
-      }
+      await sendOneFile(file, fileId);
     },
-    [addTransfer, patchTransfer, sendRaw],
+    [sendOneFile],
   );
+
+  const saveFile = useCallback(async (file: NonNullable<ChatRecord['file']>, diskToken?: string) => {
+    setDownloads((prev) => ({ ...prev, [file.id]: { status: 'starting', progress: 0 } }));
+    try {
+      let cancelled = false;
+      if (diskToken && window.lumenDesktop?.receiveSave) {
+        cancelled = (await window.lumenDesktop.receiveSave(file.id, diskToken, file.name)).cancelled;
+      } else if (file.mode === 'relay' && file.url) {
+        if (IS_DESKTOP_APP && window.lumenDesktop?.download) {
+          cancelled = (await window.lumenDesktop.download({ id: file.id, url: fileUrl(file.url), name: file.name, size: file.size })).cancelled;
+        } else {
+          await downloadFile(file.url, file.name, file.size, (received, total) => {
+            setDownloads((prev) => ({ ...prev, [file.id]: { status: 'active', progress: total ? received / total : 0 } }));
+          });
+        }
+      } else {
+        throw new Error('文件不可用，请让发送方重新发送');
+      }
+      if (cancelled) {
+        setDownloads((prev) => { const next = { ...prev }; delete next[file.id]; return next; });
+      } else {
+        setDownloads((prev) => ({ ...prev, [file.id]: { status: 'done', progress: 1 } }));
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '下载失败';
+      setDownloads((prev) => ({ ...prev, [file.id]: { status: 'failed', progress: 0, error: message } }));
+    }
+  }, []);
 
   /* ───────────── 卸载清理 ───────────── */
 
   useEffect(() => {
     return () => {
+      generation.current++;
+      for (const controller of activeUploads.current.values()) controller.abort();
+      activeUploads.current.clear();
       closedByUserRef.current = true;
       if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
       if (heartbeatTimer.current) window.clearInterval(heartbeatTimer.current);
@@ -576,6 +742,9 @@ export function useLumen() {
       rtcRef.current?.destroyAll();
       for (const url of blobUrls.current) URL.revokeObjectURL(url);
       blobUrls.current.clear();
+      for (const token of diskTokens.current) void window.lumenDesktop?.receiveDiscard(token).catch(() => {});
+      diskTokens.current.clear();
+      diskTokenById.current.clear();
     };
   }, []);
 
@@ -587,6 +756,7 @@ export function useLumen() {
     messages,
     typingPeers,
     transfers,
+    downloads,
     links,
     error,
     reconnectIn,
@@ -595,7 +765,8 @@ export function useLumen() {
     sendText,
     sendFiles,
     sendTyping,
-    retryViaRelay,
+    retryFile,
+    saveFile,
     clearError: () => setError(null),
   };
 }

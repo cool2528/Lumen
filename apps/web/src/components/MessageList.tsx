@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
-import type { TransferState } from '../lib/useLumen';
+import type { DownloadState, TransferState } from '../lib/useLumen';
+import { fileUrl, IS_DESKTOP_APP } from '../lib/env';
 import { IconCheck, IconDownload, IconFile, IconImage, IconRefresh, IconSpinner } from './icons';
 
 type Props = {
@@ -8,8 +9,10 @@ type Props = {
   me: Peer | null;
   peers: Peer[];
   transfers: Record<string, TransferState>;
+  downloads: Record<string, DownloadState>;
   typing: Peer[];
   onRetry: (fileId: string) => void;
+  onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   room: string;
   mode: 'lan' | 'cloud' | 'unknown';
 };
@@ -19,8 +22,10 @@ export default function MessageList({
   me,
   peers,
   transfers,
+  downloads,
   typing,
   onRetry,
+  onDownload,
   room,
   mode,
 }: Props) {
@@ -32,7 +37,12 @@ export default function MessageList({
     const el = scroller.current;
     if (!el) return;
     if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [messages, transfers]);
+
+  const pendingTransfers = useMemo(() => {
+    const visible = new Set(messages.map((m) => m.file?.id).filter(Boolean));
+    return Object.values(transfers).filter((t) => t.dir === 'out' && !visible.has(t.id)).sort((a, b) => a.ts - b.ts);
+  }, [messages, transfers]);
 
   const peerMap = useMemo(() => {
     const m = new Map<string, Peer>();
@@ -55,7 +65,7 @@ export default function MessageList({
             <div className="room-intro-badge">{mode === 'cloud' ? '☁️ 云端' : mode === 'lan' ? '📶 局域网' : '连接房间'}</div>
             <h3>房间 {room}</h3>
             <p>
-              发送文件时优先走点对点直连；P2P 无法建立时使用服务端中转。
+              文件优先点对点直传；超过 25 MiB 的文件不会自动上传云端。
             </p>
           </div>
 
@@ -70,11 +80,22 @@ export default function MessageList({
                 peer={peerMap.get(m.from)}
                 showMeta={showMeta}
                 transfer={m.file ? transfers[m.file.id] : undefined}
+                download={m.file ? downloads[m.file.id] : undefined}
                 onOpenImage={setLightbox}
                 onRetry={onRetry}
+                onDownload={onDownload}
               />
             );
           })}
+
+          {pendingTransfers.map((t) => (
+            <Row key={`pending-${t.id}`} record={{
+              id: `pending-${t.id}`, room, from: me?.id || '', name: me?.name || '我',
+              color: me?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
+              file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
+            }} mine peer={me || undefined} showMeta={false} transfer={t} download={downloads[t.id]}
+              onOpenImage={setLightbox} onRetry={onRetry} onDownload={onDownload} />
+          ))}
 
           {typing.length > 0 && (
             <div className="typing-row">
@@ -109,16 +130,20 @@ function Row({
   peer,
   showMeta,
   transfer,
+  download,
   onOpenImage,
   onRetry,
+  onDownload,
 }: {
   record: ChatRecord;
   mine: boolean;
   peer?: Peer;
   showMeta: boolean;
   transfer?: TransferState;
+  download?: DownloadState;
   onOpenImage: (url: string) => void;
   onRetry: (id: string) => void;
+  onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
 }) {
   if (record.kind === 'system') {
     return <div className="sys-row">{record.text}</div>;
@@ -129,7 +154,7 @@ function Row({
 
   const imageUrl =
     record.file?.dataUrl ||
-    (record.file?.mode === 'relay' && record.file.url ? `${record.file.url}?inline=1` : undefined) ||
+    (record.file?.mode === 'relay' && record.file.url ? fileUrl(record.file.url, true) : undefined) ||
     transfer?.blobUrl;
 
   return (
@@ -151,9 +176,11 @@ function Row({
           <FileCard
             file={record.file}
             transfer={transfer}
+            download={download}
             mine={mine}
             ts={record.ts}
             onRetry={onRetry}
+            onDownload={onDownload}
           />
         ) : (
           <div className="bubble text">
@@ -171,26 +198,28 @@ function Row({
 function FileCard({
   file,
   transfer,
+  download,
   mine,
   ts,
   onRetry,
+  onDownload,
 }: {
   file: NonNullable<ChatRecord['file']>;
   transfer?: TransferState;
+  download?: DownloadState;
   mine: boolean;
   ts: number;
   onRetry: (id: string) => void;
+  onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
 }) {
   const isImg = /^image\//i.test(file.mime || '');
   const status = transfer?.status || (file.mode === 'relay' ? 'done' : 'pending');
-  const progress = transfer?.progress ?? (file.mode === 'relay' ? 1 : 0);
-
-  const href =
-    transfer?.blobUrl ||
-    (file.mode === 'relay' && file.url ? file.url : undefined);
-
-  const canDownload = !!href && (status === 'done' || file.mode === 'relay');
-  const downloading = status === 'active' && !mine;
+  const downloadActive = download?.status === 'starting' || download?.status === 'active';
+  const progress = download?.status === 'active' ? download.progress : transfer?.progress ?? 0;
+  const canDownload = status === 'done' && (!!transfer?.blobUrl || !!transfer?.diskToken || (file.mode === 'relay' && !!file.url));
+  const showProgress = download?.status === 'active' || status === 'active';
+  const progressLabel = download?.status === 'active' ? '下载中' : mine ? '发送中' : '接收中';
+  const mode = transfer?.mode || file.mode;
 
   return (
     <div className={`filecard ${mine ? 'mine' : ''} ${status}`}>
@@ -206,46 +235,59 @@ function FileCard({
           <span>{formatBytes(file.size)}</span>
           <span className="dot-sep">·</span>
           <span className="mode-tag">
-            {file.mode === 'p2p' ? 'P2P 直连' : file.mode === 'relay' ? '中转' : '内嵌'}
+            {mode === 'p2p' ? 'P2P 直连' : mode === 'relay' ? '中转' : '内嵌'}
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
         </div>
 
-        {(downloading || (mine && status === 'active')) && (
-          <div className="progress">
+        {showProgress && (
+          <div className="progress" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
             <div className="progress-bar" style={{ transform: `scaleX(${Math.max(0.02, progress)})` }} />
-            <span className="progress-num">{Math.round(progress * 100)}%</span>
+            <span className="progress-num">{progressLabel} {Math.round(progress * 100)}%</span>
           </div>
+        )}
+
+        {download?.status === 'starting' && <div className="filecard-wait">请选择保存位置…</div>}
+        {download?.status === 'done' && <div className="filecard-saved">{IS_DESKTOP_APP ? '已保存' : '已开始保存'}</div>}
+        {download?.status === 'failed' && <div className="filecard-err">下载失败：{download.error}</div>}
+        {status === 'done' && !mine && (transfer?.diskToken || transfer?.blobUrl) && !download && (
+          <div className="filecard-wait">已接收，请点击保存</div>
         )}
 
         {status === 'failed' && (
           <div className="filecard-err">
             传输失败{transfer?.error ? `：${transfer.error}` : ''}
-            {mine && (
+            {mine && transfer?.retryable !== false && (
               <button className="link-btn" onClick={() => onRetry(file.id)}>
-                改用中转
+                重试
               </button>
             )}
           </div>
         )}
 
-        {!mine && status === 'pending' && (
+        {status === 'pending' && (
           <div className="filecard-wait">
-            <IconSpinner width={14} height={14} /> 等待点对点通道…
+            <IconSpinner width={14} height={14} /> {mine ? '正在建立点对点连接…' : '等待点对点传输…'}
           </div>
         )}
       </div>
 
-      {canDownload ? (
-        <a className="filecard-btn" href={href} download={file.name} title="下载">
+      {downloadActive ? (
+        <div className="filecard-btn" title="正在下载"><IconSpinner width={18} height={18} /></div>
+      ) : canDownload && transfer?.blobUrl ? (
+        <a className="filecard-btn" href={transfer.blobUrl} download={file.name} title="保存文件" aria-label={`保存 ${file.name}`}>
           <IconDownload width={18} height={18} />
         </a>
+      ) : canDownload ? (
+        <button className="filecard-btn" onClick={() => onDownload(file, transfer?.diskToken)} title="保存文件" aria-label={`保存 ${file.name}`}>
+          <IconDownload width={18} height={18} />
+        </button>
       ) : status === 'done' ? (
         <div className="filecard-btn done" title="已完成">
           <IconCheck width={18} height={18} />
         </div>
-      ) : mine && status === 'failed' ? (
+      ) : mine && status === 'failed' && transfer?.retryable !== false ? (
         <button className="filecard-btn" onClick={() => onRetry(file.id)} title="重试">
           <IconRefresh width={18} height={18} />
         </button>

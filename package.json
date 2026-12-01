@@ -24,7 +24,8 @@
     "mobile:add": "npm run build:web && npx cap sync",
     "mobile:android": "npx cap open android",
     "mobile:ios": "npx cap open ios",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "test:transfers": "node scripts/transfer-e2e.mjs"
   },
   "engines": {
     "node": ">=22.12.0"
@@ -35,5 +36,8 @@
     "esbuild@0.21.5": true,
     "workerd@1.20261127.1": true,
     "electron@33.4.11": true
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
   }
 }

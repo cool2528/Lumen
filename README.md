@@ -11,7 +11,8 @@
 
 ## 核心能力
 
-- **三层传输策略**：小图内嵌 → 点对点直连（WebRTC DataChannel）→ 服务端 / Cloudflare KV 中转兜底。局域网内 P2P 可跑满带宽，不经过服务器。
+- **三层传输策略**：小图内嵌 → 点对点直连（WebRTC DataChannel）→ 不超过 25 MiB 的文件可使用服务端 / Cloudflare KV 中转。更大的文件只走直连，不会自动上传 KV。
+- **大文件流式传输**：桌面端按块读取并接收到磁盘，进度与错误直接显示在文件卡片上；不设人为 P2P 文件大小上限。浏览器接收端因内存限制最多接收 200 MiB。
 - **全免费零绑卡**：云端版只用 Cloudflare 免费层（Workers + Durable Objects + KV + Assets），不依赖需要绑卡的 R2。
 - **实时聊天**：基于 WebSocket 的房间广播 + 输入状态 + 历史消息 + 系统通知。
 - **扫码配对**：房间二维码 + 邀请链接，手机扫一扫即加入。
@@ -109,7 +110,9 @@ cloudflared tunnel run lumen
 
 ### 多机中转 / TURN 服务器
 
-WebRTC 在对称 NAT 下可能直连失败，此时自动回退到 KV / 服务端中转，功能不受影响。若想强制 P2P，可在 `apps/web/src/lib/rtc.ts` 的 `ICE_SERVERS` 中添加你自己的 TURN 服务器。
+WebRTC 直连需要双方在线；遇到对称 NAT、防火墙或代理限制时可能无法建立连接。小文件会回退到中转，超过 25 MiB 的文件会提示失败并允许重试，不会自动上传 KV。当前未配置 TURN 服务器，直连失败的网络环境需要自行改善网络条件。
+
+大文件流式接收需要双方使用新版客户端。桌面端先将收到的数据写入应用临时目录，点击文件卡片后选择保存位置；同一磁盘上保存时直接移动，跨磁盘时复制。离开房间会清理未保存的临时文件，异常退出留下的临时文件会在下次启动时清理。传输中断后需要重新发送，不支持断点续传。
 
 ---
 
@@ -135,6 +138,8 @@ npm run desktop:pack
 桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。`LUMEN_URL` 环境变量可覆盖启动时的云端地址。
 
 推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**；取消发布选项时，仅在 Actions 运行记录中保留构建产物。
+
+`npm run build && npm run test:transfers` 会启动隔离的本地 Worker 和真实 Electron 客户端，验证直连、重试、多人接收、磁盘保存以及代理下的中转下载；Linux 需要通过 `xvfb-run -a npm run test:transfers` 运行。
 
 桌面安装包未签名；Android APK 使用临时调试签名，适合手动安装测试，不同构建之间可能需要卸载旧版才能安装。
 

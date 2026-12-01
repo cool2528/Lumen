@@ -711,6 +711,7 @@ a { color: inherit; text-decoration: none; }
   margin-top: 5px; font-size: 10px; color: #fca5a5;
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
 }
+.filecard-saved { margin-top: 5px; font-size: 10px; color: var(--mint); }
 .filecard-wait {
   margin-top: 5px; font-size: 10px; color: var(--amber);
   display: flex; align-items: center; gap: 5px;

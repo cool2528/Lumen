@@ -163,8 +163,10 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
         me={lumen.me}
         peers={lumen.peers}
         transfers={lumen.transfers}
+        downloads={lumen.downloads}
         typing={typing}
-        onRetry={(id) => void lumen.retryViaRelay(id)}
+        onRetry={(id) => void lumen.retryFile(id)}
+        onDownload={(file, token) => void lumen.saveFile(file, token)}
         room={lumen.room}
         mode={mode}
       />
@@ -178,7 +180,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
 
       <Composer
         onSend={lumen.sendText}
-        onFiles={(files) => void lumen.sendFiles(files)}
+        onFiles={lumen.sendFiles}
         onTyping={lumen.sendTyping}
         online={online}
         pendingShare={pendingShare}

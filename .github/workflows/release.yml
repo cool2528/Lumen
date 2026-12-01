@@ -93,10 +93,18 @@ jobs:
           cache: npm
       - name: 安装依赖
         run: npm ci
+      - name: 准备 Electron 测试运行时
+        run: node node_modules/electron/install.js
       - name: 构建 Web 和服务端
         run: npm run build
       - name: 验证打包后的服务端
         run: npm run smoke -- --bundled
+      - name: 验证桌面端文件传输（Linux）
+        if: matrix.platform == 'linux'
+        run: xvfb-run -a npm run test:transfers
+      - name: 验证桌面端文件传输（Windows/macOS）
+        if: matrix.platform != 'linux'
+        run: npm run test:transfers
       - name: 设置安装包版本
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}

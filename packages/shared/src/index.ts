@@ -27,7 +27,7 @@ export const HEARTBEAT = 20_000;
 /** 单条聊天消息最大文本长度 */
 export const MAX_TEXT = 8_000;
 
-/** 中转上传单文件上限（本地版可调，CF 版受 R2 限制） */
+/** 本地服务端单次中转上传上限；云端 KV 的单值上限为 25 MiB。 */
 export const MAX_UPLOAD = 200 * 1024 * 1024;
 
 /** 房间号字符集 */

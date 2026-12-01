@@ -4,7 +4,7 @@ import { IconCamera, IconClip, IconSend, IconSpinner } from './icons';
 
 type Props = {
   onSend: (text: string) => void;
-  onFiles: (files: File[]) => void;
+  onFiles: (files: File[]) => Promise<void>;
   onTyping: () => void;
   online: boolean;
   pendingShare: SharedPayload | null;

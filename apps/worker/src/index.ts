@@ -284,6 +284,9 @@ export class ChatRoom implements DurableObject {
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     const me = this.peerOf(ws);
+    // Hibernation sockets can remain in getWebSockets() until this handler returns.
+    // Clear the attachment before broadcasting so departed peers are not retained.
+    try { ws.serializeAttachment(null); } catch { /* already detached */ }
     try {
       ws.close(code, reason);
     } catch {
@@ -331,6 +334,7 @@ export class ChatRoom implements DurableObject {
 
   private async onLeave(ws: WebSocket): Promise<void> {
     const me = this.peerOf(ws);
+    try { ws.serializeAttachment(null); } catch { /* already detached */ }
     try {
       ws.close(1000, 'bye');
     } catch {
@@ -362,6 +366,7 @@ export class ChatRoom implements DurableObject {
   private peers(): Peer[] {
     const out: Peer[] = [];
     for (const ws of this.state.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const p = this.peerOf(ws);
       if (p) out.push(p);
     }
