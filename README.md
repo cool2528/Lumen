@@ -11,7 +11,8 @@
 
 ## 核心能力
 
-- **三层传输策略**：小图内嵌 → 点对点直连（WebRTC DataChannel）→ 服务端 / R2 中转兜底。局域网内 P2P 可跑满带宽，不经过服务器。
+- **三层传输策略**：小图内嵌 → 点对点直连（WebRTC DataChannel）→ 服务端 / Cloudflare KV 中转兜底。局域网内 P2P 可跑满带宽，不经过服务器。
+- **全免费零绑卡**：云端版只用 Cloudflare 免费层（Workers + Durable Objects + KV + Assets），不依赖需要绑卡的 R2。
 - **实时聊天**：基于 WebSocket 的房间广播 + 输入状态 + 历史消息 + 系统通知。
 - **扫码配对**：房间二维码 + 邀请链接，手机扫一扫即加入。
 - **移动端友好**：响应式触屏布局、相机直传、系统分享面板接收文件、PWA 可安装到桌面。
@@ -71,16 +72,21 @@ npm run dev:web
 # 1. 登录 Cloudflare
 npx wrangler login
 
-# 2. 创建 R2 存储桶（中转文件）
-npx wrangler r2 bucket create lumen-files
+# 2. 创建 KV 命名空间（中转文件，免费无需绑卡）
+npx wrangler kv namespace create LUMEN_FILES
+# 把输出的 id 填到 apps/worker/wrangler.toml 的 [[kv_namespaces]].id
 
 # 3. 构建前端 + 部署
 npm run deploy:worker
 ```
 
+> GitHub Actions 部署时更省事：只需配置 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` 两个 Secret，workflow 会自动创建 KV 命名空间并注入配置。详见 [DEPLOY.md](DEPLOY.md)。
+>
+> **不需要 R2、不需要绑信用卡。** 中转存储用的是 KV 免费层。
+
 部署完成后会得到一个 `https://lumen.<your-subdomain>.workers.dev` 地址，全球可访问，手机浏览器直接打开即可。
 
-**免费额度**：Workers 10 万请求/天 · Durable Objects 1 万请求/天 · R2 10GB 存储 + 零出站流量费。个人使用极难触达上限。
+**免费额度**：Workers 10 万请求/天 · Durable Objects 1 万请求/天 · KV 1GB/月 + 1000 次写/天。个人使用极难触达上限（KV 单值上限 25 MB，大文件走 P2P 直连）。
 
 ### 方案 B：Cloudflare Tunnel（保留本地服务）
 
@@ -103,7 +109,7 @@ cloudflared tunnel run lumen
 
 ### 多机中转 / TURN 服务器
 
-WebRTC 在对称 NAT 下可能直连失败，此时自动回退到 R2 / 服务端中转，功能不受影响。若想强制 P2P，可在 `apps/web/src/lib/rtc.ts` 的 `ICE_SERVERS` 中添加你自己的 TURN 服务器。
+WebRTC 在对称 NAT 下可能直连失败，此时自动回退到 KV / 服务端中转，功能不受影响。若想强制 P2P，可在 `apps/web/src/lib/rtc.ts` 的 `ICE_SERVERS` 中添加你自己的 TURN 服务器。
 
 ---
 
@@ -175,7 +181,7 @@ lumen/
 │   │       ├── rooms.ts   房间 / 广播 / 信令
 │   │       ├── storage.ts 中转文件存储 + Range
 │   │       └── discovery.ts mDNS 服务发现
-│   ├── worker/            Cloudflare Workers + DO + R2
+│   ├── worker/            Cloudflare Workers + DO + KV
 │   ├── web/               React PWA（移动优先）
 │   │   ├── public/        manifest / sw / 图标
 │   │   └── src/

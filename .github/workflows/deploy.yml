@@ -58,33 +58,47 @@ jobs:
           fi
           echo "凭据已配置（Token 长度 ${#CLOUDFLARE_API_TOKEN}，账户 ID 长度 ${#CLOUDFLARE_ACCOUNT_ID}）"
 
-      - name: 确保 R2 存储桶存在
+      - name: 准备 KV 命名空间（自动创建或复用）
         working-directory: apps/worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}
         run: |
-          set +e
-          OUT=$(npx wrangler r2 bucket create lumen-files 2>&1)
-          CODE=$?
-          set -e
-          echo "$OUT"
-          {
-            echo "### R2 存储桶创建输出"
-            echo ""
-            echo '```'
-            echo "$OUT"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # 只容忍「已存在」类错误，其余（鉴权/权限）必须暴露
-          if [ $CODE -ne 0 ]; then
-            if echo "$OUT" | grep -qiE "already exists|already exists in account|已存在"; then
-              echo "存储桶已存在，继续。"
-            else
-              echo "::error::R2 存储桶创建失败，请检查 Summary 中的 wrangler 输出（Token 的 R2:Edit 权限 / ACCOUNT_ID 是否正确）。"
-              exit 1
-            fi
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+
+          # 优先使用手动指定的 namespace ID
+          KV_ID="$CLOUDFLARE_KV_NAMESPACE_ID"
+
+          if [ -z "$KV_ID" ]; then
+            # 查询是否已有 LUMEN_FILES 命名空间
+            LIST=$(curl -s -H "$AUTH" "$API?per_page=100")
+            KV_ID=$(echo "$LIST" | node -e "
+              let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+                try{const j=JSON.parse(s);const x=(j.result||[]).find(o=>o.title==='LUMEN_FILES');process.stdout.write(x?.id||'')}catch(e){}
+              })")
           fi
+
+          if [ -z "$KV_ID" ]; then
+            # 不存在则创建
+            echo "未找到 LUMEN_FILES 命名空间，正在创建…"
+            CREATED=$(curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" "$API" -d '{"title":"LUMEN_FILES"}')
+            KV_ID=$(echo "$CREATED" | node -e "
+              let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+                try{const j=JSON.parse(s);process.stdout.write(j.result?.id||'')}catch(e){}
+              })")
+            echo "$CREATED" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ -z "$KV_ID" ]; then
+            echo "::error::无法获取或创建 KV 命名空间。请检查 Token 是否包含 Workers KV Storage:Edit 权限，以及 ACCOUNT_ID 是否正确。"
+            exit 1
+          fi
+
+          sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/$KV_ID/" wrangler.toml
+          echo "✅ KV 命名空间: $KV_ID"
+          echo "KV 命名空间 ID: $KV_ID" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 部署 Worker
         id: deploy
@@ -117,4 +131,4 @@ jobs:
           echo "默认地址形如: https://lumen.<你的 workers.dev 子域>.workers.dev" >> $GITHUB_STEP_SUMMARY
           echo "（精确地址见上方 wrangler 输出，或 Cloudflare 控制台 Workers 页面。）" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "记得在 Cloudflare 控制台设置 R2 生命周期规则（TTL 清理）。" >> $GITHUB_STEP_SUMMARY
+          echo "中转文件由 KV expirationTtl 自动过期，无需手动配置生命周期。" >> $GITHUB_STEP_SUMMARY

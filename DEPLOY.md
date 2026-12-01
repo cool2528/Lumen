@@ -10,26 +10,30 @@
 
 | Secret 名称 | 怎么获取 | 用途 |
 |-------------|----------|------|
-| `CLOUDFLARE_API_TOKEN` | Cloudflare 控制台 → 我的个人资料 → API 令牌 → 创建令牌 → 模板选「编辑 Cloudflare Workers」，权限需包含 `Account:Workers Scripts:Edit` + `Account:R2:Edit` + `Zone:DNS:Edit`（如用自定义域名） | Wrangler 部署 Worker 和创建 R2 桶 |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare 控制台 → 我的个人资料 → API 令牌 → 创建令牌 → 模板选「编辑 Cloudflare Workers」，权限需包含 `Account:Workers Scripts:Edit` + `Account:Workers KV Storage:Edit` + `Zone:DNS:Edit`（如用自定义域名） | Wrangler 部署 Worker + 自动创建 KV 命名空间 |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 控制台右侧栏「账户 ID」，或在 Workers 页面 URL 里看到的一串 32 位十六进制 | 指定部署到哪个账户 |
 
+> **全免费、零绑卡**：中转存储用 **Cloudflare KV**（免费层 1GB/月），不需要开通 R2、不需要绑信用卡。
+> `CLOUDFLARE_KV_NAMESPACE_ID` 是**可选** Secret——deploy workflow 会自动创建名为 `LUMEN_FILES` 的命名空间并注入配置，无需手动填。
 > `GITHUB_TOKEN` 是 GitHub 自动提供的，桌面端 Release workflow 不需要手动配置。
 
-## 二、R2 桶（首次部署时自动创建）
+## 二、KV 命名空间（首次部署自动创建）
 
-deploy.yml 里已经包含 `npx wrangler r2 bucket create lumen-files`，首次运行会自动创建。如果 token 权限不足，手动创建一次即可：
+deploy workflow 会通过 Cloudflare API 自动查询/创建 `LUMEN_FILES` 命名空间，并把 ID 注入 `wrangler.toml`。你无需手动操作。
+
+如需手动创建（可选）：
 
 ```bash
-npx wrangler r2 bucket create lumen-files
+npx wrangler kv namespace create LUMEN_FILES
+# 把输出的 id 填到 wrangler.toml 的 [[kv_namespaces]].id
+# 或把它设为 Secret: CLOUDFLARE_KV_NAMESPACE_ID
 ```
 
-## 三、R2 生命周期规则（可选但推荐）
+## 三、中转过期（自动，无需配置）
 
-中转文件默认 24 小时过期。代码里做了 TTL 标记，但真正的物理清理需要配置 R2  Lifecycle：
+中转文件默认 24 小时过期。KV 用 `expirationTtl` 在写入时自动设置过期时间，**无需手动配置任何生命周期规则**。
 
-Cloudflare 控制台 → R2 → `lumen-files` 桶 → **Settings** → **Lifecycle rules** → 添加规则：
-- 条件：对象年龄 > 1 天
-- 动作：删除对象
+> 注意：KV 免费层单值上限 25 MB。大文件走 WebRTC P2P 直连（不受此限制），只有对端离线时的小文件中转走 KV。
 
 ## 四、可选：自定义域名
 

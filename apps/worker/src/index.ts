@@ -2,10 +2,11 @@
  * Lumen 流明 · Cloudflare Workers 版本
  *
  * 职责划分：
- *   Worker       → 路由、R2 文件中转、静态资源（PWA）
+ *   Worker       → 路由、KV 文件中转、静态资源（PWA）
  *   ChatRoom(DO) → 房间 WebSocket 广播 + WebRTC 信令 + 历史记录
- *   R2           → P2P 失败时的文件中转，零出站流量费
+ *   KV           → P2P 失败时的文件中转（免费层，无需绑卡）
  *
+ * 全链路都在 Cloudflare 免费层内：Workers + Durable Objects + KV + Assets。
  * 前端代码与本地版完全一致：都访问同源的 /ws 与 /api/*。
  */
 import {
@@ -24,11 +25,21 @@ import {
 
 export interface Env {
   ROOMS: DurableObjectNamespace;
-  FILES: R2Bucket;
+  /** KV 命名空间，替代 R2。免费层单值 25 MB，做中转兜底足够。 */
+  FILES: KVNamespace;
   ASSETS: Fetcher;
   RELAY_TTL: string;
+  /** KV 单值上限 25 MB，前端据此限制中转体积 */
   MAX_UPLOAD: string;
 }
+
+type FileMetaKV = {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  ts: number;
+};
 
 const HISTORY_LIMIT = 120;
 /** 超过该长度的内嵌资源不写入历史，避免撑爆 DO 存储 */
@@ -96,55 +107,87 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-/* ══════════════════════ 文件中转（R2） ══════════════════════ */
+/* ══════════════════════ 文件中转（KV，免费无绑卡） ══════════════════════
+ *
+ * KV 每个值上限 25 MB，且只存字符串/ArrayBuffer。
+ *   数据键: f:<id>        → 二进制（ArrayBuffer，int8 编码）
+ *   元数据键: m:<id>      → JSON（名称 / MIME / 大小 / 时间戳）
+ * 两个键都设置 expirationTtl，到期自动删除，无需手动配置生命周期。
+ */
+
+const MAX_KV_VALUE = 25 * 1024 * 1024;
 
 async function handleUpload(request: Request, url: URL, env: Env): Promise<Response> {
-  const limit = Number(env.MAX_UPLOAD || 100 * 1024 * 1024);
-  const len = Number(request.headers.get('content-length') || 0);
-  if (len && len > limit) return json({ error: 'payload-too-large', limit }, 413);
+  const limit = Math.min(Number(env.MAX_UPLOAD || MAX_KV_VALUE), MAX_KV_VALUE);
+  const declared = Number(request.headers.get('content-length') || 0);
+  if (declared && declared > limit) return json({ error: 'payload-too-large', limit }, 413);
 
   const name = url.searchParams.get('name') || `upload-${Date.now()}`;
   const mime = url.searchParams.get('mime') || guessMime(name);
   const key = `${Date.now().toString(36)}-${randomId(12)}`;
 
-  await env.FILES.put(key, request.body, {
-    httpMetadata: { contentType: mime, cacheControl: 'private, max-age=3600' },
-    customMetadata: { name: encodeURIComponent(name) },
-  });
+  // 一次性读入内存（KV 单值上限 25 MB，安全）
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > limit) return json({ error: 'payload-too-large', limit }, 413);
 
-  return json({ id: key, name, size: len, mime, url: `/api/file/${key}`, ts: Date.now() });
+  const meta: FileMetaKV = {
+    id: key,
+    name,
+    mime,
+    size: buf.byteLength,
+    ts: Date.now(),
+  };
+  const ttl = Number(env.RELAY_TTL || 86400);
+
+  await env.FILES.put(`f:${key}`, buf, { expirationTtl: ttl });
+  await env.FILES.put(`m:${key}`, JSON.stringify(meta), { expirationTtl: ttl });
+
+  return json({ ...meta, url: `/api/file/${key}` });
 }
 
 async function handleDownload(request: Request, key: string, env: Env): Promise<Response> {
   if (!/^[a-z0-9-]{6,64}$/.test(key)) return json({ error: 'bad-key' }, 400);
 
-  const rangeHeader = request.headers.get('range');
-  const obj = await env.FILES.get(key, rangeHeader ? { range: request.headers } : undefined);
-  if (!obj) return json({ error: 'not-found' }, 404);
+  const [data, metaRaw] = await Promise.all([
+    env.FILES.get(`f:${key}`, 'arrayBuffer'),
+    env.FILES.get(`m:${key}`),
+  ]);
+  if (!data) return json({ error: 'not-found' }, 404);
+
+  const meta: FileMetaKV = metaRaw
+    ? JSON.parse(metaRaw)
+    : { id: key, name: key, mime: 'application/octet-stream', size: data.byteLength, ts: Date.now() };
 
   const headers = new Headers(cors());
-  obj.writeHttpMetadata(headers);
-  headers.set('etag', obj.httpEtag);
+  headers.set('content-type', meta.mime || 'application/octet-stream');
   headers.set('accept-ranges', 'bytes');
-
-  const storedName = obj.customMetadata?.name
-    ? decodeURIComponent(obj.customMetadata.name)
-    : key;
   const inline = new URL(request.url).searchParams.get('inline') === '1';
   headers.set(
     'content-disposition',
-    `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(storedName)}`,
+    `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
   );
 
-  const range = (obj as R2ObjectBody & { range?: { offset: number; length: number } }).range;
-  if (range) {
-    headers.set('content-range', `bytes ${range.offset}-${range.offset + range.length - 1}/${obj.size}`);
-    headers.set('content-length', String(range.length));
-    return new Response(request.method === 'HEAD' ? null : obj.body, { status: 206, headers });
+  // KV 无原生 Range，手动切片（视频拖动 / 断点续传）
+  const rangeHeader = request.headers.get('range');
+  if (rangeHeader) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+    if (m) {
+      let start = m[1] ? Number(m[1]) : 0;
+      let end = m[2] ? Number(m[2]) : data.byteLength - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= data.byteLength) {
+        headers.set('content-range', `bytes */${data.byteLength}`);
+        return new Response(null, { status: 416, headers });
+      }
+      end = Math.min(end, data.byteLength - 1);
+      const slice = data.slice(start, end + 1);
+      headers.set('content-range', `bytes ${start}-${end}/${data.byteLength}`);
+      headers.set('content-length', String(slice.byteLength));
+      return new Response(request.method === 'HEAD' ? null : slice, { status: 206, headers });
+    }
   }
 
-  headers.set('content-length', String(obj.size));
-  return new Response(request.method === 'HEAD' ? null : obj.body, { status: 200, headers });
+  headers.set('content-length', String(data.byteLength));
+  return new Response(request.method === 'HEAD' ? null : data, { status: 200, headers });
 }
 
 /* ══════════════════════════ Durable Object ══════════════════════════ */
