@@ -95,12 +95,12 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
               <legend className="field-label">连接方式</legend>
               <div className="connection-options">
                 <label className={`connection-option ${connectionMode === 'cloud' ? 'selected' : ''}`}>
-                  <input type="radio" name="connection" value="cloud" checked={connectionMode === 'cloud'} onChange={() => setConnectionMode('cloud')} />
+                  <input type="radio" name="connection" value="cloud" checked={connectionMode === 'cloud'} onChange={() => { setConnectionMode('cloud'); setServerError(''); }} />
                   <IconCloud />
                   <span><b>云端</b><small>跨网络连接</small></span>
                 </label>
                 <label className={`connection-option ${connectionMode === 'lan' ? 'selected' : ''}`}>
-                  <input type="radio" name="connection" value="lan" checked={connectionMode === 'lan'} onChange={() => setConnectionMode('lan')} />
+                  <input type="radio" name="connection" value="lan" checked={connectionMode === 'lan'} onChange={() => { setConnectionMode('lan'); setServerError(''); }} />
                   <IconWifi />
                   <span><b>局域网</b><small>同一 Wi-Fi</small></span>
                 </label>
@@ -115,7 +115,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                 className="input"
                 type="url"
                 value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
+                onChange={(e) => { setServerUrl(e.target.value); setServerError(''); }}
                 placeholder="https://example.com"
                 autoCapitalize="none"
                 autoCorrect="off"
