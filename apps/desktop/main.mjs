@@ -2,7 +2,7 @@
  * Lumen Electron 主进程
  *
  * 启动流程：
- *   1. 在随机端口拉起内置 Node 服务端（tsx 运行 apps/server/src/index.ts）
+ *   1. 在随机端口拉起已打包的内置 Node 服务端
  *   2. 等待 /api/health 就绪
  *   3. 创建无边框程度较低的 BrowserWindow，加载 http://127.0.0.1:<port>
  *   4. 托盘常驻 + 关闭时隐藏（可配置）
@@ -22,6 +22,7 @@ let mainWindow = null;
 let tray = null;
 let serverProc = null;
 let childPort = 0;
+let isQuitting = false;
 
 const RES_DIR = app.isPackaged
   ? path.join(process.resourcesPath, 'web')
@@ -62,7 +63,7 @@ async function startServer() {
   if (target) return target.replace(/\/$/, '');
 
   childPort = await getPort();
-  // 打包后使用 esbuild 预编译的 server.mjs；开发态直接用 node 跑 tsx 入口
+  // 打包后使用 esbuild 预编译的 server.mjs；开发态使用本地构建产物。
   const serverScript = app.isPackaged
     ? path.join(process.resourcesPath, 'server/server.mjs')
     : path.resolve(__dirname, '../server/dist/index.mjs');
@@ -72,13 +73,13 @@ async function startServer() {
   serverProc = spawn(nodeBin, [serverScript], {
     env: {
       ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
       PORT: String(childPort),
       LUMEN_HOST: '127.0.0.1',
       LUMEN_WEB_DIST: RES_DIR,
       LUMEN_DATA: path.join(app.getPath('userData'), 'relay'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
-    shell: process.platform === 'win32',
   });
 
   serverProc.stdout.on('data', (d) => process.stdout.write(`[lumen-server] ${d}`));
@@ -98,7 +99,7 @@ function createWindow(url) {
     title: 'Lumen 流明',
     backgroundColor: '#070c17',
     webPreferences: {
-      preload: path.join(__dirname, 'preload.mjs'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
@@ -114,7 +115,7 @@ function createWindow(url) {
   });
 
   mainWindow.on('close', (e) => {
-    if (app.isPackaged && !isDev) {
+    if (app.isPackaged && !isDev && !isQuitting) {
       e.preventDefault();
       mainWindow?.hide();
     }
@@ -215,6 +216,7 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
   if (serverProc && !serverProc.killed) {
     serverProc.kill('SIGTERM');
   }

@@ -11,6 +11,7 @@ PWA 已经可以在手机浏览器里「添加到主屏幕」使用。这个目�
 # 根目录执行
 npm install
 npm run build:web
+cd apps/mobile
 
 # 首次添加平台
 npx cap add android
@@ -24,12 +25,17 @@ npx cap open android    # Android Studio
 npx cap open ios        # Xcode（需 macOS）
 ```
 
-## 两种连接模式
+## 服务器地址
 
-| 模式 | 配置 | 适用场景 |
-|------|------|----------|
-| **局域网模式** | 不设 `LUMEN_SERVER_URL` | 同一 WiFi 下，前端资源打包进 App，连接界面上显示的局域网服务端地址 |
-| **云模式** | `export LUMEN_SERVER_URL=https://lumen.xxx.workers.dev` | 外网任意网络，直接加载已部署的 Workers 版本 |
+原生 App 把前端资源打包在本地，并在入房界面提供可修改的服务器地址。构建时可设置默认地址：
+
+```bash
+VITE_LUMEN_NATIVE_APP=true VITE_LUMEN_SERVER_URL=https://your-domain.example npm run build:web
+cd apps/mobile
+npx cap sync android
+```
+
+GitHub Actions 使用 `LUMEN_SERVER_URL` 仓库变量作为默认值；未配置时使用 `https://glmd.de5.net`。Android 构建产物是调试签名的 APK，签名不会在不同构建间保持一致。
 
 ## 注意事项
 

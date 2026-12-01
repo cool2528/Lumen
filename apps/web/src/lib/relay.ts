@@ -1,5 +1,5 @@
 /** 中转通道：P2P 打不通时的兜底，走服务端 / Cloudflare R2 */
-import { fileUrl } from './env';
+import { fileUrl, ORIGIN } from './env';
 
 export type UploadResult = {
   id: string;
@@ -21,7 +21,7 @@ export function uploadFile(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const qs = new URLSearchParams({ name: file.name || 'file', mime: file.type || '' });
-    xhr.open('POST', `/api/upload?${qs.toString()}`, true);
+    xhr.open('POST', fileUrl(`/api/upload?${qs.toString()}`), true);
     xhr.setRequestHeader('x-lumen-name', encodeURIComponent(file.name || 'file'));
     xhr.setRequestHeader('content-type', file.type || 'application/octet-stream');
 
@@ -71,7 +71,8 @@ export function downloadFile(path: string, name: string): void {
 /** 读取服务端配置 */
 export async function fetchInfo(): Promise<any | null> {
   try {
-    const res = await fetch('/api/info', { headers: { accept: 'application/json' } });
+    if (!ORIGIN) return null;
+    const res = await fetch(fileUrl('/api/info'), { headers: { accept: 'application/json' } });
     if (!res.ok) return null;
     return await res.json();
   } catch {

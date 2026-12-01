@@ -4,7 +4,7 @@
  * 启动内置服务端 → 验证健康接口 / 信息接口 / 中转上传下载 /
  * WebSocket 双客户端聊天与信令转发 → 输出结果 → 自动关闭。
  *
- * 用法：node scripts/smoke.mjs [port]
+ * 用法：node scripts/smoke.mjs [port] [--bundled]
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -12,8 +12,9 @@ import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = Number(process.argv[2] || 18991);
+const PORT = Number(process.argv.slice(2).find((arg) => /^\d+$/.test(arg)) || 18991);
 const BASE = `http://127.0.0.1:${PORT}`;
+const bundled = process.argv.includes('--bundled');
 
 let child = null;
 const results = [];
@@ -56,7 +57,10 @@ async function main() {
   console.log(`\n  LUMEN 冒烟测试 · ${BASE}\n`);
 
   // 1. 启动服务端
-  child = spawn(process.execPath, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'apps/server/src/index.ts')], {
+  const serverArgs = bundled
+    ? [path.join(ROOT, 'apps/server/dist/index.mjs')]
+    : [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'apps/server/src/index.ts')];
+  child = spawn(process.execPath, serverArgs, {
     cwd: ROOT,
     env: { ...process.env, PORT: String(PORT), LUMEN_HOST: '127.0.0.1', LUMEN_DATA: path.join(ROOT, 'data-smoke') },
     stdio: ['ignore', 'pipe', 'pipe'],

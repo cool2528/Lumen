@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeRoom, randomRoomCode } from '@lumen/shared';
 import { fetchInfo } from '../lib/relay';
+import { IS_NATIVE_APP, ORIGIN, setServerOrigin } from '../lib/env';
 import { getName, getRooms, getSoundOn, setName, setSoundOn } from '../lib/session';
 import type { SharedPayload } from '../App';
 import { IconBolt, IconCloud, IconCopy, IconWifi } from './icons';
@@ -18,6 +19,8 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const [info, setInfo] = useState<any>(null);
   const [sound, setSound] = useState(() => getSoundOn());
   const [busy, setBusy] = useState(false);
+  const [serverUrl, setServerUrl] = useState(ORIGIN);
+  const [serverError, setServerError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -34,6 +37,15 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     onClearError();
+    if (IS_NATIVE_APP) {
+      try {
+        setServerOrigin(serverUrl);
+        setServerError('');
+      } catch {
+        setServerError('请输入完整的服务器地址，例如 https://example.com');
+        return;
+      }
+    }
     const code = normalizeRoom(room) || randomRoomCode();
     const nickname = (name || '我').trim().slice(0, 32);
     setName(nickname);
@@ -42,7 +54,16 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   };
 
   const copyLink = () => {
-    const url = `${location.origin}/?room=${normalizeRoom(room)}`;
+    if (IS_NATIVE_APP) {
+      try {
+        setServerOrigin(serverUrl);
+        setServerError('');
+      } catch {
+        setServerError('请先填写有效的服务器地址');
+        return;
+      }
+    }
+    const url = `${ORIGIN}/?room=${normalizeRoom(room)}`;
     navigator.clipboard?.writeText(url).catch(() => {});
   };
 
@@ -63,6 +84,23 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
         </header>
 
         <form className="card gate-card" onSubmit={submit}>
+          {IS_NATIVE_APP && (
+            <label className="field">
+              <span className="field-label">服务器地址</span>
+              <input
+                className="input"
+                type="url"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                placeholder="https://example.com"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                required
+              />
+              <span className="field-hint">输入可访问的 Lumen 服务地址，之后可随时修改</span>
+            </label>
+          )}
           <label className="field">
             <span className="field-label">你的昵称</span>
             <input
@@ -124,7 +162,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
             </div>
           )}
 
-          {error && <div className="notice danger">{error}</div>}
+          {(serverError || error) && <div className="notice danger">{serverError || error}</div>}
         </form>
 
         {recent.length > 0 && (

@@ -1,0 +1,11 @@
+// GitHub 托管 runner 可能受到 Maven Central 429 限流；优先使用其 Google Cloud 镜像。
+allprojects {
+    buildscript {
+        repositories {
+            maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+        }
+    }
+    repositories {
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+    }
+}

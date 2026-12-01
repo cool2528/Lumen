@@ -73,4 +73,4 @@ npm run serve
 
 - ✅ **只推代码 + CI 构建测试**：零配置，push 到 main 即自动跑 ci.yml
 - ✅ **自动部署到 Cloudflare**：填 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`
-- ✅ **自动打包桌面端 Release**：零配置，push `v*` 标签或手动触发 release.yml
+- ✅ **自动打包桌面端与 Android Release**：push `v*` 标签或手动触发 release.yml；构建成功后发布安装包。Android 默认连接 `https://glmd.de5.net`，可用 Actions 变量 `LUMEN_SERVER_URL` 修改，App 内也可修改。

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
+import { ORIGIN } from '../lib/env';
 import { IconCheck, IconCopy, IconX } from './icons';
 
 type Props = {
@@ -12,7 +13,7 @@ export default function QrSheet({ open, room, onClose }: Props) {
   const [dataUrl, setDataUrl] = useState('');
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
 
-  const url = `${location.origin}/?room=${room}`;
+  const url = `${ORIGIN}/?room=${room}`;
 
   useEffect(() => {
     if (!open) return;

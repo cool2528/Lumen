@@ -124,11 +124,15 @@ npm run desktop:pack
 ```
 
 产物：
-- Windows：`Lumen 流明 Setup.exe` + 便携版
-- macOS：`Lumen 流明.dmg`（universal）
+- Windows：安装版 + 便携版 `.exe`
+- macOS：`.dmg` + `.zip`（universal）
 - Linux：AppImage + deb
 
 桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。也可设置 `LUMEN_URL` 环境变量直接加载已部署的 Workers 地址。
+
+推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**；取消发布选项时，仅在 Actions 运行记录中保留构建产物。
+
+桌面安装包未签名；Android APK 使用临时调试签名，适合手动安装测试，不同构建之间可能需要卸载旧版才能安装。
 
 ---
 
@@ -158,12 +162,15 @@ npx cap open android    # Android Studio
 npx cap open ios        # Xcode（macOS）
 ```
 
-连接云端部署：
+本地构建可指定服务器地址，原生 App 内也可以随时修改：
 
 ```bash
-export LUMEN_SERVER_URL=https://lumen.your-subdomain.workers.dev
-npx cap sync
+VITE_LUMEN_NATIVE_APP=true VITE_LUMEN_SERVER_URL=https://your-domain.example npm run build:web
+cd apps/mobile
+npx cap sync android
 ```
+
+GitHub Actions 默认使用 `https://glmd.de5.net`，可通过仓库 Actions 变量 `LUMEN_SERVER_URL` 修改默认值。
 
 详见 [apps/mobile/README.md](apps/mobile/README.md)。
 
