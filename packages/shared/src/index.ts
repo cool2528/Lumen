@@ -7,6 +7,8 @@
  *   - apps/web     (浏览器 / PWA / Electron 渲染进程)
  */
 
+export { LIVE_CHUNK_SIZE, decodeLiveFrame, encodeLiveFrame, isLivePeerId } from './live-frame';
+
 /* ─────────────────────────── 常量 ─────────────────────────── */
 
 /** 小于该体积的文件/图片直接 base64 内嵌进聊天消息，零额外请求 */
@@ -41,8 +43,8 @@ export type FileMeta = {
   name: string;
   size: number;
   mime: string;
-  /** 传输方式，由发送方声明，接收方据以决定是否等待 P2P */
-  mode: 'inline' | 'p2p' | 'relay';
+  /** live 为双方在线时通过云端连接实时转发。 */
+  mode: 'inline' | 'p2p' | 'relay' | 'live';
   /** mode === 'inline' 时为 data URL */
   dataUrl?: string;
   /** mode === 'relay' 时的下载路径（相对服务端根） */
@@ -57,6 +59,7 @@ export type Peer = {
   color: string;
   /** 客户端声明的平台，用于 UI 标识 */
   platform?: string;
+  liveFiles?: true;
   joinedAt: number;
 };
 
@@ -73,12 +76,13 @@ export type ClientMsg =
 
 /* 服务端 → 客户端 */
 export type ServerMsg =
-  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number }
+  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number; liveFiles?: true }
   | { t: 'peers'; peers: Peer[] }
   | { t: 'chat'; record: ChatRecord }
   | { t: 'signal'; from: string; data: unknown }
   | { t: 'typing'; from: string; on: boolean }
   | { t: 'pong'; ts: number; serverTime: number }
+  | { t: 'live-unavailable'; peerId: string }
   | { t: 'error'; code: string; message: string };
 
 export type ChatRecord = {

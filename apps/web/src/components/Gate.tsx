@@ -153,7 +153,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                     <span className="field-hint">支持 HTTP、HTTPS 和 SOCKS5，不支持账号密码</span>
                   </label>
                 )}
-                <span className="field-hint">代理用于云端聊天和文件中转；文件 P2P 直连不经过代理</span>
+                <span className="field-hint">代理用于云端聊天和文件转发。P2P 直连使用设备的网络。</span>
               </div>
             </details>
           )}

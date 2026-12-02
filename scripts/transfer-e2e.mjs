@@ -341,6 +341,45 @@ try {
   assert.equal(await hash(relaySaved), await hash(small));
   assert.equal((await fsp.readdir(temp)).filter((name) => name.startsWith('.saved-relay.bin.') && name.endsWith('.part')).length, 0);
   console.log('✓ 下载中断时保留已有文件');
+
+  // Suppress direct ICE candidates while keeping both real WebSocket connections online.
+  for (const client of [sender, receiver]) {
+    await client.page.getByRole('button', { name: '离开房间' }).click();
+    await client.page.addInitScript(() => {
+      const Connection = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Connection {
+        constructor(config) {
+          super({ ...config, iceTransportPolicy: 'relay' });
+        }
+      };
+    });
+    await client.page.reload();
+  }
+  let liveBytes = 0;
+  sender.page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
+    if (Buffer.isBuffer(payload)) liveBytes += payload.length;
+  }));
+  await join(sender, 'LIVE01', '发送端');
+  await join(receiver, 'LIVE01', '接收端');
+  await sender.page.waitForFunction(() => document.querySelector('.top-status .status-pill')?.textContent?.trim() === '2');
+  const liveFile = path.join(temp, 'live.bin');
+  await fsp.copyFile(large, liveFile);
+  await chooseFile(sender, liveFile);
+  const liveCard = sender.page.locator('.filecard').filter({ hasText: 'live.bin' });
+  const useLive = liveCard.getByRole('button', { name: '改用实时转发' });
+  await useLive.waitFor({ timeout: 30000 });
+  assert.equal(liveBytes, 0, 'live transfer must wait for the sender to choose it');
+  const storedBefore = uploadCount;
+  await useLive.click();
+  await receiver.page.getByRole('button', { name: '保存 live.bin' }).waitFor({ timeout: 90000 });
+  const liveSaved = path.join(temp, 'saved-live.bin');
+  await saveAs(receiver, 'live.bin', liveSaved);
+  assert.equal(await hash(liveSaved), expectedHash);
+  assert.ok(liveBytes >= largeSize, 'file bytes must travel over WebSocket');
+  assert.equal(uploadCount, storedBefore, 'live transfer must not upload to KV');
+  assert.match(await liveCard.innerText(), /实时转发/);
+  await liveCard.locator('.filecard-btn.done').waitFor({ timeout: 10000 });
+  console.log('✓ 直连不可用时可主动实时转发，文件完整落盘且未上传 KV');
 } catch (err) {
   console.error(err);
   for (const client of apps) {

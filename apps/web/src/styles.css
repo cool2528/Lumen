@@ -711,6 +711,17 @@ a { color: inherit; text-decoration: none; }
   margin-top: 5px; font-size: 10px; color: #fca5a5;
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
 }
+.filecard-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin-top: 5px;
+  color: var(--text-3);
+  font-size: 10px;
+}
+.filecard-live button { padding: 2px 0; }
+.filecard-live button:hover { text-decoration: underline; }
 .filecard-saved { margin-top: 5px; font-size: 10px; color: var(--mint); }
 .filecard-wait {
   margin-top: 5px; font-size: 10px; color: var(--amber);

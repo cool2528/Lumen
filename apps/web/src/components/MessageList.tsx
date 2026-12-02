@@ -12,6 +12,7 @@ type Props = {
   downloads: Record<string, DownloadState>;
   typing: Peer[];
   onRetry: (fileId: string) => void;
+  onLiveRetry?: (fileId: string) => void;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   room: string;
   mode: 'lan' | 'cloud' | 'unknown';
@@ -25,6 +26,7 @@ export default function MessageList({
   downloads,
   typing,
   onRetry,
+  onLiveRetry,
   onDownload,
   room,
   mode,
@@ -83,6 +85,7 @@ export default function MessageList({
                 download={m.file ? downloads[m.file.id] : undefined}
                 onOpenImage={setLightbox}
                 onRetry={onRetry}
+                onLiveRetry={onLiveRetry}
                 onDownload={onDownload}
               />
             );
@@ -94,7 +97,7 @@ export default function MessageList({
               color: me?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
               file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
             }} mine peer={me || undefined} showMeta={false} transfer={t} download={downloads[t.id]}
-              onOpenImage={setLightbox} onRetry={onRetry} onDownload={onDownload} />
+              onOpenImage={setLightbox} onRetry={onRetry} onLiveRetry={onLiveRetry} onDownload={onDownload} />
           ))}
 
           {typing.length > 0 && (
@@ -133,6 +136,7 @@ function Row({
   download,
   onOpenImage,
   onRetry,
+  onLiveRetry,
   onDownload,
 }: {
   record: ChatRecord;
@@ -143,6 +147,7 @@ function Row({
   download?: DownloadState;
   onOpenImage: (url: string) => void;
   onRetry: (id: string) => void;
+  onLiveRetry?: (id: string) => void;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
 }) {
   if (record.kind === 'system') {
@@ -180,6 +185,7 @@ function Row({
             mine={mine}
             ts={record.ts}
             onRetry={onRetry}
+            onLiveRetry={onLiveRetry}
             onDownload={onDownload}
           />
         ) : (
@@ -202,6 +208,7 @@ function FileCard({
   mine,
   ts,
   onRetry,
+  onLiveRetry,
   onDownload,
 }: {
   file: NonNullable<ChatRecord['file']>;
@@ -210,6 +217,7 @@ function FileCard({
   mine: boolean;
   ts: number;
   onRetry: (id: string) => void;
+  onLiveRetry?: (id: string) => void;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
 }) {
   const isImg = /^image\//i.test(file.mime || '');
@@ -235,7 +243,7 @@ function FileCard({
           <span>{formatBytes(file.size)}</span>
           <span className="dot-sep">·</span>
           <span className="mode-tag">
-            {mode === 'p2p' ? 'P2P 直连' : mode === 'relay' ? '中转' : '内嵌'}
+            {mode === 'p2p' ? 'P2P 直连' : mode === 'live' ? '实时转发' : mode === 'relay' ? '中转' : '内嵌'}
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
@@ -266,9 +274,19 @@ function FileCard({
           </div>
         )}
 
+        {status === 'failed' && mine && transfer?.retryable !== false && onLiveRetry && (
+          <div className="filecard-live">
+            <button className="link-btn" onClick={() => onLiveRetry(file.id)}>
+              {mode === 'live' ? '重试实时转发' : '改用实时转发'}
+            </button>
+            <span>双方需在线，文件不会保存在云端</span>
+          </div>
+        )}
+
         {status === 'pending' && (
           <div className="filecard-wait">
-            <IconSpinner width={14} height={14} /> {mine ? '正在建立点对点连接…' : '等待点对点传输…'}
+            <IconSpinner width={14} height={14} />
+            {mode === 'live' ? '准备实时转发…' : mine ? '正在建立点对点连接…' : '等待点对点传输…'}
           </div>
         )}
       </div>

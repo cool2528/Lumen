@@ -166,6 +166,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
         downloads={lumen.downloads}
         typing={typing}
         onRetry={(id) => void lumen.retryFile(id)}
+        onLiveRetry={lumen.liveAvailable ? (id) => void lumen.retryFile(id, 'live') : undefined}
         onDownload={(file, token) => void lumen.saveFile(file, token)}
         room={lumen.room}
         mode={mode}
@@ -194,7 +195,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
           <div className="drop-inner">
             <IconBolt width={40} height={40} />
             <p>松手即发送</p>
-            <span>图片自动内嵌，大文件走点对点</span>
+            <span>图片自动内嵌，大文件优先直连</span>
           </div>
         </div>
       )}

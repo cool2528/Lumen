@@ -12,7 +12,10 @@
 import {
   MAX_TEXT,
   colorFromId,
+  decodeLiveFrame,
+  encodeLiveFrame,
   guessMime,
+  isLivePeerId,
   normalizeRoom,
   randomId,
   type ChatKind,
@@ -236,7 +239,10 @@ export class ChatRoom implements DurableObject {
   /* ---------- Hibernation 回调 ---------- */
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
-    if (typeof raw !== 'string') return;
+    if (typeof raw !== 'string') {
+      this.forwardLiveFile(ws, raw);
+      return;
+    }
     let msg: ClientMsg;
     try {
       msg = JSON.parse(raw);
@@ -307,6 +313,26 @@ export class ChatRoom implements DurableObject {
 
   /* ---------- 业务 ---------- */
 
+  private forwardLiveFile(sender: WebSocket, raw: ArrayBuffer): void {
+    const from = this.peerOf(sender);
+    if (!from?.liveFiles || !isLivePeerId(from.id)) return;
+    const frame = decodeLiveFrame(raw);
+    if (!frame || frame.peerId === from.id) return;
+
+    for (const socket of this.state.getWebSockets()) {
+      if (socket === sender || socket.readyState !== WebSocket.OPEN) continue;
+      const recipient = this.peerOf(socket);
+      if (recipient?.id !== frame.peerId || !recipient.liveFiles) continue;
+      try {
+        socket.send(encodeLiveFrame(from.id, frame.data));
+        return;
+      } catch {
+        break;
+      }
+    }
+    safeSend(sender, { t: 'live-unavailable', peerId: frame.peerId });
+  }
+
   private async onJoin(ws: WebSocket, incoming: Peer): Promise<void> {
     const id = incoming?.id || `p${randomId(8)}`;
     const peer: Peer = {
@@ -315,21 +341,24 @@ export class ChatRoom implements DurableObject {
       color: incoming?.color || colorFromId(id),
       platform: String(incoming?.platform || '').slice(0, 32),
       joinedAt: Date.now(),
+      liveFiles: incoming?.liveFiles === true && isLivePeerId(id) ? true : undefined,
     };
+    const history = await this.history();
+    if (ws.readyState !== WebSocket.OPEN) return;
     ws.serializeAttachment(peer);
-
-    this.broadcast({ t: 'chat', record: this.systemRecord(`${peer.name} 加入了房间`) }, ws);
-    this.broadcastPeers();
-
     const welcome: ServerMsg = {
       t: 'welcome',
       room: 'room',
       you: peer,
       peers: this.peers(),
-      history: await this.history(),
+      history,
       serverTime: Date.now(),
+      liveFiles: true,
     };
     safeSend(ws, welcome);
+    // The new client must receive its capabilities before other peers can send it file frames.
+    this.broadcast({ t: 'chat', record: this.systemRecord(`${peer.name} 加入了房间`) }, ws);
+    this.broadcastPeers();
   }
 
   private async onLeave(ws: WebSocket): Promise<void> {
@@ -445,7 +474,7 @@ function normalizeFile(file?: FileMeta): FileMeta | undefined {
     name: String(file.name || 'file').slice(0, 180),
     size: Number.isFinite(size) && size >= 0 ? size : 0,
     mime: String(file.mime || 'application/octet-stream').slice(0, 120),
-    mode: file.mode === 'inline' || file.mode === 'relay' ? file.mode : 'p2p',
+    mode: file.mode === 'inline' || file.mode === 'relay' || file.mode === 'live' ? file.mode : 'p2p',
     dataUrl: typeof file.dataUrl === 'string' ? file.dataUrl : undefined,
     url: typeof file.url === 'string' ? file.url.slice(0, 512) : undefined,
     thumb: typeof file.thumb === 'string' ? file.thumb : undefined,
