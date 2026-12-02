@@ -27,6 +27,8 @@ export function failureKind(error: unknown): string {
 
 function addressScope(address?: string | null): string {
   if (!address) return 'hidden';
+  // Chromium exposes IPv6 in brackets on RTCIceCandidate, and without them in RTCStats.
+  if (address.startsWith('[') && address.endsWith(']')) address = address.slice(1, -1);
   if (/\.local\.?$/i.test(address)) return 'mdns';
   if (address.includes(':')) {
     if (address === '::1') return 'loopback-v6';

@@ -47,13 +47,14 @@ function normalizeProxyOrigin(value: string): string {
   return `${url.protocol}//${url.host}`;
 }
 
-export async function setDesktopConnection(mode: 'cloud' | 'lan', cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string): Promise<void> {
+export async function setDesktopConnection(mode: 'cloud' | 'lan', cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string, forwardedPorts?: string): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
   const info = await window.lumenDesktop.setConnection({
     mode,
     cloudUrl: mode === 'cloud' ? normalizeServerOrigin(cloudUrl) : cloudUrl,
     proxyMode,
     proxyUrl: mode === 'cloud' && proxyMode === 'custom' ? normalizeProxyOrigin(proxyUrl) : proxyUrl,
+    forwardedPorts: forwardedPorts?.trim(),
   });
   DESKTOP_CONNECTION = info;
   ORIGIN = info.mode === 'lan' ? info.localOrigin : info.cloudUrl;

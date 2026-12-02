@@ -93,6 +93,21 @@ function normalizeProxyOrigin(value) {
   return `${url.protocol}//${url.host}`;
 }
 
+function udpPortRange(ports) {
+  if (ports === '') return { min: 0, max: 0 };
+  const match = typeof ports === 'string' && /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(ports.trim());
+  const min = match && Number(match[1]);
+  const max = match && Number(match[2] || match[1]);
+  if (!match || min < 1024 || max < min || max > 65535) {
+    throw new Error('请输入 1024 到 65535 之间的 UDP 端口或连续范围，例如 48200-48215');
+  }
+  return { min, max };
+}
+
+function effectiveUdpRange(settings) {
+  return udpPortRange(settings.mode === 'cloud' ? settings.forwardedPorts : '');
+}
+
 function readConnection() {
   let saved = {};
   try {
@@ -115,7 +130,11 @@ function readConnection() {
   }
   const proxyMode = saved.proxyMode === 'direct' ? 'direct' :
     saved.proxyMode === 'custom' && proxyUrl ? 'custom' : 'system';
-  return { mode: process.env.LUMEN_URL ? 'cloud' : saved.mode === 'lan' ? 'lan' : 'cloud', cloudUrl, proxyMode, proxyUrl };
+  let forwardedPorts = '';
+  try {
+    if (saved.forwardedPorts && udpPortRange(saved.forwardedPorts).min) forwardedPorts = saved.forwardedPorts.trim();
+  } catch { /* Use normal ICE if an old preference is invalid. */ }
+  return { mode: process.env.LUMEN_URL ? 'cloud' : saved.mode === 'lan' ? 'lan' : 'cloud', cloudUrl, proxyMode, proxyUrl, forwardedPorts };
 }
 
 function lanAddress() {
@@ -136,6 +155,7 @@ function connectionInfo() {
   const ip = lanAddress();
   return {
     ...connection,
+    webrtcUdpRange: effectiveUdpRange(connection),
     version: app.getVersion(),
     localOrigin: `http://127.0.0.1:${childPort}`,
     lanOrigin: ip ? `http://${ip}:${childPort}` : null,
@@ -237,7 +257,9 @@ async function updateConnection(next) {
     proxyMode: next.mode === 'lan' ? connection.proxyMode : next.proxyMode,
     proxyUrl: next.mode === 'cloud' && next.proxyMode === 'custom'
       ? normalizeProxyOrigin(next.proxyUrl) : connection.proxyUrl,
+    forwardedPorts: next.mode === 'cloud' && next.forwardedPorts !== undefined ? next.forwardedPorts : connection.forwardedPorts,
   };
+  const udpRange = effectiveUdpRange(updated);
   const previous = connection;
   if (updated.mode !== previous.mode) {
     await stopServer();
@@ -250,12 +272,15 @@ async function updateConnection(next) {
     }
   }
   const proxyChanged = updated.mode !== previous.mode || updated.proxyMode !== previous.proxyMode || updated.proxyUrl !== previous.proxyUrl;
+  const portsChanged = updated.mode !== previous.mode || updated.forwardedPorts !== previous.forwardedPorts;
   try {
     if (proxyChanged) await applyProxy(updated);
+    if (portsChanged) mainWindow.webContents.setWebRTCUDPPortRange(udpRange);
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
     fs.writeFileSync(settingsPath, JSON.stringify(updated), { mode: 0o600 });
   } catch (err) {
     if (proxyChanged) await applyProxy(previous).catch(() => {});
+    if (portsChanged) mainWindow?.webContents.setWebRTCUDPPortRange(effectiveUdpRange(previous));
     if (updated.mode !== previous.mode) {
       await stopServer();
       await startServer(previous.mode);
@@ -475,6 +500,7 @@ function createWindow(url) {
     },
   });
 
+  mainWindow.webContents.setWebRTCUDPPortRange(effectiveUdpRange(connection));
   mainWindow.loadURL(url);
   mainWindow.once('ready-to-show', () => mainWindow?.show());
 

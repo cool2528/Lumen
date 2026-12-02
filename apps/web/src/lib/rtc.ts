@@ -10,6 +10,7 @@
  */
 import { CHUNK_SIZE, LIVE_CHUNK_SIZE, encodeLiveFrame, randomId } from '@lumen/shared';
 import { diagnostic, failureKind, observeRtc } from './diagnostics';
+import { DESKTOP_CONNECTION } from './env';
 
 export type SignalData =
   | { kind: 'start' }
@@ -112,6 +113,19 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : fallback;
 }
 
+// An explicit same-port router rule can differ from the mapping STUN observed on its own connection.
+function forwardedCandidate(ice: RTCIceCandidate, range: LumenDesktopConnection['webrtcUdpRange']): RTCIceCandidateInit | null {
+  const port = ice.relatedPort;
+  if (!range?.min || ice.type !== 'srflx' || ice.protocol !== 'udp' || !port || port === ice.port ||
+      port < range.min || port > range.max || !ice.address || !/^\d+\.\d+\.\d+\.\d+$/.test(ice.address)) return null;
+  const result = ice.toJSON();
+  const fields = ice.candidate.split(/\s+/);
+  fields[0] = 'candidate:F' + fields[0].slice('candidate:'.length, 'candidate:'.length + 31);
+  fields[5] = String(port);
+  result.candidate = fields.join(' ');
+  return result;
+}
+
 export class RtcManager {
   private myId: string;
   private readonly hooks: RtcHooks;
@@ -175,12 +189,21 @@ export class RtcManager {
     this.links.set(peerId, link);
     this.hooks.onLinkState(peerId, 'connecting');
 
-    pc.onicecandidate = (ev) => {
-      if (!link.closed && ev.candidate) {
-        const candidate = ev.candidate.toJSON();
-        if (link.localDescriptionSent) this.sendSignal(link, { kind: 'ice', candidate });
-        else link.pendingLocalIce.push(candidate);
-      }
+    const sentMappings = new Set<string>();
+    const announce = (candidate: RTCIceCandidateInit) => {
+      if (link.localDescriptionSent) this.sendSignal(link, { kind: 'ice', candidate });
+      else link.pendingLocalIce.push(candidate);
+    };
+    pc.onicecandidate = ({ candidate }) => {
+      if (link.closed || !candidate) return;
+      announce(candidate.toJSON());
+      const mapped = forwardedCandidate(candidate, DESKTOP_CONNECTION?.webrtcUdpRange);
+      if (!mapped) return;
+      const key = [candidate.sdpMid, candidate.address, candidate.relatedPort].join('/');
+      if (sentMappings.has(key)) return;
+      sentMappings.add(key);
+      announce(mapped);
+      link.trace?.log('rtc.forwarded-candidate', { protocol: 'udp', port: candidate.relatedPort ?? undefined });
     };
 
     pc.onconnectionstatechange = () => {

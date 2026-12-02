@@ -24,6 +24,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'custom'>(DESKTOP_CONNECTION?.proxyMode || 'system');
   const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
   const [proxyExpanded, setProxyExpanded] = useState(DESKTOP_CONNECTION?.proxyMode === 'custom');
+  const [forwardedPorts, setForwardedPorts] = useState(DESKTOP_CONNECTION?.forwardedPorts || '');
   const [serverError, setServerError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -39,7 +40,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const mode = IS_DESKTOP_APP ? connectionMode : info?.mode === 'cloud' ? 'cloud' : info?.mode === 'lan' ? 'lan' : null;
 
   const applyConnection = async () => {
-    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl);
+    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts);
     else if (IS_NATIVE_APP) setServerOrigin(serverUrl);
   };
 
@@ -154,6 +155,19 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                   </label>
                 )}
                 <span className="field-hint">代理用于云端聊天和文件转发。P2P 直连使用设备的网络。</span>
+              </div>
+            </details>
+          )}
+          {connectionMode === 'cloud' && DESKTOP_CONNECTION?.webrtcUdpRange && (
+            <details className="port-settings">
+              <summary><span>P2P 直连端口</span><span>{forwardedPorts || '自动'}</span></summary>
+              <div className="proxy-fields">
+                <label className="field">
+                  <span className="field-label">已转发的 UDP 端口</span>
+                  <input className="input" value={forwardedPorts} disabled={busy}
+                    placeholder="例如 48200-48215" onChange={e => { setForwardedPorts(e.target.value); setServerError(''); }} />
+                </label>
+                <span className="field-hint">留空使用自动打洞。有公网 IPv4 时，可在一端路由器将相同的内外 UDP 端口转发到这台电脑，再填入范围。</span>
               </div>
             </details>
           )}

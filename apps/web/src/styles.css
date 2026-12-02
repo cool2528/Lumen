@@ -273,9 +273,9 @@ a { color: inherit; text-decoration: none; }
 .connection-option b { font-size: 13px; color: var(--text); }
 .connection-option small { font-size: 11px; color: var(--text-3); }
 
-.proxy-settings { border: 1px solid var(--line); border-radius: 12px; background: rgba(7, 12, 23, 0.32); }
-.proxy-settings summary { cursor: pointer; padding: 11px 12px; color: var(--text-2); font-size: 12px; font-weight: 600; }
-.proxy-settings summary span:last-child { float: right; color: var(--text-3); font-weight: 400; }
+:is(.proxy-settings, .port-settings) { border: 1px solid var(--line); border-radius: 12px; background: rgba(7, 12, 23, 0.32); }
+:is(.proxy-settings, .port-settings) summary { cursor: pointer; padding: 11px 12px; color: var(--text-2); font-size: 12px; font-weight: 600; }
+:is(.proxy-settings, .port-settings) summary span:last-child { float: right; color: var(--text-3); font-weight: 400; }
 .proxy-fields { display: flex; flex-direction: column; gap: 12px; padding: 0 12px 12px; }
 
 .field { display: flex; flex-direction: column; gap: 8px; }

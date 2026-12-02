@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -37,6 +38,63 @@ async function freePort() {
   const port = await listen(server);
   await new Promise((resolve) => server.close(resolve));
   return port;
+}
+
+// The STUN destination sees a different port than the one the user forwarded to the RTC socket.
+async function startTestStun() {
+  const interfaces = Object.values(os.networkInterfaces()).flat().filter(nic => nic?.family === 'IPv4');
+  const local = interfaces.find(nic => !nic.internal);
+  assert.ok(local, 'An IPv4 interface is required for the mapped-port test');
+  const localAddresses = new Set(interfaces.map(nic => nic.address));
+  const server = dgram.createSocket('udp4');
+  server.on('message', (packet, remote) => {
+    if (!localAddresses.has(remote.address) || packet.length < 20 ||
+        packet.readUInt16BE(0) !== 1 || packet.readUInt32BE(4) !== 0x2112a442) return;
+    const reply = Buffer.alloc(32);
+    packet.copy(reply, 4, 4, 20);
+    reply.writeUInt16BE(0x0101, 0);
+    reply.writeUInt16BE(12, 2);
+    reply.writeUInt16BE(0x0020, 20);
+    reply.writeUInt16BE(8, 22);
+    reply[25] = 1;
+    reply.writeUInt16BE(49151 ^ 0x2112, 26);
+    remote.address.split('.').forEach((octet, i) => { reply[28 + i] = Number(octet) ^ reply[4 + i]; });
+    server.send(reply, remote.port, remote.address);
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.bind(0, local.address, resolve);
+  });
+  return { server, url: `stun:${local.address}:${server.address().port}` };
+}
+
+async function allowOnlyForwardedCandidate(client, stunUrl) {
+  await client.page.addInitScript((url) => {
+    const NativeConnection = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends NativeConnection {
+      constructor(configuration) {
+        super({ ...configuration, iceServers: [{ urls: url }] });
+        window.testPortConnection = this;
+      }
+    };
+    window.testForwardedCandidates = 0;
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (frame) {
+      if (typeof frame !== 'string') throw new Error('Unexpected binary relay frame in a direct transfer');
+      const msg = JSON.parse(frame);
+      if (msg.t === 'signal') {
+        if (msg.data.kind === 'ice') {
+          if (!msg.data.candidate.candidate.startsWith('candidate:F')) return;
+          window.testForwardedCandidates++;
+        } else if (msg.data.sdp) {
+          msg.data.sdp = msg.data.sdp.replace(/^a=(?:candidate:[^\r\n]*|end-of-candidates)\r?\n/gm, '');
+          frame = JSON.stringify(msg);
+        }
+      }
+      return send.call(this, frame);
+    };
+  }, stunUrl);
+  await client.page.reload();
 }
 function hash(file) {
   return new Promise((resolve, reject) => {
@@ -425,6 +483,43 @@ try {
   const previous = await exportLog(reopened, 'after-restart.log');
   assert.ok(previous.some(row => row.event === 'transfer.complete' && row.attempt === sent.attempt));
   console.log('✓ 两端诊断日志可关联直连、失败协商与实时转发，重启后仍可导出');
+
+  await sender.app.close();
+  const stun = await startTestStun();
+  try {
+    await Promise.all([third, reopened].map(client => allowOnlyForwardedCandidate(client, stun.url)));
+    await third.page.locator('.port-settings summary').click();
+    const portInput = third.page.getByLabel('已转发的 UDP 端口');
+    await portInput.fill('900-800');
+    await third.page.getByRole('button', { name: '进入房间' }).click();
+    await third.page.getByText(/请输入 1024 到 65535/).waitFor({ timeout: 5000 });
+    await portInput.fill('48200-48215');
+    const beforeUpload = uploadCount;
+    await join(third, 'MAPPED1', '端口映射端');
+    await join(reopened, 'MAPPED1', '外网端');
+    await third.page.getByText('P2P ×1').waitFor({ timeout: 30000 });
+    await chooseFile(third, large);
+    const saved = path.join(temp, 'mapped-file.bin');
+    await reopened.page.getByRole('button', { name: '保存 large.bin' }).waitFor({ timeout: 90000 });
+    await saveAs(reopened, 'large.bin', saved);
+    assert.equal(await hash(saved), expectedHash);
+    assert.equal(uploadCount, beforeUpload);
+    assert.ok(await third.page.evaluate(() => window.testForwardedCandidates > 0));
+    assert.equal(await reopened.page.evaluate(() => window.testForwardedCandidates), 0);
+    const remote = await reopened.page.evaluate(async () => {
+      const stats = await window.testPortConnection.getStats();
+      const transport = [...stats.values()].find(row => row.type === 'transport' && row.selectedCandidatePairId);
+      const pair = stats.get(transport.selectedCandidatePairId);
+      const candidate = stats.get(pair.remoteCandidateId);
+      return { port: candidate.port, protocol: candidate.protocol, state: pair.state };
+    });
+    assert.equal(remote.protocol, 'udp');
+    assert.equal(remote.state, 'succeeded');
+    assert.ok(remote.port >= 48200 && remote.port <= 48215);
+    console.log('✓ 仅通过显式转发的 UDP 端口建链，大文件直传后哈希一致');
+  } finally {
+    stun.server.close();
+  }
 } catch (err) {
   console.error(err);
   for (const client of apps) {
