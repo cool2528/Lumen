@@ -25,7 +25,7 @@
     "npmRebuild": false,
     "directories": { "output": "../../release" },
     "artifactName": "Lumen-${version}-${os}-${arch}.${ext}",
-    "files": ["main.mjs", "preload.cjs", "icons/**/*"],
+    "files": ["main.mjs", "preload.cjs", "diagnostics.mjs", "icons/**/*"],
     "extraResources": [
       { "from": "../web/dist", "to": "web" },
       { "from": "../server/dist/index.mjs", "to": "server/server.mjs" }

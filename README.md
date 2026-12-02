@@ -137,6 +137,8 @@ npm run desktop:pack
 
 桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。`LUMEN_URL` 环境变量可覆盖启动时的云端地址。
 
+排查直连时，让两端进入同一房间，发送一次文件。出现问题后，在两台电脑上分别选择桌面菜单 **Lumen → 导出连接诊断日志…**。日志自动保存在本机，重启后也能导出最近的记录。两份报告可以按协商和传输标识匹配，查看信令收发、ICE 候选类型、连通性探测的请求与应答、数据通道状态和文件写入进度。报告保留地址类别与端口，省略完整 IP、房间号、聊天正文、文件名和 SDP 原文。
+
 推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**；取消发布选项时，仅在 Actions 运行记录中保留构建产物。
 
 `npm run build && npm run test:transfers` 会启动隔离的本地 Worker 和真实 Electron 客户端，验证直连、重试、多人接收、磁盘保存以及代理下的中转下载；Linux 需要通过 `xvfb-run -a npm run test:transfers` 运行。

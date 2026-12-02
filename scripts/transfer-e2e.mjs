@@ -169,6 +169,23 @@ async function saveAs(client, name, destination) {
   await client.page.getByRole('button', { name: `保存 ${name}` }).click();
   await client.page.locator('.filecard').filter({ hasText: name }).locator('.filecard-saved').waitFor({ timeout: 60000 });
 }
+
+async function exportLog(client, filename) {
+  const destination = path.join(temp, filename);
+  await client.app.evaluate(async ({ Menu, BrowserWindow, dialog }, file) => {
+    const item = Menu.getApplicationMenu()?.getMenuItemById('export-connection-log');
+    if (!item) throw new Error('Missing diagnostics menu');
+    const original = dialog.showSaveDialog;
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
+    try { await item.click(item, BrowserWindow.getFocusedWindow(), {}); }
+    finally { dialog.showSaveDialog = original; }
+  }, destination);
+  for (let i = 0; i < 50 && !fs.existsSync(destination); i++) await delay(100);
+  const raw = await fsp.readFile(destination, 'utf8');
+  assert.doesNotMatch(raw, /127\.0\.0\.1|\.local\b|cloud\.lumen\.test|冰山日志测试|large\.bin|live\.bin|TESTA1|LIVE01|ice-ufrag|ice-pwd|candidate:/i);
+  return raw.trim().split('\n').map(line => JSON.parse(line));
+}
+
 async function partFiles(profile) {
   const dir = path.join(profile, 'incoming');
   const sessions = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
@@ -362,6 +379,8 @@ try {
   await join(sender, 'LIVE01', '发送端');
   await join(receiver, 'LIVE01', '接收端');
   await sender.page.waitForFunction(() => document.querySelector('.top-status .status-pill')?.textContent?.trim() === '2');
+  await sender.page.locator('textarea').fill('冰山日志测试');
+  await sender.page.getByRole('button', { name: '发送', exact: true }).click();
   const liveFile = path.join(temp, 'live.bin');
   await fsp.copyFile(large, liveFile);
   await chooseFile(sender, liveFile);
@@ -369,6 +388,13 @@ try {
   const useLive = liveCard.getByRole('button', { name: '改用实时转发' });
   await useLive.waitFor({ timeout: 30000 });
   assert.equal(liveBytes, 0, 'live transfer must wait for the sender to choose it');
+  const blockedLog = await exportLog(sender, 'blocked.log');
+  const unavailable = blockedLog.findLast(row => row.event === 'transfer.unavailable' && row.mode === 'p2p');
+  assert.equal(unavailable.peers, 1);
+  assert.equal(unavailable.reachable, 0);
+  const wait = blockedLog.findLast(row => row.event === 'rtc.wait-end' && row.transfer === unavailable.transfer);
+  assert.equal(wait.ok, false);
+  assert.ok(blockedLog.some(row => row.event === 'rtc.stats' && row.link === wait.link && !row.selected));
   const storedBefore = uploadCount;
   await useLive.click();
   await receiver.page.getByRole('button', { name: '保存 live.bin' }).waitFor({ timeout: 90000 });
@@ -380,6 +406,25 @@ try {
   assert.match(await liveCard.innerText(), /实时转发/);
   await liveCard.locator('.filecard-btn.done').waitFor({ timeout: 10000 });
   console.log('✓ 直连不可用时可主动实时转发，文件完整落盘且未上传 KV');
+
+  const [sentLog, receivedLog] = await Promise.all([exportLog(sender, 'sender.log'), exportLog(receiver, 'receiver.log')]);
+  for (const log of [sentLog, receivedLog]) {
+    assert.ok(log.some(row => row.event === 'app.session' && row.version && row.platform === process.platform));
+    assert.ok(log.some(row => row.event === 'socket.proxy' && row.proxyMode === 'custom' && row.effectiveProxy === 'PROXY'));
+    assert.ok(log.some(row => row.event === 'rtc.pair' && row.selected && row.state === 'succeeded' && row.localType));
+    assert.ok(log.some(row => row.event === 'rtc.signal' && row.kind === 'ice' && row.direction === 'in' && row.scope));
+  }
+  const offer = sentLog.find(row => row.event === 'rtc.signal' && row.link === wait.link && row.kind === 'offer');
+  assert.ok(offer.descriptionId);
+  assert.ok(receivedLog.some(row => row.event === 'rtc.signal' && row.kind === 'offer' && row.direction !== offer.direction && row.descriptionId === offer.descriptionId));
+  const sent = sentLog.find(row => row.event === 'transfer.complete' && row.transfer === unavailable.transfer && row.mode === 'live');
+  assert.equal(sent.ackBytes, largeSize);
+  assert.ok(receivedLog.some(row => row.event === 'transfer.complete' && row.transfer === sent.transfer && row.attempt === sent.attempt && row.writtenBytes === largeSize));
+  await receiver.app.close();
+  const reopened = await launch('reopened', origin, receiver.profile);
+  const previous = await exportLog(reopened, 'after-restart.log');
+  assert.ok(previous.some(row => row.event === 'transfer.complete' && row.attempt === sent.attempt));
+  console.log('✓ 两端诊断日志可关联直连、失败协商与实时转发，重启后仍可导出');
 } catch (err) {
   console.error(err);
   for (const client of apps) {

@@ -12,6 +12,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { createDiagnosticLog } from './diagnostics.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = process.argv.includes('--dev');
@@ -25,6 +26,7 @@ const incomingFiles = new Map();
 const DEFAULT_CLOUD_URL = 'https://glmd.de5.net';
 const settingsPath = path.join(app.getPath('userData'), 'connection.json');
 const incomingRoot = path.join(app.getPath('userData'), 'incoming');
+const diagnostics = createDiagnosticLog(path.join(app.getPath('userData'), 'diagnostics'), app.getVersion());
 const incomingSessionDir = path.join(incomingRoot, `${process.pid}-${randomBytes(8).toString('hex')}`);
 let connection = readConnection();
 
@@ -134,6 +136,7 @@ function connectionInfo() {
   const ip = lanAddress();
   return {
     ...connection,
+    version: app.getVersion(),
     localOrigin: `http://127.0.0.1:${childPort}`,
     lanOrigin: ip ? `http://${ip}:${childPort}` : null,
   };
@@ -211,6 +214,16 @@ async function applyProxy(settings) {
   await session.defaultSession.setProxy(config);
   // Chromium 可能复用旧连接，关闭连接后新的设置才会立即生效。
   await session.defaultSession.closeAllConnections();
+  logProxy(settings);
+}
+
+function logProxy(settings) {
+  const fields = { mode: settings.mode, proxyMode: settings.proxyMode };
+  const target = settings.mode === 'cloud' ? settings.cloudUrl : 'http://127.0.0.1';
+  void session.defaultSession.resolveProxy(target).then(rules => {
+    const effectiveProxy = rules.split(/[ ;]/, 1)[0] || 'unknown';
+    diagnostics.record('socket.proxy', { ...fields, effectiveProxy });
+  }).catch(() => diagnostics.record('socket.proxy', { ...fields, effectiveProxy: 'unknown' }));
 }
 
 async function updateConnection(next) {
@@ -250,6 +263,7 @@ async function updateConnection(next) {
     throw new Error(`无法应用连接设置：${err.message}`);
   }
   connection = updated;
+  if (!proxyChanged && updated.cloudUrl !== previous.cloudUrl) logProxy(updated);
   return connectionInfo();
 }
 
@@ -259,6 +273,12 @@ ipcMain.on('lumen:get-connection', (event) => {
 ipcMain.handle('lumen:set-connection', async (event, next) => {
   if (event.sender !== mainWindow?.webContents) throw new Error('无权修改连接设置');
   return updateConnection(next);
+});
+
+ipcMain.on('lumen:diagnostic', (event, name, fields) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame ||
+      !event.senderFrame?.url.startsWith('http://127.0.0.1:' + childPort + '/')) return;
+  diagnostics.record(name, fields);
 });
 
 function requireMainWindow(event) {
@@ -475,6 +495,26 @@ function createWindow(url) {
   });
 }
 
+async function exportDiagnostics() {
+  let temporary;
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const name = ['Lumen', app.getVersion(), process.platform, stamp].join('-') + '.log';
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: '导出连接诊断日志',
+      defaultPath: path.join(app.getPath('downloads'), name),
+      filters: [{ name: '连接诊断日志', extensions: ['log'] }],
+    });
+    if (canceled || !filePath) return;
+    temporary = filePath + '.' + randomBytes(6).toString('hex') + '.part';
+    await fs.promises.writeFile(temporary, diagnostics.snapshot(), { flag: 'wx', mode: 0o600 });
+    await fs.promises.rename(temporary, filePath);
+  } catch (err) {
+    if (temporary) await fs.promises.unlink(temporary).catch(() => {});
+    dialog.showErrorBox('诊断日志导出失败', fileError(err).message);
+  }
+}
+
 function buildMenu() {
   const template = [
     ...(process.platform === 'darwin'
@@ -490,6 +530,7 @@ function buildMenu() {
             await clipboardWrite(url);
           },
         },
+        { id: 'export-connection-log', label: '导出连接诊断日志…', click: exportDiagnostics },
         { type: 'separator' },
         { role: 'reload' },
         { role: 'toggleDevTools' },
@@ -542,6 +583,12 @@ function createTray() {
 
 app.whenReady().then(async () => {
   try {
+    diagnostics.record('app.start', { mode: connection.mode, proxyMode: connection.proxyMode });
+    session.defaultSession.webRequest.onErrorOccurred(details => {
+      if (details.resourceType === 'webSocket' && details.webContentsId === mainWindow?.webContents.id) {
+        diagnostics.record('socket.network-error', { error: details.error.replace(/^net::/, '') });
+      }
+    });
     await cleanupOldIncoming();
     const url = await startServer();
     await applyProxy(connection);
@@ -568,6 +615,8 @@ app.on('activate', () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  diagnostics.record('app.quit');
+  diagnostics.flush();
   if (serverProc && !serverProc.killed) {
     serverProc.kill('SIGTERM');
   }

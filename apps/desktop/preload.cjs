@@ -1,11 +1,13 @@
-/** 仅暴露连接设置和受限的文件收发能力。 */
+/** 桌面连接、诊断和文件收发的受限接口。 */
 const { contextBridge, ipcRenderer } = require('electron');
+const connection = ipcRenderer.sendSync('lumen:get-connection');
 
 contextBridge.exposeInMainWorld('lumenDesktop', {
   platform: process.platform,
-  version: process.env.npm_package_version || '1.0.0',
+  version: connection?.version,
   isDesktop: true,
-  connection: ipcRenderer.sendSync('lumen:get-connection'),
+  connection,
+  recordDiagnostic: (name, fields) => ipcRenderer.send('lumen:diagnostic', name, fields),
   setConnection: (settings) => ipcRenderer.invoke('lumen:set-connection', settings),
   download: (details) => ipcRenderer.invoke('lumen:download', details),
   receiveStart: (details) => ipcRenderer.invoke('lumen:receive-start', details),

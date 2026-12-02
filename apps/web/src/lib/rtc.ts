@@ -9,6 +9,7 @@
  *   · 连接中断时通知调用方，由调用方决定是否重试或中转
  */
 import { CHUNK_SIZE, LIVE_CHUNK_SIZE, encodeLiveFrame, randomId } from '@lumen/shared';
+import { diagnostic, failureKind, observeRtc } from './diagnostics';
 
 export type SignalData =
   | { kind: 'start' }
@@ -27,7 +28,7 @@ export type IncomingWriter = {
 };
 
 export type RtcHooks = {
-  sendSignal: (to: string, data: SignalData) => void;
+  sendSignal: (to: string, data: SignalData) => boolean;
   onIncomingStart: (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode) => Promise<IncomingWriter>;
   onIncomingProgress: (from: string, id: string, received: number, total: number) => void;
   onIncomingDone: (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => void;
@@ -53,6 +54,7 @@ type Recv = {
   flow: boolean;
   attempt: string;
   failed: boolean;
+  nextLogAt: number;
 };
 
 type Outgoing = {
@@ -84,6 +86,7 @@ type FileLink = {
 
 type Link = FileLink & {
   pc: RTCPeerConnection;
+  trace: ReturnType<typeof observeRtc>;
   dc: RTCDataChannel | null;
   opened: boolean;
   pendingOpen: Set<(ok: boolean) => void>;
@@ -145,11 +148,18 @@ export class RtcManager {
     if (existing && !existing.closed) return existing;
 
     const isOfferer = this.myId < peerId;
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
+    let pc: RTCPeerConnection;
+    try {
+      pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
+    } catch (error) {
+      diagnostic('rtc.create-error', { self: this.myId, peer: peerId, error: failureKind(error) });
+      return null;
+    }
     const link: Link = {
       peerId,
       mode: 'p2p',
       pc,
+      trace: observeRtc(pc, this.myId, peerId),
       dc: null,
       opened: false,
       closed: false,
@@ -168,19 +178,19 @@ export class RtcManager {
     pc.onicecandidate = (ev) => {
       if (!link.closed && ev.candidate) {
         const candidate = ev.candidate.toJSON();
-        if (link.localDescriptionSent) this.hooks.sendSignal(peerId, { kind: 'ice', candidate });
+        if (link.localDescriptionSent) this.sendSignal(link, { kind: 'ice', candidate });
         else link.pendingLocalIce.push(candidate);
       }
     };
 
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState;
-      if (st === 'failed' && this.links.get(peerId) === link) this.destroy(peerId);
+      if (st === 'failed' && this.links.get(peerId) === link) this.destroy(peerId, 'failed');
       else if (st === 'disconnected') {
         // 给 ICE 一点自救时间，8 秒后仍断开则回收
         setTimeout(() => {
           if (this.links.get(peerId) === link && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
-            this.destroy(peerId);
+            this.destroy(peerId, 'disconnected');
           }
         }, 8000);
       }
@@ -192,19 +202,22 @@ export class RtcManager {
       this.bindChannel(link, pc.createDataChannel(DC_LABEL, { ordered: true }));
       this.makeOffer(link);
     } else {
-      this.hooks.sendSignal(peerId, { kind: 'start' });
+      this.sendSignal(link, { kind: 'start' });
     }
 
     return link;
   }
 
   private async makeOffer(link: Link): Promise<void> {
+    let stage = 'create-offer';
     try {
       const offer = await link.pc.createOffer();
+      stage = 'set-local-offer';
       await link.pc.setLocalDescription(offer);
       this.sendDescription(link, { kind: 'offer', sdp: offer.sdp || '' });
-    } catch {
-      if (this.links.get(link.peerId) === link) this.destroy(link.peerId);
+    } catch (error) {
+      link.trace?.log('rtc.operation-error', { stage, error: failureKind(error), signaling: link.pc.signalingState });
+      if (this.links.get(link.peerId) === link) this.destroy(link.peerId, 'offer-failed');
     }
   }
 
@@ -215,6 +228,7 @@ export class RtcManager {
 
     dc.onopen = () => {
       if (link.closed) return;
+      link.trace?.log('rtc.channel', { channelState: dc.readyState });
       link.opened = true;
       this.hooks.onLinkState(link.peerId, 'open');
       for (const resolve of link.pendingOpen) resolve(true);
@@ -224,10 +238,13 @@ export class RtcManager {
 
     dc.onclose = () => {
       link.opened = false;
-      if (!link.closed) this.destroy(link.peerId);
+      link.trace?.log('rtc.channel', { channelState: dc.readyState });
+      if (!link.closed) this.destroy(link.peerId, 'channel-closed');
     };
 
-    dc.onerror = () => {
+    dc.onerror = (event) => {
+      const error = (event as RTCErrorEvent).error;
+      link.trace?.log('rtc.channel-error', { channelState: dc.readyState, error: error?.errorDetail, code: error?.sctpCauseCode ?? undefined });
       for (const resolve of link.pendingOpen) resolve(false);
       link.pendingOpen.clear();
       if (link.outgoing) {
@@ -318,14 +335,17 @@ export class RtcManager {
         const recv: Recv = {
           meta, received: 0, written: 0, chunks: [], chunkBytes: 0,
           writer: this.hooks.onIncomingStart(link.peerId, meta, flow, link.mode),
-          writing: Promise.resolve(), flow, attempt, failed: false,
+          writing: Promise.resolve(), flow, attempt, failed: false, nextLogAt: Date.now() + 10_000,
         };
         link.recv = recv;
+        const fields = { direction: 'in', peer: link.peerId, transfer: meta.id, attempt, mode: link.mode, bytes: meta.size, flow };
+        diagnostic('transfer.start', fields);
         void recv.writer.then(() => {
           if (flow && link.recv === recv && link.dc?.readyState === 'open') {
             link.dc.send(JSON.stringify({ k: 'ready', id: meta.id, attempt }));
+            diagnostic('transfer.ready', fields);
           }
-        }).catch((err) => this.failReceive(link, recv, errorText(err, '无法准备接收文件')));
+        }).catch((err) => this.failReceive(link, recv, errorText(err, '无法准备接收文件'), 'prepare-writer'));
       } else if (msg?.k === 'done' && link.recv) {
         const recv = link.recv;
         if (msg.id !== recv.meta.id || (recv.flow && msg.attempt !== recv.attempt)) return;
@@ -344,8 +364,10 @@ export class RtcManager {
           if (recv.flow && link.dc?.readyState === 'open') {
             link.dc.send(JSON.stringify({ k: 'complete', id: recv.meta.id, attempt: recv.attempt }));
           }
+          diagnostic('transfer.complete', { direction: 'in', peer: link.peerId, transfer: recv.meta.id,
+            attempt: recv.attempt, mode: link.mode, writtenBytes: recv.written });
         });
-        void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '保存接收文件失败')));
+        void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '保存接收文件失败'), 'finish-writer'));
       }
       return;
     }
@@ -382,17 +404,24 @@ export class RtcManager {
       await writer.write(data.buffer);
       if (recv.failed) return;
       recv.written = written;
+      if (Date.now() >= recv.nextLogAt) {
+        recv.nextLogAt = Date.now() + 10_000;
+        diagnostic('transfer.progress', { direction: 'in', peer: link.peerId, transfer: recv.meta.id,
+          attempt: recv.attempt, mode: link.mode, bytes: recv.meta.size, writtenBytes: written });
+      }
       this.hooks.onIncomingProgress(link.peerId, recv.meta.id, written, recv.meta.size);
       if (recv.flow && link.dc?.readyState === 'open') {
         link.dc.send(JSON.stringify({ k: 'ack', id: recv.meta.id, attempt: recv.attempt, received: written }));
       }
     });
-    void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '写入接收文件失败')));
+    void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '写入接收文件失败'), 'write'));
   }
 
-  private failReceive(link: FileLink, recv: Recv, reason: string): void {
+  private failReceive(link: FileLink, recv: Recv, reason: string, stage = 'receive'): void {
     if (recv.failed) return;
     recv.failed = true;
+    diagnostic('transfer.failed', { direction: 'in', peer: link.peerId, transfer: recv.meta.id, attempt: recv.attempt,
+      mode: link.mode, stage, error: failureKind(reason), bytes: recv.meta.size, receivedBytes: recv.received, writtenBytes: recv.written });
     if (link.recv === recv) link.recv = null;
     void recv.writing.catch(() => {}).then(() => recv.writer.then((writer) => writer.abort()).catch(() => {}));
     this.hooks.onIncomingError(link.peerId, recv.meta.id, reason);
@@ -405,39 +434,54 @@ export class RtcManager {
   async handleSignal(from: string, data: SignalData): Promise<void> {
     if (!rtcSupported || !data) return;
     if (data.kind === 'reset') {
-      this.destroy(from);
-      this.ensure(from);
+      const previous = this.links.get(from);
+      this.destroy(from, 'remote-reset');
+      const next = this.ensure(from);
+      (previous?.trace || next?.trace)?.signal('in', data);
       return;
     }
     const link = this.ensure(from);
     if (!link) return;
+    link.trace?.signal('in', data);
 
+    let stage: string = data.kind;
     try {
       if (data.kind === 'offer') {
         // 角色冲突兜底：对方发 offer 说明它自认 offerer
+        stage = 'set-remote-offer';
         await link.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
         await this.flushIce(link);
+        stage = 'create-answer';
         const answer = await link.pc.createAnswer();
+        stage = 'set-local-answer';
         await link.pc.setLocalDescription(answer);
         this.sendDescription(link, { kind: 'answer', sdp: answer.sdp || '' });
       } else if (data.kind === 'answer') {
         if (link.pc.signalingState === 'have-local-offer') {
+          stage = 'set-remote-answer';
           await link.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
           await this.flushIce(link);
+        } else {
+          link.trace?.log('rtc.signal-ignored', { kind: data.kind, signaling: link.pc.signalingState });
         }
       } else if (data.kind === 'ice') {
-        if (!link.pc.remoteDescription) link.pendingIce.push(data.candidate);
-        else await link.pc.addIceCandidate(data.candidate).catch(() => {});
+        if (!link.pc.remoteDescription) {
+          link.pendingIce.push(data.candidate);
+          link.trace?.log('rtc.ice-queued', { pending: link.pendingIce.length });
+        } else await this.addIce(link, data.candidate);
       }
-    } catch {
-      /* 协商失败由超时机制兜底 */
+    } catch (error) {
+      link.trace?.log('rtc.operation-error', { stage, error: failureKind(error), signaling: link.pc.signalingState });
     }
   }
 
   restart(peerId: string): void {
-    this.destroy(peerId);
-    this.hooks.sendSignal(peerId, { kind: 'reset' });
-    this.ensure(peerId);
+    const previous = this.links.get(peerId);
+    this.destroy(peerId, 'local-retry');
+    const reset = { kind: 'reset' } as const;
+    const sent = this.hooks.sendSignal(peerId, reset);
+    const next = this.ensure(peerId);
+    (previous?.trace || next?.trace)?.signal('out', reset, sent);
   }
 
   cancelFile(id: string): void {
@@ -452,32 +496,52 @@ export class RtcManager {
 
   private async flushIce(link: Link): Promise<void> {
     for (const candidate of link.pendingIce.splice(0)) {
-      await link.pc.addIceCandidate(candidate).catch(() => {});
+      await this.addIce(link, candidate);
     }
+  }
+
+  private async addIce(link: Link, candidate: RTCIceCandidateInit): Promise<void> {
+    try {
+      await link.pc.addIceCandidate(candidate);
+      link.trace?.log('rtc.ice-applied', { ok: true });
+    } catch (error) {
+      link.trace?.log('rtc.operation-error', { stage: 'add-ice', error: failureKind(error), signaling: link.pc.signalingState });
+    }
+  }
+
+  private sendSignal(link: Link, data: SignalData): void {
+    const sent = this.hooks.sendSignal(link.peerId, data);
+    link.trace?.signal('out', data, sent);
   }
 
   private sendDescription(link: Link, data: SignalData): void {
     if (link.closed) return;
-    this.hooks.sendSignal(link.peerId, data);
+    this.sendSignal(link, data);
     link.localDescriptionSent = true;
     for (const candidate of link.pendingLocalIce.splice(0)) {
-      this.hooks.sendSignal(link.peerId, { kind: 'ice', candidate });
+      this.sendSignal(link, { kind: 'ice', candidate });
     }
   }
 
   /** 等待链路可用；超时返回 false（调用方据此回退中转） */
-  waitOpen(peerId: string, timeoutMs: number): Promise<boolean> {
+  waitOpen(peerId: string, timeoutMs: number, transfer: string): Promise<boolean> {
     const link = this.ensure(peerId);
     if (!link) return Promise.resolve(false);
     if (link.opened) return Promise.resolve(true);
+    link.trace?.log('rtc.wait', { transfer, timeoutMs });
 
     return new Promise<boolean>((resolve) => {
       const done = (ok: boolean) => {
         clearTimeout(timer);
         link.pendingOpen.delete(done);
+        link.trace?.log('rtc.wait-end', { transfer, ok, connection: link.pc.connectionState });
         resolve(ok);
       };
-      const timer = setTimeout(() => done(false), timeoutMs);
+      const timer = setTimeout(() => {
+        link.trace?.log('rtc.wait-timeout', { transfer, timeoutMs });
+        void link.trace?.snapshot('wait-timeout');
+        done(false);
+      }, timeoutMs);
       link.pendingOpen.add(done);
     });
   }
@@ -517,12 +581,19 @@ export class RtcManager {
     if (!dc || dc.readyState !== 'open') throw new Error('link-closed');
     const outgoing: Outgoing = { id: task.id, attempt: randomId(16), ready: false, acknowledged: 0, complete: false, waiters: new Set() };
     link.outgoing = outgoing;
+    const fields = { direction: 'out', peer: link.peerId, transfer: task.id, attempt: outgoing.attempt, mode: link.mode, bytes: task.file.size };
+    let stage = 'metadata';
+    let sent = 0;
+    let nextLogAt = Date.now() + 10_000;
+    diagnostic('transfer.start', fields);
     try {
       dc.send(JSON.stringify({
         k: 'meta', id: task.id, name: task.file.name.slice(0, 180), size: task.file.size,
         mime: task.file.type || 'application/octet-stream', flow: 1, attempt: outgoing.attempt,
       }));
+      stage = 'wait-ready';
       const flow = await this.waitOutgoing(link, outgoing, () => outgoing.ready, link.mode === 'live' ? 15_000 : 3000);
+      diagnostic('transfer.ready', { ...fields, flow });
       const total = task.file.size;
       if (link.mode === 'live' && !flow) throw new Error('接收方未准备好，请确认对方在线后重试');
       if (!flow && total > LEGACY_MAX) {
@@ -530,8 +601,8 @@ export class RtcManager {
         throw new Error('接收方客户端版本过旧，请双方更新后重试大文件');
       }
 
-      let sent = 0;
       let lastAck = 0;
+      stage = 'stream';
       const reader = task.file.stream().getReader();
       try {
         while (true) {
@@ -548,9 +619,15 @@ export class RtcManager {
             dc.send(slice);
             sent += slice.byteLength;
             if (flow && (sent - lastAck >= FLOW_WINDOW || sent === total)) {
+              stage = 'wait-write-ack';
               const acknowledged = await this.waitOutgoing(link, outgoing, () => outgoing.acknowledged >= sent, 60_000);
               if (!acknowledged) throw new Error('接收方写入超时，请重试');
               lastAck = sent;
+              if (Date.now() >= nextLogAt) {
+                nextLogAt = Date.now() + 10_000;
+                diagnostic('transfer.progress', { ...fields, sentBytes: sent, ackBytes: lastAck });
+              }
+              stage = 'stream';
               if (sent < total) task.onProgress?.(sent, total);
             } else if (!flow && sent < total) {
               task.onProgress?.(sent, total);
@@ -561,12 +638,15 @@ export class RtcManager {
         reader.releaseLock?.();
       }
 
+      stage = 'wait-complete';
       dc.send(JSON.stringify({ k: 'done', id: task.id, size: total, attempt: outgoing.attempt }));
       if (flow && !await this.waitOutgoing(link, outgoing, () => outgoing.complete, 60_000)) {
         throw new Error('接收方保存超时，请重试');
       }
       task.onProgress?.(total, total);
+      diagnostic('transfer.complete', { ...fields, sentBytes: sent, ackBytes: outgoing.acknowledged, flow });
     } catch (err) {
+      diagnostic('transfer.failed', { ...fields, stage, error: failureKind(err), sentBytes: sent, ackBytes: outgoing.acknowledged });
       if (dc.readyState === 'open') {
         try { dc.send(JSON.stringify({ k: 'abort', id: task.id, attempt: outgoing.attempt, reason: err instanceof Error ? err.message : '发送失败' })); } catch { /* 已断开 */ }
       }
@@ -607,9 +687,11 @@ export class RtcManager {
     });
   }
 
-  destroy(peerId: string): void {
+  destroy(peerId: string, reason = 'peer-left'): void {
     const link = this.links.get(peerId);
     if (!link) return;
+    link.trace?.log('rtc.close', { reason, connection: link.pc.connectionState });
+    link.trace?.stop();
     this.links.delete(peerId);
     this.closeFileLink(link, '点对点连接中断，请重试');
     try {
@@ -638,7 +720,7 @@ export class RtcManager {
   }
 
   destroyAll(): void {
-    for (const id of [...this.links.keys()]) this.destroy(id);
+    for (const id of [...this.links.keys()]) this.destroy(id, 'room-closed');
     this.closeLivePeers();
   }
 }

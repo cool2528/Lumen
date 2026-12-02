@@ -30,6 +30,8 @@ interface LumenDownloadProgress {
 interface Window {
   lumenDesktop?: {
     isDesktop: boolean;
+    version?: string;
+    recordDiagnostic?: (name: string, fields: Record<string, string | number | boolean | undefined>) => void;
     connection: LumenDesktopConnection;
     setConnection: (settings: { mode: 'cloud' | 'lan'; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string }) => Promise<LumenDesktopConnection>;
     download: (details: { id: string; url: string; name: string; size: number }) => Promise<{ cancelled: boolean; path?: string }>;
