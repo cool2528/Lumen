@@ -9,6 +9,9 @@
 import type { WebSocket } from 'ws';
 import {
   MAX_TEXT,
+  decodeLiveFrame,
+  encodeLiveFrame,
+  isLivePeerId,
   type ChatKind,
   type ChatRecord,
   type FileMeta,
@@ -39,14 +42,14 @@ export class RoomHub {
   private byWs = new Map<WebSocket, Conn>();
   private sweeper: NodeJS.Timeout | null = null;
 
-  constructor() {
+  constructor(private readonly tailnet = false) {
     this.sweeper = setInterval(() => this.sweep(), 60_000);
     this.sweeper.unref?.();
   }
 
   /* ───────────── 生命周期 ───────────── */
 
-  join(ws: WebSocket, roomCode: string, incoming: Peer): { conn: Conn; room: Room } {
+  join(ws: WebSocket, roomCode: string, incoming: Peer): void {
     // 同一连接重复 join 时先退出旧房间
     this.leave(ws);
 
@@ -66,11 +69,23 @@ export class RoomHub {
       color: incoming.color || '#38bdf8',
       platform: (incoming.platform || '').slice(0, 32),
       joinedAt: Date.now(),
+      liveFiles: this.tailnet && incoming.liveFiles === true && isLivePeerId(id) ? true : undefined,
     };
 
     const conn: Conn = { ws, peer, room: roomCode, alive: true };
     room.peers.set(id, conn);
     this.byWs.set(ws, conn);
+
+    send(conn, {
+      t: 'welcome',
+      room: room.code,
+      you: peer,
+      peers: [...room.peers.values()].map((c) => c.peer),
+      history: room.history.slice(-HISTORY_LIMIT),
+      serverTime: Date.now(),
+      liveFiles: this.tailnet ? true : undefined,
+      tailnet: this.tailnet ? true : undefined,
+    });
 
     // 系统提示（不进历史，避免历史记录被进出消息淹没）
     this.broadcast(roomCode, {
@@ -79,7 +94,6 @@ export class RoomHub {
     }, id);
 
     this.broadcastPeers(roomCode);
-    return { conn, room };
   }
 
   leave(ws: WebSocket): void {
@@ -99,21 +113,6 @@ export class RoomHub {
 
   /* ───────────── 消息处理 ───────────── */
 
-  welcome(roomCode: string, youId: string): ServerMsg | null {
-    const room = this.rooms.get(roomCode);
-    if (!room) return null;
-    const you = room.peers.get(youId)?.peer;
-    if (!you) return null;
-    return {
-      t: 'welcome',
-      room: room.code,
-      you,
-      peers: [...room.peers.values()].map((c) => c.peer),
-      history: room.history.slice(-HISTORY_LIMIT),
-      serverTime: Date.now(),
-    };
-  }
-
   chat(ws: WebSocket, kind: ChatKind, text: string, file?: FileMeta): ChatRecord | null {
     const conn = this.byWs.get(ws);
     if (!conn) return null;
@@ -128,7 +127,7 @@ export class RoomHub {
         name: String(file.name || 'file').slice(0, 180),
         size: Number.isFinite(size) && size >= 0 ? size : 0,
         mime: String(file.mime || 'application/octet-stream').slice(0, 120),
-        mode: file.mode === 'inline' || file.mode === 'relay' ? file.mode : 'p2p',
+        mode: file.mode === 'inline' || file.mode === 'relay' || (this.tailnet && file.mode === 'live') ? file.mode : 'p2p',
         dataUrl: typeof file.dataUrl === 'string' && file.dataUrl.length < 8 * 1024 * 1024 ? file.dataUrl : undefined,
         url: typeof file.url === 'string' ? file.url.slice(0, 512) : undefined,
         thumb: typeof file.thumb === 'string' && file.thumb.length < 256 * 1024 ? file.thumb : undefined,
@@ -164,6 +163,20 @@ export class RoomHub {
     const target = room.peers.get(to);
     if (!target) return false;
     return send(target, { t: 'signal', from: conn.peer.id, data });
+  }
+
+  forwardLiveFile(ws: WebSocket, raw: ArrayBuffer): void {
+    const from = this.byWs.get(ws);
+    if (!from?.peer.liveFiles) return;
+    const frame = decodeLiveFrame(raw);
+    if (!frame || frame.peerId === from.peer.id) return;
+    const target = this.rooms.get(from.room)?.peers.get(frame.peerId);
+    try {
+      if (target?.peer.liveFiles && send(target, encodeLiveFrame(from.peer.id, frame.data))) return;
+    } catch {
+      return;
+    }
+    send(from, { t: 'live-unavailable', peerId: frame.peerId });
   }
 
   typing(ws: WebSocket, on: boolean): void {
@@ -228,10 +241,10 @@ export class RoomHub {
   }
 }
 
-function send(conn: Conn, msg: ServerMsg): boolean {
+function send(conn: Conn, msg: ServerMsg | ArrayBuffer): boolean {
   try {
     if (conn.ws.readyState === 1) {
-      conn.ws.send(JSON.stringify(msg));
+      conn.ws.send(msg instanceof ArrayBuffer ? msg : JSON.stringify(msg));
       return true;
     }
   } catch {

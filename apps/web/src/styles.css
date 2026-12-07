@@ -252,7 +252,7 @@ a { color: inherit; text-decoration: none; }
 
 .connection-field { min-width: 0; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 8px; }
 .connection-field legend { padding: 0 0 8px; }
-.connection-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.connection-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .connection-option {
   position: relative;
   display: flex;
@@ -472,7 +472,7 @@ a { color: inherit; text-decoration: none; }
 }
 .status-pill.accent { background: rgba(34, 211, 238, 0.12); color: var(--accent); }
 .status-pill.cloud { background: rgba(99, 102, 241, 0.14); color: #a5b4fc; }
-.status-pill.lan { background: rgba(52, 211, 153, 0.12); color: var(--mint); }
+.status-pill:is(.lan, .tailnet) { background: rgba(52, 211, 153, 0.12); color: var(--mint); }
 .status-pill.warn { background: rgba(251, 191, 36, 0.12); color: var(--amber); }
 .status-pill svg.spin { animation: spin 0.9s linear infinite; }
 

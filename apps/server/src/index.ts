@@ -14,6 +14,7 @@
  *   LUMEN_DATA        中转文件目录，默认 ./data
  *   LUMEN_WEB_DIST    前端构建产物目录
  *   LUMEN_HOST        监听地址，默认 0.0.0.0
+ *   LUMEN_TAILNET_HOST  Tailscale 模式监听地址，同时监听本机回环
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -37,22 +38,28 @@ import { advertise, lanAddresses, type Advertiser } from './discovery.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const HOST = process.env.LUMEN_HOST || '0.0.0.0';
+const TAILNET_HOST = process.env.LUMEN_TAILNET_HOST || '';
+const HOST = TAILNET_HOST ? '127.0.0.1' : process.env.LUMEN_HOST || '0.0.0.0';
+const hosts = [...new Set([TAILNET_HOST || HOST, HOST])];
 const DATA_DIR = path.resolve(process.env.LUMEN_DATA || path.resolve(HERE, '../data'));
 const WEB_DIST = path.resolve(process.env.LUMEN_WEB_DIST || path.resolve(HERE, '../../web/dist'));
 
-const hub = new RoomHub();
+const hub = new RoomHub(Boolean(TAILNET_HOST));
 const store = new FileStore(DATA_DIR);
+
+function serverOrigin(address: string): string {
+  return `http://${address.includes(':') ? `[${address}]` : address}:${PORT}`;
+}
 
 /* ────────────────────────── HTTP ────────────────────────── */
 
-const server = http.createServer((req, res) => {
+const servers = hosts.map(() => http.createServer((req, res) => {
   handleHttp(req, res).catch((err) => {
     console.error('[lumen] http error:', err);
     if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: 'internal error' }));
   });
-});
+}));
 
 async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -75,16 +82,16 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
   }
 
   if (pathname === '/api/info') {
-    const lan = lanAddresses();
+    const lan = TAILNET_HOST ? [TAILNET_HOST] : lanAddresses();
     const stats = await store.stats();
     return json(res, 200, {
       app: 'Lumen',
       version: '1.0.0',
-      mode: 'lan',
+      mode: TAILNET_HOST ? 'tailnet' : 'lan',
       port: PORT,
       host: HOST,
       lan,
-      urls: lan.map((ip) => `http://${ip}:${PORT}`),
+      urls: lan.map(serverOrigin),
       relay: { ttl: RELAY_TTL, maxUpload: MAX_UPLOAD, files: stats.files, bytes: stats.bytes },
       serverTime: Date.now(),
     });
@@ -253,22 +260,29 @@ function json(res: http.ServerResponse, code: number, body: unknown): void {
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
 
-server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  if (url.pathname !== '/ws') {
-    socket.destroy();
-    return;
-  }
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
-});
+for (const server of servers) {
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    if (url.pathname !== '/ws') {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+}
 
 wss.on('connection', (ws: WebSocket) => {
+  ws.binaryType = 'arraybuffer';
   let joined = false;
   const deadline = setTimeout(() => {
     if (!joined) ws.close(4000, 'join-timeout');
   }, 30_000);
 
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, binary) => {
+    if (binary) {
+      if (raw instanceof ArrayBuffer) hub.forwardLiveFile(ws, raw);
+      return;
+    }
     let msg: ClientMsg;
     try {
       msg = JSON.parse(raw.toString());
@@ -288,12 +302,11 @@ wss.on('connection', (ws: WebSocket) => {
           color: incoming.color || colorFromId(id),
           platform: String(incoming.platform || '').slice(0, 32),
           joinedAt: Date.now(),
+          liveFiles: incoming.liveFiles,
         };
-        const { conn } = hub.join(ws, room, peer);
+        hub.join(ws, room, peer);
         joined = true;
         clearTimeout(deadline);
-        const welcome = hub.welcome(room, conn.peer.id);
-        if (welcome) ws.send(JSON.stringify(welcome));
         console.log(`[lumen] ${peer.name} 加入房间 ${room} (在线 ${hub.stats().peers})`);
         break;
       }
@@ -354,7 +367,19 @@ async function main() {
   const swept = await store.sweep(RELAY_TTL);
   if (swept) console.log(`[lumen] 清理过期中转文件 ${swept} 个`);
 
-  server.listen(PORT, HOST, async () => {
+  for (const [index, server] of servers.entries()) {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(PORT, hosts[index], () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+  }
+
+  if (TAILNET_HOST) {
+    console.log(`[lumen] Tailscale 房间地址 ${serverOrigin(TAILNET_HOST)}`);
+  } else {
     const lan = lanAddresses();
     const lines = [
       '',
@@ -375,7 +400,7 @@ async function main() {
 
     advertiser = await advertise(PORT, lan[0] || 'local');
     if (advertiser) console.log(`  \x1b[2m已广播 mDNS 服务\x1b[0m ${advertiser.serviceName}._lumen._tcp`);
-  });
+  }
 }
 
 function existsDir(p: string): boolean {
@@ -411,15 +436,16 @@ function fallbackPage(): string {
 
 let shuttingDown = false;
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(sig, () => {
+  process.on(sig, async () => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log('\n[lumen] 正在关闭…');
     advertiser?.stop();
     clearInterval(heartbeat);
     for (const ws of wss.clients) ws.close(1001, 'server-shutdown');
-    server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2500).unref();
+    await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+    process.exit(0);
   });
 }
 

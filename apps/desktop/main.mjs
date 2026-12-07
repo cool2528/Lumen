@@ -13,6 +13,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createDiagnosticLog } from './diagnostics.mjs';
+import { findTailnetAddress } from './tailnet.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = process.argv.includes('--dev');
@@ -21,6 +22,7 @@ let mainWindow = null;
 let tray = null;
 let serverProc = null;
 let childPort = 0;
+let activeTailnetHost = null;
 let isQuitting = false;
 const incomingFiles = new Map();
 const DEFAULT_CLOUD_URL = 'https://glmd.de5.net';
@@ -134,7 +136,8 @@ function readConnection() {
   try {
     if (saved.forwardedPorts && udpPortRange(saved.forwardedPorts).min) forwardedPorts = saved.forwardedPorts.trim();
   } catch { /* Use normal ICE if an old preference is invalid. */ }
-  return { mode: process.env.LUMEN_URL ? 'cloud' : saved.mode === 'lan' ? 'lan' : 'cloud', cloudUrl, proxyMode, proxyUrl, forwardedPorts };
+  const mode = !process.env.LUMEN_URL && ['lan', 'tailnet'].includes(saved.mode) ? saved.mode : 'cloud';
+  return { mode, cloudUrl, proxyMode, proxyUrl, forwardedPorts };
 }
 
 function lanAddress() {
@@ -159,10 +162,11 @@ function connectionInfo() {
     version: app.getVersion(),
     localOrigin: `http://127.0.0.1:${childPort}`,
     lanOrigin: ip ? `http://${ip}:${childPort}` : null,
+    tailnetOrigin: activeTailnetHost ? `http://${activeTailnetHost}:${childPort}` : null,
   };
 }
 
-async function startServer(mode = connection.mode) {
+async function startServer(mode, tailnetHost = null) {
   if (!childPort) childPort = await getPort();
 
   // 打包后使用 esbuild 预编译的 server.mjs；开发态使用本地构建产物。
@@ -178,6 +182,7 @@ async function startServer(mode = connection.mode) {
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(childPort),
       LUMEN_HOST: mode === 'lan' ? '0.0.0.0' : '127.0.0.1',
+      LUMEN_TAILNET_HOST: tailnetHost || '',
       LUMEN_WEB_DIST: RES_DIR,
       LUMEN_DATA: path.join(app.getPath('userData'), 'relay'),
     },
@@ -202,10 +207,12 @@ async function startServer(mode = connection.mode) {
     child.removeListener('error', onError);
     child.removeListener('exit', onExit);
   }
+  activeTailnetHost = tailnetHost;
   return `http://127.0.0.1:${childPort}`;
 }
 
 async function stopServer() {
+  activeTailnetHost = null;
   const child = serverProc;
   serverProc = null;
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -226,7 +233,7 @@ async function stopServer() {
 }
 
 async function applyProxy(settings) {
-  const config = settings.mode === 'lan' || settings.proxyMode === 'direct'
+  const config = settings.mode !== 'cloud' || settings.proxyMode === 'direct'
     ? { mode: 'direct' }
     : settings.proxyMode === 'custom'
       ? { mode: 'fixed_servers', proxyRules: settings.proxyUrl, proxyBypassRules: '<local>' }
@@ -247,27 +254,31 @@ function logProxy(settings) {
 }
 
 async function updateConnection(next) {
-  if (!next || !['cloud', 'lan'].includes(next.mode)) throw new Error('请选择有效的连接方式');
+  if (!next || !['cloud', 'lan', 'tailnet'].includes(next.mode)) throw new Error('请选择有效的连接方式');
   if (next.mode === 'cloud' && !['system', 'direct', 'custom'].includes(next.proxyMode)) {
     throw new Error('请选择有效的代理方式');
   }
   const updated = {
     mode: next.mode,
-    cloudUrl: next.mode === 'lan' ? connection.cloudUrl : normalizeOrigin(next.cloudUrl),
-    proxyMode: next.mode === 'lan' ? connection.proxyMode : next.proxyMode,
+    cloudUrl: next.mode === 'cloud' ? normalizeOrigin(next.cloudUrl) : connection.cloudUrl,
+    proxyMode: next.mode === 'cloud' ? next.proxyMode : connection.proxyMode,
     proxyUrl: next.mode === 'cloud' && next.proxyMode === 'custom'
       ? normalizeProxyOrigin(next.proxyUrl) : connection.proxyUrl,
     forwardedPorts: next.mode === 'cloud' && next.forwardedPorts !== undefined ? next.forwardedPorts : connection.forwardedPorts,
   };
   const udpRange = effectiveUdpRange(updated);
   const previous = connection;
-  if (updated.mode !== previous.mode) {
+  const previousTailnetHost = activeTailnetHost;
+  const tailnetHost = updated.mode === 'tailnet' ? await findTailnetAddress() : null;
+  if (updated.mode === 'tailnet' && !tailnetHost) throw new Error('请先在这台电脑连接 Tailscale，然后重试');
+  const serverChanged = updated.mode !== previous.mode || tailnetHost !== previousTailnetHost;
+  if (serverChanged) {
     await stopServer();
     try {
-      await startServer(updated.mode);
+      await startServer(updated.mode, tailnetHost);
     } catch (err) {
       await stopServer();
-      await startServer(previous.mode);
+      await startServer(previous.mode, previousTailnetHost);
       throw err;
     }
   }
@@ -281,9 +292,9 @@ async function updateConnection(next) {
   } catch (err) {
     if (proxyChanged) await applyProxy(previous).catch(() => {});
     if (portsChanged) mainWindow?.webContents.setWebRTCUDPPortRange(effectiveUdpRange(previous));
-    if (updated.mode !== previous.mode) {
+    if (serverChanged) {
       await stopServer();
-      await startServer(previous.mode);
+      await startServer(previous.mode, previousTailnetHost);
     }
     throw new Error(`无法应用连接设置：${err.message}`);
   }
@@ -295,14 +306,19 @@ async function updateConnection(next) {
 ipcMain.on('lumen:get-connection', (event) => {
   event.returnValue = event.sender === mainWindow?.webContents ? connectionInfo() : null;
 });
+
+function fromLocalWindow(event) {
+  return event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame &&
+    event.senderFrame?.url.startsWith(`http://127.0.0.1:${childPort}/`);
+}
+
 ipcMain.handle('lumen:set-connection', async (event, next) => {
-  if (event.sender !== mainWindow?.webContents) throw new Error('无权修改连接设置');
+  if (!fromLocalWindow(event)) throw new Error('无权修改连接设置');
   return updateConnection(next);
 });
 
 ipcMain.on('lumen:diagnostic', (event, name, fields) => {
-  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame ||
-      !event.senderFrame?.url.startsWith('http://127.0.0.1:' + childPort + '/')) return;
+  if (!fromLocalWindow(event)) return;
   diagnostics.record(name, fields);
 });
 
@@ -393,7 +409,7 @@ ipcMain.handle('lumen:download', async (event, { id, url, name, size } = {}) => 
   requireMainWindow(event);
   if (!validTransferId(id) || !Number.isSafeInteger(size) || size < 0) throw new Error('无效的文件信息');
   const target = new URL(url);
-  const expectedOrigin = connection.mode === 'lan' ? `http://127.0.0.1:${childPort}` : connection.cloudUrl;
+  const expectedOrigin = connection.mode === 'cloud' ? connection.cloudUrl : `http://127.0.0.1:${childPort}`;
   if (target.origin !== expectedOrigin || !/^\/api\/file\/[a-z0-9-]{6,64}$/.test(target.pathname) || target.search || target.hash) {
     throw new Error('无效的文件下载地址');
   }
@@ -573,7 +589,8 @@ function buildMenu() {
 
 async function getServerUrl() {
   const info = connectionInfo();
-  return connection.mode === 'lan' ? info.lanOrigin || info.localOrigin : connection.cloudUrl;
+  if (connection.mode === 'cloud') return connection.cloudUrl;
+  return (connection.mode === 'tailnet' ? info.tailnetOrigin : info.lanOrigin) || info.localOrigin;
 }
 
 async function clipboardWrite(text) {
@@ -616,7 +633,13 @@ app.whenReady().then(async () => {
       }
     });
     await cleanupOldIncoming();
-    const url = await startServer();
+    const tailnetHost = connection.mode === 'tailnet' ? await findTailnetAddress() : null;
+    const url = await startServer(connection.mode, tailnetHost).catch(async (error) => {
+      if (!tailnetHost) throw error;
+      diagnostics.record('socket.tailnet-unavailable', { reason: 'listen-failed' });
+      await stopServer();
+      return startServer(connection.mode);
+    });
     await applyProxy(connection);
     buildMenu();
     createTray();

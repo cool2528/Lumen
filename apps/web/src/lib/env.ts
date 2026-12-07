@@ -5,12 +5,17 @@ export const IS_NATIVE_APP = import.meta.env.VITE_LUMEN_NATIVE_APP === 'true';
 export const IS_DESKTOP_APP = !!window.lumenDesktop?.isDesktop;
 export let DESKTOP_CONNECTION = IS_DESKTOP_APP ? window.lumenDesktop?.connection || null : null;
 const SERVER_KEY = 'lumen-server-origin';
-export let ORIGIN = IS_DESKTOP_APP
-  ? DESKTOP_CONNECTION?.mode === 'lan' ? DESKTOP_CONNECTION.localOrigin : DESKTOP_CONNECTION?.cloudUrl || 'https://glmd.de5.net'
+
+function desktopInviteOrigin(connection: LumenDesktopConnection): string | null {
+  if (connection.mode === 'tailnet') return connection.tailnetOrigin;
+  return connection.mode === 'lan' ? connection.lanOrigin : connection.cloudUrl;
+}
+
+export let ORIGIN = DESKTOP_CONNECTION
+  ? DESKTOP_CONNECTION.mode === 'cloud' ? DESKTOP_CONNECTION.cloudUrl : DESKTOP_CONNECTION.localOrigin
+  : IS_DESKTOP_APP ? 'https://glmd.de5.net'
   : IS_NATIVE_APP ? localStorage.getItem(SERVER_KEY) || import.meta.env.VITE_LUMEN_SERVER_URL || '' : location.origin;
-export let INVITE_ORIGIN: string | null = DESKTOP_CONNECTION?.mode === 'lan'
-  ? DESKTOP_CONNECTION.lanOrigin
-  : ORIGIN;
+export let INVITE_ORIGIN: string | null = DESKTOP_CONNECTION ? desktopInviteOrigin(DESKTOP_CONNECTION) : ORIGIN;
 
 function normalizeServerOrigin(value: string): string {
   let url: URL;
@@ -47,7 +52,7 @@ function normalizeProxyOrigin(value: string): string {
   return `${url.protocol}//${url.host}`;
 }
 
-export async function setDesktopConnection(mode: 'cloud' | 'lan', cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string, forwardedPorts?: string): Promise<void> {
+export async function setDesktopConnection(mode: LumenDesktopMode, cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string, forwardedPorts?: string): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
   const info = await window.lumenDesktop.setConnection({
     mode,
@@ -57,8 +62,8 @@ export async function setDesktopConnection(mode: 'cloud' | 'lan', cloudUrl: stri
     forwardedPorts: forwardedPorts?.trim(),
   });
   DESKTOP_CONNECTION = info;
-  ORIGIN = info.mode === 'lan' ? info.localOrigin : info.cloudUrl;
-  INVITE_ORIGIN = info.mode === 'lan' ? info.lanOrigin : info.cloudUrl;
+  ORIGIN = info.mode === 'cloud' ? info.cloudUrl : info.localOrigin;
+  INVITE_ORIGIN = desktopInviteOrigin(info);
 }
 
 export function inviteUrl(room: string): string | null {

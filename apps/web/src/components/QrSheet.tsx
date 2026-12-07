@@ -6,10 +6,11 @@ import { IconCheck, IconCopy, IconX } from './icons';
 type Props = {
   open: boolean;
   room: string;
+  tailnet: boolean;
   onClose: () => void;
 };
 
-export default function QrSheet({ open, room, onClose }: Props) {
+export default function QrSheet({ open, room, tailnet, onClose }: Props) {
   const [dataUrl, setDataUrl] = useState('');
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
 
@@ -74,7 +75,7 @@ export default function QrSheet({ open, room, onClose }: Props) {
         </button>
 
         <h2>扫码加入</h2>
-        <p className="sheet-sub">用另一台设备的相机扫描，即可进入同一个房间</p>
+        <p className="sheet-sub">{tailnet ? '另一台设备连接同一个 Tailnet 后，扫码加入房间' : '用另一台设备的相机扫描，即可进入同一个房间'}</p>
 
         <div className="qr-box">
           {dataUrl ? <img src={dataUrl} alt={`房间 ${room} 二维码`} /> : <div className="qr-loading">{url ? '生成中…' : '未找到局域网地址'}</div>}
@@ -94,11 +95,11 @@ export default function QrSheet({ open, room, onClose }: Props) {
           </button>
         </div>
 
-        <p className="sheet-tip">
+        {!tailnet && <p className="sheet-tip">
           {location.protocol === 'https:' || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
             ? '提示：同一 WiFi 下扫码最快；外网访问请使用隧道或已部署的域名。'
             : '提示：当前为 HTTP 局域网地址，部分浏览器会限制摄像头/剪贴板，属正常现象。'}
-        </p>
+        </p>}
       </div>
     </div>
   );

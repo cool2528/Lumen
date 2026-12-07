@@ -20,10 +20,10 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
   const [qrOpen, setQrOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [mode, setMode] = useState<'lan' | 'cloud' | 'unknown'>('unknown');
+  const [serviceMode, setServiceMode] = useState<'lan' | 'cloud' | 'unknown'>('unknown');
 
   useEffect(() => {
-    void fetchInfo().then((i) => setMode(i?.mode === 'cloud' ? 'cloud' : i?.mode === 'lan' ? 'lan' : 'unknown'));
+    void fetchInfo().then((i) => setServiceMode(i?.mode === 'cloud' ? 'cloud' : i?.mode === 'lan' ? 'lan' : 'unknown'));
   }, []);
 
   /* 桌面端拖拽上传 */
@@ -67,7 +67,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
   );
   const p2pOpen = Object.values(lumen.links).filter((s) => s === 'open').length;
   const online = lumen.status === 'online';
-  const modeLabel = mode === 'cloud' ? '云端' : mode === 'lan' ? '局域网' : '服务模式未知';
+  const mode = lumen.tailnet ? 'tailnet' : serviceMode;
+  const modeLabel = mode === 'tailnet' ? 'Tailscale' : mode === 'cloud' ? '云端' : mode === 'lan' ? '局域网' : '服务模式未知';
 
   return (
     <div className="chat">
@@ -188,14 +189,14 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
         onShareConsumed={onShareConsumed}
       />
 
-      <QrSheet open={qrOpen} room={lumen.room} onClose={() => setQrOpen(false)} />
+      <QrSheet open={qrOpen} room={lumen.room} tailnet={lumen.tailnet} onClose={() => setQrOpen(false)} />
 
       {dragOver && (
         <div className="drop-mask">
           <div className="drop-inner">
             <IconBolt width={40} height={40} />
             <p>松手即发送</p>
-            <span>图片自动内嵌，大文件优先直连</span>
+            <span>{lumen.tailnet ? '通过 Tailscale 发送' : '图片自动内嵌，大文件优先直连'}</span>
           </div>
         </div>
       )}

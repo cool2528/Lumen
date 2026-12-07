@@ -20,6 +20,7 @@ const temp = await fsp.mkdtemp(path.join(os.tmpdir(), 'lumen-transfer-test-'));
 const apps = [];
 const sockets = new Set();
 let worker;
+let tailnetServer;
 let proxy;
 let workerLog = '';
 let uploadCount = 0;
@@ -132,6 +133,27 @@ async function startWorker() {
     await delay(200);
   }
   throw new Error(`Worker startup timed out: ${workerLog}`);
+}
+
+async function startTailnetRoom() {
+  const port = await freePort();
+  const localOrigin = `http://127.0.0.1:${port}`;
+  // A second loopback address exercises the separate private listener without Tailscale.
+  const guestOrigin = `http://[::1]:${port}`;
+  tailnetServer = spawn(process.execPath, [path.join(root, 'apps/server/dist/index.mjs')], {
+    cwd: root,
+    env: { ...process.env, PORT: String(port), LUMEN_TAILNET_HOST: '::1', LUMEN_DATA: path.join(temp, 'tailnet') },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  for (let i = 0; i < 50; i++) {
+    if (tailnetServer.exitCode !== null) break;
+    try {
+      const response = await fetch(`${localOrigin}/api/info`);
+      if (response.ok && (await response.json()).urls[0] === guestOrigin) return [localOrigin, guestOrigin];
+    } catch { /* wait for the local room */ }
+    await delay(100);
+  }
+  throw new Error('Tailnet test server failed to start');
 }
 
 async function startProxy(workerPort) {
@@ -254,6 +276,43 @@ async function partFiles(profile) {
     parts.push(...names.filter((name) => name.endsWith('.part')));
   }
   return parts;
+}
+
+async function testTailnetTransfers(file, expectedHash) {
+  const origins = await startTailnetRoom();
+  const clients = await Promise.all(['tailnet-host', 'tailnet-guest'].map((name, index) => launch(name, origins[index])));
+  await Promise.all(clients.map(async (client) => {
+    await client.page.addInitScript(() => {
+      window.testRtcAttempts = 0;
+      window.RTCPeerConnection = class {
+        constructor() {
+          window.testRtcAttempts++;
+          throw new Error('WebRTC disabled for Tailnet transfer');
+        }
+      };
+    });
+    const invite = new URL(client.page.url());
+    invite.searchParams.set('room', 'TAIL01');
+    await client.page.goto(invite.href);
+    await client.page.getByLabel('你的昵称').fill(client.name);
+    assert.equal(await client.page.locator('.room-input').inputValue(), 'TAIL01');
+    await client.page.getByRole('button', { name: '进入房间' }).click();
+    await client.page.getByRole('button', { name: '当前Tailscale，切换连接方式' }).waitFor();
+  }));
+  await clients[0].page.waitForFunction(() => document.querySelector('.top-status .status-pill')?.textContent?.trim() === '2');
+  for (const [sender, receiver] of [clients, [...clients].reverse()]) {
+    await chooseFile(sender, file);
+    const destination = path.join(temp, `${receiver.name}-saved.bin`);
+    await saveAs(receiver, path.basename(file), destination);
+    assert.equal(await hash(destination), expectedHash);
+    assert.equal(await sender.page.evaluate(() => window.testRtcAttempts), 0);
+    assert.equal(await receiver.page.evaluate(() => window.testRtcAttempts), 0);
+    const savedCard = receiver.page.locator('.filecard').filter({ has: receiver.page.locator('.filecard-saved') });
+    assert.match(await savedCard.innerText(), /Tailscale 传输/);
+  }
+  const info = await (await fetch(`${origins[0]}/api/info`)).json();
+  assert.equal(info.relay.files, 0);
+  console.log('✓ Tailscale 房间邀请预填、双向流式传输和落盘哈希通过，无需 WebRTC 或存储中转');
 }
 
 try {
@@ -520,6 +579,8 @@ try {
   } finally {
     stun.server.close();
   }
+  await Promise.all([third.app.close(), reopened.app.close()]);
+  await testTailnetTransfers(large, expectedHash);
 } catch (err) {
   console.error(err);
   for (const client of apps) {
@@ -530,6 +591,11 @@ try {
   process.exitCode = 1;
 } finally {
   for (const client of apps.reverse()) await client.app.close().catch(() => {});
+  if (tailnetServer && tailnetServer.exitCode === null) {
+    const exited = new Promise((resolve) => tailnetServer.once('exit', resolve));
+    tailnetServer.kill('SIGTERM');
+    await Promise.race([exited, delay(5000)]);
+  }
   for (const socket of sockets) socket.destroy();
   if (proxy) await new Promise((resolve) => proxy.close(resolve));
   if (worker && worker.exitCode === null) {

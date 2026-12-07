@@ -293,7 +293,7 @@ export class RtcManager {
         get readyState() { return socket.readyState === WebSocket.OPEN ? 'open' : 'closed'; },
         get bufferedAmount() { return socket.bufferedAmount; },
         send(data) {
-          if (socket.readyState !== WebSocket.OPEN) throw new Error('云端连接已断开，请重试');
+          if (socket.readyState !== WebSocket.OPEN) throw new Error('房间连接已断开，请重试');
           socket.send(encodeLiveFrame(peerId, data));
         },
       },
@@ -312,7 +312,7 @@ export class RtcManager {
     if (link) this.onChannelMessage(link, data);
   }
 
-  closeLivePeer(peerId: string, reason = '云端实时转发已中断，请重试'): void {
+  closeLivePeer(peerId: string, reason = '文件传输已中断，请重试'): void {
     const link = this.liveLinks.get(peerId);
     if (!link) return;
     this.liveLinks.delete(peerId);
@@ -573,7 +573,7 @@ export class RtcManager {
   enqueue(peerId: string, mode: StreamMode, id: string, file: File, onProgress?: (s: number, t: number) => void, onError?: (reason: string) => void): void {
     const link = mode === 'live' ? this.liveLinks.get(peerId) : this.links.get(peerId);
     if (link?.dc?.readyState !== 'open') {
-      onError?.(mode === 'live' ? '云端连接已断开，请重试' : '点对点连接已断开，请重试');
+      onError?.(mode === 'live' ? '房间连接已断开，请重试' : '点对点连接已断开，请重试');
       return;
     }
     link.queue.push({ id, file, onProgress, onError });

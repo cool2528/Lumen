@@ -43,7 +43,7 @@ export type FileMeta = {
   name: string;
   size: number;
   mime: string;
-  /** live 为双方在线时通过云端连接实时转发。 */
+  /** live 通过在线房间的 WebSocket 流式传输。 */
   mode: 'inline' | 'p2p' | 'relay' | 'live';
   /** mode === 'inline' 时为 data URL */
   dataUrl?: string;
@@ -76,7 +76,7 @@ export type ClientMsg =
 
 /* 服务端 → 客户端 */
 export type ServerMsg =
-  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number; liveFiles?: true }
+  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number; liveFiles?: true; tailnet?: true }
   | { t: 'peers'; peers: Peer[] }
   | { t: 'chat'; record: ChatRecord }
   | { t: 'signal'; from: string; data: unknown }

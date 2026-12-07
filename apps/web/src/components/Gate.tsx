@@ -15,11 +15,11 @@ type Props = {
 
 export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const [name, setLocalName] = useState(() => getName());
-  const [room, setRoom] = useState(() => getRooms()[0]?.room || randomRoomCode());
+  const [room, setRoom] = useState(() => normalizeRoom(new URLSearchParams(location.search).get('room') || '') || getRooms()[0]?.room || randomRoomCode());
   const [info, setInfo] = useState<any>(null);
   const [sound, setSound] = useState(() => getSoundOn());
   const [busy, setBusy] = useState(false);
-  const [connectionMode, setConnectionMode] = useState<'cloud' | 'lan'>(DESKTOP_CONNECTION?.mode || 'cloud');
+  const [connectionMode, setConnectionMode] = useState<LumenDesktopMode>(DESKTOP_CONNECTION?.mode || 'cloud');
   const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || ORIGIN);
   const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'custom'>(DESKTOP_CONNECTION?.proxyMode || 'system');
   const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
@@ -37,7 +37,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   }, []);
 
   const recent = useMemo(() => getRooms().slice(0, 4), []);
-  const mode = IS_DESKTOP_APP ? connectionMode : info?.mode === 'cloud' ? 'cloud' : info?.mode === 'lan' ? 'lan' : null;
+  const mode = IS_DESKTOP_APP ? connectionMode : info?.mode;
 
   const applyConnection = async () => {
     if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts);
@@ -58,6 +58,11 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
     }
     const code = normalizeRoom(room) || randomRoomCode();
     const nickname = (name || '我').trim().slice(0, 32);
+    const page = new URL(location.href);
+    if (page.searchParams.has('room')) {
+      page.searchParams.delete('room');
+      history.replaceState(history.state, '', page);
+    }
     setName(nickname);
     onEnter(code, nickname);
   };
@@ -108,8 +113,15 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                   <IconWifi />
                   <span><b>局域网</b><small>同一 Wi-Fi</small></span>
                 </label>
+                <label className={`connection-option ${connectionMode === 'tailnet' ? 'selected' : ''}`}>
+                  <input type="radio" name="connection" value="tailnet" checked={connectionMode === 'tailnet'} onChange={() => { setConnectionMode('tailnet'); setServerError(''); }} />
+                  <IconBolt />
+                  <span><b>Tailscale</b><small>跨网私有连接</small></span>
+                </label>
               </div>
-              <span className="field-hint">{connectionMode === 'cloud' ? '使用云端房间，文件仍会优先点对点传输' : '在这台电脑创建房间，其他设备需连接同一网络'}</span>
+              <span className="field-hint">{connectionMode === 'cloud' ? '使用云端房间，文件仍会优先点对点传输'
+                : connectionMode === 'tailnet' ? '在这台电脑托管房间，其他设备连接同一个 Tailnet 后打开邀请链接'
+                : '在这台电脑创建房间，其他设备需连接同一网络'}</span>
             </fieldset>
           )}
           {(IS_NATIVE_APP || (IS_DESKTOP_APP && connectionMode === 'cloud')) && (
@@ -284,7 +296,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
       <footer className="gate-foot">
         {mode && <span className={`badge ${mode}`}>
           <i />
-          {mode === 'cloud' ? '云端服务' : '本地 / 局域网服务'}
+          {mode === 'cloud' ? '云端服务' : mode === 'tailnet' ? 'Tailscale 服务' : '本地 / 局域网服务'}
         </span>}
         {!IS_DESKTOP_APP && info?.urls?.length > 0 && (
           <span className="foot-url">手机访问 {info.urls[0]}</span>

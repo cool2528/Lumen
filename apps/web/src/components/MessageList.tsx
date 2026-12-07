@@ -15,7 +15,7 @@ type Props = {
   onLiveRetry?: (fileId: string) => void;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   room: string;
-  mode: 'lan' | 'cloud' | 'unknown';
+  mode: LumenDesktopMode | 'unknown';
 };
 
 export default function MessageList({
@@ -34,6 +34,7 @@ export default function MessageList({
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const liveLabel = mode === 'tailnet' ? 'Tailscale 传输' : '实时转发';
 
   useEffect(() => {
     const el = scroller.current;
@@ -64,10 +65,10 @@ export default function MessageList({
       <div className="msgs" ref={scroller} onScroll={onScroll}>
         <div className="msgs-inner">
           <div className="room-intro">
-            <div className="room-intro-badge">{mode === 'cloud' ? '☁️ 云端' : mode === 'lan' ? '📶 局域网' : '连接房间'}</div>
+            <div className="room-intro-badge">{mode === 'tailnet' ? 'Tailscale' : mode === 'cloud' ? '☁️ 云端' : mode === 'lan' ? '📶 局域网' : '连接房间'}</div>
             <h3>房间 {room}</h3>
             <p>
-              文件优先点对点直传；超过 25 MiB 的文件不会自动上传云端。
+              {mode === 'tailnet' ? '文件通过当前 Tailnet 连接传输。' : '文件优先点对点直传；超过 25 MiB 的文件不会自动上传云端。'}
             </p>
           </div>
 
@@ -83,6 +84,7 @@ export default function MessageList({
                 showMeta={showMeta}
                 transfer={m.file ? transfers[m.file.id] : undefined}
                 download={m.file ? downloads[m.file.id] : undefined}
+                liveLabel={liveLabel}
                 onOpenImage={setLightbox}
                 onRetry={onRetry}
                 onLiveRetry={onLiveRetry}
@@ -96,7 +98,7 @@ export default function MessageList({
               id: `pending-${t.id}`, room, from: me?.id || '', name: me?.name || '我',
               color: me?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
               file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
-            }} mine peer={me || undefined} showMeta={false} transfer={t} download={downloads[t.id]}
+            }} mine peer={me || undefined} showMeta={false} transfer={t} download={downloads[t.id]} liveLabel={liveLabel}
               onOpenImage={setLightbox} onRetry={onRetry} onLiveRetry={onLiveRetry} onDownload={onDownload} />
           ))}
 
@@ -134,6 +136,7 @@ function Row({
   showMeta,
   transfer,
   download,
+  liveLabel,
   onOpenImage,
   onRetry,
   onLiveRetry,
@@ -145,6 +148,7 @@ function Row({
   showMeta: boolean;
   transfer?: TransferState;
   download?: DownloadState;
+  liveLabel: string;
   onOpenImage: (url: string) => void;
   onRetry: (id: string) => void;
   onLiveRetry?: (id: string) => void;
@@ -182,6 +186,7 @@ function Row({
             file={record.file}
             transfer={transfer}
             download={download}
+            liveLabel={liveLabel}
             mine={mine}
             ts={record.ts}
             onRetry={onRetry}
@@ -205,6 +210,7 @@ function FileCard({
   file,
   transfer,
   download,
+  liveLabel,
   mine,
   ts,
   onRetry,
@@ -214,6 +220,7 @@ function FileCard({
   file: NonNullable<ChatRecord['file']>;
   transfer?: TransferState;
   download?: DownloadState;
+  liveLabel: string;
   mine: boolean;
   ts: number;
   onRetry: (id: string) => void;
@@ -243,7 +250,7 @@ function FileCard({
           <span>{formatBytes(file.size)}</span>
           <span className="dot-sep">·</span>
           <span className="mode-tag">
-            {mode === 'p2p' ? 'P2P 直连' : mode === 'live' ? '实时转发' : mode === 'relay' ? '中转' : '内嵌'}
+            {mode === 'p2p' ? 'P2P 直连' : mode === 'live' ? liveLabel : mode === 'relay' ? '中转' : '内嵌'}
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}

@@ -66,12 +66,14 @@ export function useLumen() {
   const [error, setError] = useState<string | null>(null);
   const [reconnectIn, setReconnectIn] = useState(0);
   const [liveEnabled, setLiveEnabled] = useState(false);
+  const [tailnet, setTailnet] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const rtcRef = useRef<RtcManager | null>(null);
   const meRef = useRef<Peer | null>(null);
   const peersRef = useRef<Peer[]>([]);
   const liveEnabledRef = useRef(false);
+  const tailnetRef = useRef(false);
   const roomRef = useRef('');
   const msgIdsRef = useRef<Set<string>>(new Set());
   const closedByUserRef = useRef(false);
@@ -253,6 +255,8 @@ export function useLumen() {
             setError(null);
             liveEnabledRef.current = msg.liveFiles === true;
             setLiveEnabled(liveEnabledRef.current);
+            tailnetRef.current = msg.tailnet === true;
+            setTailnet(tailnetRef.current);
             if (msg.you?.id && msg.you.id !== meRef.current?.id) {
               meRef.current = msg.you;
               setMe(msg.you);
@@ -261,7 +265,7 @@ export function useLumen() {
             peersRef.current = msg.peers || [];
             setPeers(msg.peers || []);
             for (const p of msg.peers || []) {
-              if (p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
+              if (!tailnetRef.current && p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
             }
             const history = msg.history || [];
             for (const record of history) msgIdsRef.current.add(record.id);
@@ -281,7 +285,7 @@ export function useLumen() {
                   progress: 0, status: 'failed', mode: file.mode, retryable: false,
                   error: file.mode === 'p2p'
                     ? '直连文件不保存在云端，请发送方重新发送'
-                    : '实时转发文件不保存在云端，请发送方重新发送',
+                    : '流式传输文件需由发送方重新发送',
                   ts: record.ts,
                 };
               }
@@ -300,7 +304,7 @@ export function useLumen() {
             peersRef.current = msg.peers || [];
             setPeers(msg.peers || []);
             for (const p of msg.peers || []) {
-              if (p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
+              if (!tailnetRef.current && p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
             }
             // 对端离线时主动回收链路
             const alive = new Set((msg.peers || []).map((p) => p.id));
@@ -358,7 +362,7 @@ export function useLumen() {
           }
 
           case 'signal': {
-            void rtcRef.current?.handleSignal(msg.from, msg.data as SignalData);
+            if (!tailnetRef.current) void rtcRef.current?.handleSignal(msg.from, msg.data as SignalData);
             break;
           }
 
@@ -389,7 +393,7 @@ export function useLumen() {
 
           case 'live-unavailable':
             diagnostic('transfer.unavailable', { mode: 'live', peer: msg.peerId, stage: 'forward', reason: 'peer-unavailable' });
-            rtcRef.current?.closeLivePeer(msg.peerId, '对方未连接到实时转发，请确认双方在线并使用新版');
+            rtcRef.current?.closeLivePeer(msg.peerId, '对方无法接收文件，请确认双方在线并使用新版');
             break;
 
           case 'error': {
@@ -484,6 +488,8 @@ export function useLumen() {
       peersRef.current = [];
       liveEnabledRef.current = false;
       setLiveEnabled(false);
+      tailnetRef.current = false;
+      setTailnet(false);
       roomRef.current = roomCode;
 
       setMe(peer);
@@ -562,7 +568,8 @@ export function useLumen() {
 
   /** 单文件发送：内嵌 → P2P → 中转，逐级回退 */
   const sendOneFile = useCallback(
-    async (file: File, retryId?: string, mode: StreamMode = 'p2p') => {
+    async (file: File, retryId?: string, requestedMode: StreamMode = 'p2p') => {
+      const mode = tailnetRef.current ? 'live' : requestedMode;
       const currentGeneration = generation.current;
       if (!Number.isSafeInteger(file.size) || file.size < 0) {
         setError('无法读取文件大小');
@@ -596,7 +603,7 @@ export function useLumen() {
         }
       }
 
-      /* 2. 默认直连。实时转发只在用户主动选择后执行。 */
+      /* 2. Tailnet 房间直接使用私有连接。普通房间优先尝试 WebRTC。 */
       if (generation.current !== currentGeneration) return;
       addTransfer({
         id: fileId, name: file.name, size: file.size, mime,
@@ -608,7 +615,7 @@ export function useLumen() {
         const socket = wsRef.current;
         if (!liveEnabledRef.current || !socket || !targets.length || targets.some((p) => !p.liveFiles)) {
           diagnostic('transfer.unavailable', { transfer: fileId, mode, stage: 'connect', peers: targets.length, liveFiles: liveEnabledRef.current });
-          patchTransfer(fileId, { status: 'failed', error: '实时转发需双方在线并使用支持该功能的客户端' });
+          patchTransfer(fileId, { status: 'failed', error: '文件传输需双方在线并使用支持该功能的客户端' });
           return;
         }
         reachable = targets.filter((p) => rtcRef.current?.openLivePeer(p.id, socket)).map((p) => p.id);
@@ -684,7 +691,7 @@ export function useLumen() {
       if (mode === 'live' || file.size > MAX_AUTO_RELAY || announcedFiles.current.has(fileId)) {
         patchTransfer(fileId, {
           status: 'failed',
-          error: mode === 'live' ? '房间连接已断开，请重试'
+          error: mode === 'live' ? '房间中缺少可接收的成员，请重试'
             : currentTargets.length === 0 ? '没有接收方在线，文件未上传云端'
             : '与接收方的直连未建立，文件未上传云端',
         });
@@ -819,7 +826,8 @@ export function useLumen() {
     downloads,
     links,
     error,
-    liveAvailable: status === 'online' && liveEnabled && peers.some((p) => p.id !== me?.id)
+    tailnet,
+    liveAvailable: !tailnet && status === 'online' && liveEnabled && peers.some((p) => p.id !== me?.id)
       && peers.every((p) => p.id === me?.id || p.liveFiles),
     reconnectIn,
     connect,
