@@ -97,13 +97,14 @@ export function detectPlatform(): string {
   return 'web';
 }
 
-export const PLATFORM_ICON: Record<string, string> = {
-  ios: '📱',
-  android: '📱',
-  macos: '💻',
-  windows: '🖥️',
-  linux: '🐧',
-  web: '🌐',
+/** 平台可读标签，与 icons.tsx 的 PlatformIcon 配对使用（替代 emoji，保证跨平台渲染一致） */
+export const PLATFORM_LABEL: Record<string, string> = {
+  ios: 'iOS',
+  android: 'Android',
+  macos: 'macOS',
+  windows: 'Windows',
+  linux: 'Linux',
+  web: 'Web',
 };
 
 export const IS_TOUCH =

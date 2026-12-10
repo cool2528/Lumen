@@ -1,34 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeRoom, randomRoomCode } from '@lumen/shared';
 import { fetchInfo } from '../lib/relay';
-import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, ORIGIN, inviteUrl, setDesktopConnection, setServerOrigin } from '../lib/env';
-import { getName, getRooms, getSoundOn, setName, setSoundOn } from '../lib/session';
+import { IS_DESKTOP_APP, inviteUrl } from '../lib/env';
+import { getName, getRooms, setName } from '../lib/session';
+import { useConnectionSettings } from '../lib/useConnectionSettings';
 import type { SharedPayload } from '../App';
-import { IconBolt, IconCloud, IconCopy, IconWifi } from './icons';
+import type { Theme } from '../lib/theme';
+import { IconBolt, IconCloud, IconCopy, IconSettings, IconWifi } from './icons';
+import ThemeToggle from './ThemeToggle';
+import SettingsSheet from './SettingsSheet';
 
 type Props = {
   onEnter: (room: string, name: string) => void;
   error: string | null;
   onClearError: () => void;
   shared: SharedPayload | null;
+  theme: Theme;
+  onToggleTheme: () => void;
+  onThemeChange: (theme: Theme) => void;
 };
 
-export default function Gate({ onEnter, error, onClearError, shared }: Props) {
+export default function Gate({ onEnter, error, onClearError, shared, theme, onToggleTheme, onThemeChange }: Props) {
   const [name, setLocalName] = useState(() => getName());
   const [room, setRoom] = useState(() => normalizeRoom(new URLSearchParams(location.search).get('room') || '') || getRooms()[0]?.room || randomRoomCode());
   const [info, setInfo] = useState<any>(null);
-  const [sound, setSound] = useState(() => getSoundOn());
   const [busy, setBusy] = useState(false);
-  const [connectionMode, setConnectionMode] = useState<LumenDesktopMode>(DESKTOP_CONNECTION?.mode || 'cloud');
-  const [tailnetAvailable, setTailnetAvailable] = useState(DESKTOP_CONNECTION?.tailnetAvailable ?? false);
-  const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || ORIGIN);
-  const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'custom'>(DESKTOP_CONNECTION?.proxyMode || 'system');
-  const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
-  const [proxyExpanded, setProxyExpanded] = useState(DESKTOP_CONNECTION?.proxyMode === 'custom');
-  const [forwardedPorts, setForwardedPorts] = useState(DESKTOP_CONNECTION?.forwardedPorts || '');
-  const [autoMapPorts, setAutoMapPorts] = useState(DESKTOP_CONNECTION?.autoMapPorts ?? true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [serverError, setServerError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
+  const settings = useConnectionSettings();
+  const { connectionMode, setConnectionMode, tailnetAvailable } = settings;
 
   useEffect(() => {
     void fetchInfo().then((data) => setInfo(data));
@@ -38,37 +39,19 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
     if (!getName() && nameRef.current) nameRef.current.focus();
   }, []);
 
-  useEffect(() => {
-    const checkTailnet = window.lumenDesktop?.checkTailnet;
-    if (!checkTailnet) return;
-    let latestRequest = 0;
-    const refresh = async () => {
-      const request = ++latestRequest;
-      const available = await checkTailnet().catch(() => null);
-      if (request === latestRequest && available !== null) setTailnetAvailable(available);
-    };
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      latestRequest++;
-      window.removeEventListener('focus', refresh);
-    };
-  }, []);
-
   const recent = useMemo(() => getRooms().slice(0, 4), []);
   const mode = IS_DESKTOP_APP ? connectionMode : info?.mode;
 
-  const applyConnection = async () => {
-    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts);
-    else if (IS_NATIVE_APP) setServerOrigin(serverUrl);
-  };
+  const settingsSummary = IS_DESKTOP_APP
+    ? `${connectionMode === 'cloud' ? '云端' : connectionMode === 'lan' ? '局域网' : 'Tailscale'} · ${settings.proxyMode === 'custom' ? '自定义代理' : settings.proxyMode === 'direct' ? '直连网络' : '跟随系统代理'}`
+    : '服务器、主题与提示音';
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     onClearError();
     setBusy(true);
     try {
-      await applyConnection();
+      await settings.apply();
       setServerError('');
     } catch (err) {
       setServerError(err instanceof Error ? err.message : '无法切换连接方式');
@@ -89,7 +72,7 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const copyLink = async () => {
     setBusy(true);
     try {
-      await applyConnection();
+      await settings.apply();
       const url = inviteUrl(normalizeRoom(room));
       if (!url) throw new Error('未找到可用的局域网地址，请检查网络连接');
       await navigator.clipboard.writeText(url);
@@ -143,70 +126,6 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                 : '在这台电脑创建房间，其他设备需连接同一网络'}</span>
             </fieldset>
           )}
-          {(IS_NATIVE_APP || (IS_DESKTOP_APP && connectionMode === 'cloud')) && (
-            <label className="field">
-              <span className="field-label">服务器地址</span>
-              <input
-                className="input"
-                type="url"
-                value={serverUrl}
-                onChange={(e) => { setServerUrl(e.target.value); setServerError(''); }}
-                placeholder="https://example.com"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                disabled={busy}
-                required
-              />
-              <span className="field-hint">输入可访问的 Lumen 服务地址，之后可随时修改</span>
-            </label>
-          )}
-          {IS_DESKTOP_APP && connectionMode === 'cloud' && (
-            <details className="proxy-settings" open={proxyExpanded} onToggle={(e) => setProxyExpanded(e.currentTarget.open)}>
-              <summary>
-                <span>代理设置</span>
-                <span>{proxyMode === 'custom' ? '自定义代理' : proxyMode === 'direct' ? '不使用代理' : '跟随系统'}</span>
-              </summary>
-              <div className="proxy-fields">
-                <label className="field">
-                  <span className="field-label">代理方式</span>
-                  <select className="input" value={proxyMode} disabled={busy} onChange={(e) => { setProxyMode(e.target.value as typeof proxyMode); setServerError(''); }}>
-                    <option value="system">跟随系统设置</option>
-                    <option value="custom">自定义代理</option>
-                    <option value="direct">不使用代理</option>
-                  </select>
-                </label>
-                {proxyMode === 'custom' && (
-                  <label className="field">
-                    <span className="field-label">代理地址</span>
-                    <input className="input" type="text" value={proxyUrl} disabled={busy}
-                      onChange={(e) => { setProxyUrl(e.target.value); setServerError(''); }}
-                      placeholder="http://127.0.0.1:7890" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
-                    <span className="field-hint">支持 HTTP、HTTPS 和 SOCKS5，不支持账号密码</span>
-                  </label>
-                )}
-                <span className="field-hint">代理用于云端聊天和文件转发。P2P 直连使用设备的网络。</span>
-              </div>
-            </details>
-          )}
-          {connectionMode === 'cloud' && DESKTOP_CONNECTION?.webrtcUdpRange && (
-            <details className="port-settings">
-              <summary><span>P2P 直连端口</span><span>{forwardedPorts || (autoMapPorts ? '自动映射' : '自动选端口')}</span></summary>
-              <div className="proxy-fields">
-                <label className="field">
-                  <span className="field-label">已转发的 UDP 端口</span>
-                  <input className="input" value={forwardedPorts} disabled={busy}
-                    placeholder="例如 48200-48215" onChange={e => { setForwardedPorts(e.target.value); setServerError(''); }} />
-                </label>
-                <label className="switch">
-                  <input type="checkbox" checked={autoMapPorts} disabled={busy || Boolean(forwardedPorts.trim())}
-                    onChange={(e) => setAutoMapPorts(e.target.checked)} />
-                  <span>自动请求路由器映射</span>
-                </label>
-                <span className="field-hint">直连尚未建立时，Lumen 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。</span>
-              </div>
-            </details>
-          )}
           <label className="field">
             <span className="field-label">你的昵称</span>
             <input
@@ -250,6 +169,21 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
             </div>
             <span className="field-hint">同一房间号的设备可以互传文件、聊天</span>
           </label>
+
+          <button
+            type="button"
+            className="settings-entry"
+            onClick={() => setSettingsOpen(true)}
+            disabled={busy}
+            aria-haspopup="dialog"
+          >
+            <span className="settings-entry-icon"><IconSettings width={17} height={17} /></span>
+            <span className="settings-entry-text">
+              <b>连接与外观设置</b>
+              <small>{settingsSummary}</small>
+            </span>
+            <span className="settings-entry-arrow" aria-hidden>›</span>
+          </button>
 
           <button className="btn primary" type="submit" disabled={busy}>
             <IconBolt width={18} height={18} />
@@ -325,18 +259,22 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
         {!IS_DESKTOP_APP && info?.urls?.length > 0 && (
           <span className="foot-url">手机访问 {info.urls[0]}</span>
         )}
-        <label className="switch">
-          <input
-            type="checkbox"
-            checked={sound}
-            onChange={(e) => {
-              setSound(e.target.checked);
-              setSoundOn(e.target.checked);
-            }}
-          />
-          <span>提示音</span>
-        </label>
+        {!IS_DESKTOP_APP && (
+          <span className="foot-theme">
+            <ThemeToggle theme={theme} onToggle={onToggleTheme} className="theme-mini" />
+            <span>{theme === 'dark' ? '深色' : '浅色'}</span>
+          </span>
+        )}
       </footer>
+
+      {settingsOpen && (
+        <SettingsSheet
+          settings={settings}
+          theme={theme}
+          onThemeChange={onThemeChange}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 }

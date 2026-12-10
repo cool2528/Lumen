@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLumen } from './lib/useLumen';
+import { applyTheme, initialTheme, type Theme } from './lib/theme';
+import { IS_DESKTOP_APP } from './lib/env';
 import Gate from './components/Gate';
 import ChatView from './components/ChatView';
+import TitleBar from './components/TitleBar';
 
 export type SharedPayload = {
   key: string;
@@ -14,6 +17,15 @@ export type SharedPayload = {
 export default function App() {
   const lumen = useLumen();
   const [pendingShare, setPendingShare] = useState<SharedPayload | null>(null);
+  const [theme, setTheme] = useState<Theme>(() => initialTheme());
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+  }, []);
 
   // 系统「分享到 Lumen」：从 Service Worker 暂存的 Cache Storage 取回内容
   useEffect(() => {
@@ -49,22 +61,33 @@ export default function App() {
 
   const consumeShare = useCallback(() => setPendingShare(null), []);
 
-  if (lumen.status === 'idle') {
-    return (
-      <Gate
-        onEnter={lumen.connect}
-        error={lumen.error}
-        onClearError={lumen.clearError}
-        shared={pendingShare}
-      />
-    );
-  }
+  const inRoom = lumen.status !== 'idle';
 
   return (
-    <ChatView
-      lumen={lumen}
-      pendingShare={pendingShare}
-      onShareConsumed={consumeShare}
-    />
+    <div className={`app-shell${IS_DESKTOP_APP ? ' is-desktop' : ''}`}>
+      {IS_DESKTOP_APP && (
+        <TitleBar theme={theme} onToggleTheme={toggleTheme} room={inRoom ? lumen.room : undefined} />
+      )}
+      {inRoom ? (
+        <ChatView
+          lumen={lumen}
+          pendingShare={pendingShare}
+          onShareConsumed={consumeShare}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onThemeChange={setTheme}
+        />
+      ) : (
+        <Gate
+          onEnter={lumen.connect}
+          error={lumen.error}
+          onClearError={lumen.clearError}
+          shared={pendingShare}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onThemeChange={setTheme}
+        />
+      )}
+    </div>
   );
 }

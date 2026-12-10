@@ -64,6 +64,24 @@ export function getLastRoom(): string {
   return read(K.lastRoom) || '';
 }
 
+/* ───────── 按房间草稿（切换房间/断线重连不丢失未发送的输入） ───────── */
+
+export function getDraft(room: string): string {
+  return room ? read(`lumen.draft.${room}`) || '' : '';
+}
+
+export function setDraft(room: string, text: string): void {
+  if (!room) return;
+  if (text) write(`lumen.draft.${room}`, text);
+  else {
+    try {
+      localStorage.removeItem(`lumen.draft.${room}`);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export function getSoundOn(): boolean {
   return read(K.sound) !== '0';
 }
@@ -116,9 +134,17 @@ export async function ensureNotifyPermission(): Promise<boolean> {
 
 export function notify(title: string, body: string): void {
   try {
-    if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
-      new Notification(title, { body, icon: '/icon.svg', tag: 'lumen' });
-    }
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    // 隐藏到托盘或窗口失焦时提醒；桌面端点击通知聚焦主窗口
+    if (!document.hidden && document.hasFocus()) return;
+    const notification = new Notification(title, { body, icon: '/icon.svg', tag: 'lumen' });
+    notification.onclick = () => {
+      try {
+        window.lumenDesktop?.focusWindow?.();
+      } catch {
+        /* ignore */
+      }
+    };
   } catch {
     /* ignore */
   }

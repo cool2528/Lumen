@@ -1,12 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatBytes } from '@lumen/shared';
 import type { SharedPayload } from '../App';
-import { IconCamera, IconClip, IconSend, IconSpinner } from './icons';
+import { getDraft, setDraft } from '../lib/session';
+import { IconCamera, IconClip, IconEmoji, IconFile, IconSend, IconSpinner, IconX } from './icons';
+
+const EMOJIS = [
+  '😀', '😁', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😐',
+  '😴', '😷', '🥳', '😭', '😡', '🥹', '😅', '🫠', '🤫', '👀',
+  '👍', '👎', '👏', '🙏', '💪', '👌', '✌️', '🤝', '❤️', '💔',
+  '🔥', '💯', '🎉', '✨', '💡', '☕', '🍺', '🌹', '🐶', '🐱',
+  '🚀', '✅', '❌', '❓', '❗', '💤', '💢', '👋', '🫶', '🎂',
+];
 
 type Props = {
   onSend: (text: string) => void;
   onFiles: (files: File[]) => Promise<void>;
   onTyping: () => void;
   online: boolean;
+  room: string;
   pendingShare: SharedPayload | null;
   onShareConsumed: () => void;
 };
@@ -16,14 +27,36 @@ export default function Composer({
   onFiles,
   onTyping,
   online,
+  room,
   pendingShare,
   onShareConsumed,
 }: Props) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  // 选文件先攒在待发送条里确认后再发（粘贴/拖拽仍是直发，意图明确）
+  const [staged, setStaged] = useState<File[]>([]);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef<HTMLInputElement>(null);
+  const emojiWrapRef = useRef<HTMLDivElement>(null);
+
+  /* 表情面板：点击外部或 Esc 关闭（点表情本身保持打开，可连续插入） */
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (emojiWrapRef.current && !emojiWrapRef.current.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEmojiOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [emojiOpen]);
 
   const resize = () => {
     const el = areaRef.current;
@@ -33,6 +66,15 @@ export default function Composer({
   };
 
   useEffect(resize, [text]);
+
+  /* 草稿按房间存：进入房间恢复、输入即存、发送后清空（见 submit） */
+  useEffect(() => {
+    setText(getDraft(room));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room]);
+  useEffect(() => {
+    setDraft(room, text);
+  }, [room, text]);
 
   /* 系统分享内容：进入房间后自动发出 */
   useEffect(() => {
@@ -51,24 +93,72 @@ export default function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [online, pendingShare]);
 
+  const insertEmoji = (emoji: string) => {
+    const el = areaRef.current;
+    if (!el) {
+      setText((t) => t + emoji);
+      return;
+    }
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? start;
+    setText(text.slice(0, start) + emoji + text.slice(end));
+    onTyping();
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+      resize();
+    });
+  };
+
+  const flushStaged = async (files: File[]) => {
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      await onFiles(files);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submit = () => {
     const body = text.trim();
-    if (!body) return;
-    onSend(body);
-    setText('');
+    const files = staged;
+    if (!body && !files.length) return;
+    if (body) {
+      onSend(body);
+      setText('');
+      setDraft(room, '');
+    }
+    if (files.length) {
+      setStaged([]);
+      void flushStaged(files);
+    }
     requestAnimationFrame(resize);
   };
 
+  /** 粘贴直发（保留旧路径） */
   const pickFiles = async (list: FileList | null) => {
     if (!list || list.length === 0) return;
-    setBusy(true);
-    try {
-      await onFiles(Array.from(list));
-    } finally {
-      setBusy(false);
-      if (fileRef.current) fileRef.current.value = '';
-      if (camRef.current) camRef.current.value = '';
+    await flushStaged(Array.from(list));
+    if (fileRef.current) fileRef.current.value = '';
+    if (camRef.current) camRef.current.value = '';
+  };
+
+  /** 选择器选文件：先攒入待发送条，可逐个移除，点发送才发出 */
+  const stageFiles = (list: FileList | null) => {
+    if (list?.length) {
+      const incoming = Array.from(list);
+      setStaged((prev) => {
+        const merged = [...prev];
+        for (const f of incoming) {
+          if (!merged.some((x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified)) merged.push(f);
+        }
+        return merged;
+      });
     }
+    if (fileRef.current) fileRef.current.value = '';
+    if (camRef.current) camRef.current.value = '';
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -82,6 +172,43 @@ export default function Composer({
 
   return (
     <div className="composer">
+      {staged.length > 0 && (
+        <div className="attach-bar" aria-label="待发送附件">
+          <div className="attach-chips">
+            {staged.map((f, i) => (
+              <span className="attach-chip" key={`${f.name}-${f.lastModified}-${i}`}>
+                <IconFile width={14} height={14} />
+                <span className="attach-name" title={f.name}>{f.name}</span>
+                <span className="attach-size">{formatBytes(f.size)}</span>
+                <button
+                  type="button"
+                  className="attach-remove"
+                  onClick={() => setStaged((prev) => prev.filter((_, j) => j !== i))}
+                  aria-label={`移除 ${f.name}`}
+                  title="移除"
+                >
+                  <IconX width={12} height={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+          <button type="button" className="link-btn attach-clear" onClick={() => setStaged([])} disabled={busy}>
+            清空
+          </button>
+          <button
+            type="button"
+            className="btn primary attach-send"
+            onClick={() => {
+              const files = staged;
+              setStaged([]);
+              void flushStaged(files);
+            }}
+            disabled={!online || busy}
+          >
+            发送 ({staged.length})
+          </button>
+        </div>
+      )}
       <div className="composer-inner">
         <button
           className="round-btn"
@@ -102,6 +229,35 @@ export default function Composer({
         >
           <IconCamera />
         </button>
+
+        <div className="emoji-wrap" ref={emojiWrapRef}>
+          <button
+            type="button"
+            className={`round-btn${emojiOpen ? ' active' : ''}`}
+            onClick={() => setEmojiOpen((v) => !v)}
+            disabled={!online || busy}
+            title="表情"
+            aria-label="表情"
+            aria-expanded={emojiOpen}
+          >
+            <IconEmoji />
+          </button>
+          {emojiOpen && (
+            <div className="emoji-panel" role="dialog" aria-label="表情面板">
+              {EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className="emoji-item"
+                  onClick={() => insertEmoji(emoji)}
+                  aria-label={`插入表情 ${emoji}`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className="input-shell">
           <textarea
@@ -129,9 +285,9 @@ export default function Composer({
         </div>
 
         <button
-          className={`send-btn ${text.trim() ? 'active' : ''}`}
+          className={`send-btn ${text.trim() || staged.length ? 'active' : ''}`}
           onClick={submit}
-          disabled={!online || !text.trim()}
+          disabled={!online || busy || (!text.trim() && !staged.length)}
           title="发送"
           aria-label="发送"
         >
@@ -144,7 +300,7 @@ export default function Composer({
         type="file"
         multiple
         hidden
-        onChange={(e) => void pickFiles(e.target.files)}
+        onChange={(e) => stageFiles(e.target.files)}
       />
       <input
         ref={camRef}
@@ -152,7 +308,7 @@ export default function Composer({
         accept="image/*"
         capture="environment"
         hidden
-        onChange={(e) => void pickFiles(e.target.files)}
+        onChange={(e) => stageFiles(e.target.files)}
       />
     </div>
   );

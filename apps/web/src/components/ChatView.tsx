@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
+import { formatBytes } from '@lumen/shared';
 import type { useLumen } from '../lib/useLumen';
 import type { SharedPayload } from '../App';
-import { IS_DESKTOP_APP, PLATFORM_ICON } from '../lib/env';
+import type { Theme } from '../lib/theme';
+import { IS_DESKTOP_APP, PLATFORM_LABEL, inviteUrl } from '../lib/env';
 import { fetchInfo } from '../lib/relay';
 import MessageList from './MessageList';
 import Composer from './Composer';
 import QrSheet from './QrSheet';
-import { IconArrowLeft, IconBolt, IconQr, IconSpinner, IconUsers, IconX } from './icons';
+import LinkPanel from './LinkPanel';
+import ThemeToggle from './ThemeToggle';
+import { useConnectionSettings } from '../lib/useConnectionSettings';
+import { runNetworkSelfTest, type SelfTestResult } from '../lib/selftest';
+import SettingsSheet from './SettingsSheet';
+import { IconArrowLeft, IconBolt, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconQr, IconSearch, IconSettings, IconSpinner, IconUsers, IconX, PlatformIcon } from './icons';
 
 type Lumen = ReturnType<typeof useLumen>;
 
@@ -14,12 +21,25 @@ type Props = {
   lumen: Lumen;
   pendingShare: SharedPayload | null;
   onShareConsumed: () => void;
+  theme: Theme;
+  onToggleTheme: () => void;
+  onThemeChange: (theme: Theme) => void;
 };
 
-export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props) {
+export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, onToggleTheme, onThemeChange }: Props) {
   const [qrOpen, setQrOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [selfTestBusy, setSelfTestBusy] = useState(false);
+  const [selfTestResult, setSelfTestResult] = useState<SelfTestResult | null>(null);
+  const [savedNotice, setSavedNotice] = useState('');
+  const roomSettings = useConnectionSettings();
   const [membersOpen, setMembersOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [dragFiles, setDragFiles] = useState<Array<{ name: string; size: number }> | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
   const [serviceMode, setServiceMode] = useState<'lan' | 'cloud' | 'unknown'>('unknown');
 
   useEffect(() => {
@@ -33,10 +53,15 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
       if (!e.dataTransfer?.types?.includes('Files')) return;
       depth++;
       setDragOver(true);
+      const files = Array.from(e.dataTransfer.files || []);
+      if (files.length) setDragFiles(files.map((f) => ({ name: f.name, size: f.size })));
     };
     const onLeave = () => {
       depth = Math.max(0, depth - 1);
-      if (depth === 0) setDragOver(false);
+      if (depth === 0) {
+        setDragOver(false);
+        setDragFiles(null);
+      }
     };
     const onOver = (e: DragEvent) => {
       if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
@@ -44,6 +69,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
     const onDrop = (e: DragEvent) => {
       depth = 0;
       setDragOver(false);
+      setDragFiles(null);
       if (!e.dataTransfer?.files?.length) return;
       e.preventDefault();
       void lumen.sendFiles(e.dataTransfer.files);
@@ -66,130 +92,372 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
     [lumen.typingPeers, lumen.peers],
   );
   const p2pOpen = Object.values(lumen.links).filter((s) => s === 'open').length;
+  const p2pConnecting = Object.values(lumen.links).filter((s) => s === 'connecting').length;
   const online = lumen.status === 'online';
   const mode = lumen.tailnet ? 'tailnet' : serviceMode;
   const modeLabel = mode === 'tailnet' ? 'Tailscale' : mode === 'cloud' ? '云端' : mode === 'lan' ? '局域网' : '服务模式未知';
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [] as string[];
+    return lumen.messages
+      .filter((m) => m.kind !== 'system' && ((m.text || '').toLowerCase().includes(q) || (m.file?.name || '').toLowerCase().includes(q)))
+      .map((m) => m.id);
+  }, [lumen.messages, query]);
+  const currentMatchId = matches.length ? matches[Math.min(matchIndex, matches.length - 1)] : undefined;
+
+  useEffect(() => {
+    if (matchIndex > 0 && matchIndex >= matches.length) setMatchIndex(0);
+  }, [matches.length, matchIndex]);
+
+  const goMatch = (dir: 1 | -1) => {
+    if (!matches.length) return;
+    setMatchIndex((i) => (i + dir + matches.length) % matches.length);
+  };
+
+  const runSelfTest = async () => {
+    if (selfTestBusy) return;
+    setSelfTestBusy(true);
+    setSelfTestResult(null);
+    try {
+      setSelfTestResult(await runNetworkSelfTest());
+    } catch {
+      setSelfTestResult({ latencyMs: null, srflx: [], hostCount: 0, relayCount: 0, natHint: '自检失败，请检查网络连接后重试' });
+    } finally {
+      setSelfTestBusy(false);
+    }
+  };
+
+  const openSaved = async (path: string, kind: 'file' | 'folder') => {
+    try {
+      await window.lumenDesktop?.openSaved?.(path, kind);
+    } catch (err) {
+      setSavedNotice(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '打开失败');
+    }
+  };
+
+  const activeTransfers = useMemo(
+    () => Object.values(lumen.transfers)
+      .filter((t) => t.status === 'pending' || t.status === 'active')
+      .sort((a, b) => a.ts - b.ts),
+    [lumen.transfers],
+  );
+
+  const copyInvite = async () => {
+    const url = inviteUrl(lumen.room);
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 1600);
+    } catch {
+      /* 无剪贴板权限时静默忽略 */
+    }
+  };
 
   return (
     <div className="chat">
       <div className="chat-aurora" aria-hidden />
 
-      <header className="top">
-        <button className="round-btn" onClick={lumen.disconnect} aria-label="离开房间" title="离开房间">
-          <IconArrowLeft />
-        </button>
-
-        <div className="top-center">
-          <div className="top-room">
+      {/* 桌面侧边栏：房间身份 + 成员链路 + 离开；<1000px 时隐藏，改用顶栏浮层 */}
+      <aside className="sidebar">
+        <div className="side-room">
+          <span className="side-label">当前房间</span>
+          <div className="side-code-row">
+            <span className="side-code">{lumen.room}</span>
             <span className="room-dot" />
-            {lumen.room}
           </div>
-          <div className="top-status">
-            {online ? (
-              <>
-                <span className="status-pill">
-                  <IconUsers width={13} height={13} />
-                  {lumen.peers.length}
-                </span>
-                {p2pOpen > 0 && (
-                  <span className="status-pill accent">
-                    <IconBolt width={13} height={13} />
-                    P2P ×{p2pOpen}
-                  </span>
-                )}
-                {IS_DESKTOP_APP ? (
-                  <button className={`status-pill ${mode}`} onClick={lumen.disconnect} title="离开房间并切换连接方式" aria-label={`当前${modeLabel}，切换连接方式`}>
-                    {modeLabel} ▾
-                  </button>
-                ) : (
-                  <span className={`status-pill ${mode}`}>{modeLabel}</span>
-                )}
-              </>
-            ) : (
-              <span className="status-pill warn">
-                <IconSpinner width={13} height={13} />
-                {lumen.reconnectIn > 0 ? `${lumen.reconnectIn}s 后重连` : '连接中…'}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <button
-          className="round-btn"
-          onClick={() => setMembersOpen((v) => !v)}
-          aria-label="成员"
-          title="成员列表"
-        >
-          <span className="avatar-stack">
-            {others.slice(0, 2).map((p) => (
-              <i key={p.id} style={{ background: p.color }}>
-                {p.name.slice(0, 1).toUpperCase()}
-              </i>
-            ))}
-            {others.length === 0 && <i className="empty" />}
-          </span>
-        </button>
-
-        <button className="round-btn" onClick={() => setQrOpen(true)} aria-label="二维码" title="邀请二维码">
-          <IconQr />
-        </button>
-      </header>
-
-      {membersOpen && (
-        <div className="members">
-          <div className="members-head">
-            <span>房间成员 · {lumen.peers.length}</span>
-            <button className="link-btn" onClick={() => setMembersOpen(false)}>
-              收起
+          <p className="side-hint">同一房间号的设备可互传文件与聊天，其他设备扫码或打开邀请链接加入。</p>
+          <div className="side-actions">
+            <button type="button" className="btn ghost side-btn" onClick={() => void copyInvite()}>
+              {linkCopied ? <IconCheck width={16} height={16} /> : <IconCopy width={16} height={16} />}
+              {linkCopied ? '已复制' : '复制链接'}
+            </button>
+            <button type="button" className="btn ghost side-btn" onClick={() => setQrOpen(true)}>
+              <IconQr width={16} height={16} /> 二维码
             </button>
           </div>
-          {(lumen.me ? [lumen.me, ...others] : others).map((p) => (
-            <div className="member" key={p.id}>
-              <span className="avatar" style={{ background: p.color }}>
-                {p.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="member-name">
-                {p.name}
-                {p.id === lumen.me?.id && <em>（我）</em>}
-              </span>
-              <span className="member-os">{PLATFORM_ICON[p.platform || 'web'] || '🌐'}</span>
-              {lumen.links[p.id] === 'open' && <span className="member-link">直连</span>}
+        </div>
+
+        <LinkPanel
+          me={lumen.me}
+          peers={lumen.peers}
+          links={lumen.links}
+          linkDetails={lumen.linkDetails}
+          modeLabel={modeLabel}
+          online={online}
+          onSelfTest={() => void runSelfTest()}
+          selfTestBusy={selfTestBusy}
+          selfTestResult={selfTestResult}
+        />
+
+        {activeTransfers.length > 0 && (
+          <section className="side-transfers" aria-label="进行中的传输">
+            <h2>传输中 · {activeTransfers.length}</h2>
+            <ul>
+              {activeTransfers.slice(0, 5).map((t) => (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    className="transfer-jump"
+                    onClick={() => document.getElementById(`filecard-${t.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                    title="定位到文件卡片"
+                  >
+                    <span className="transfer-name" title={t.name}>{t.name}</span>
+                    <span className="transfer-meta">
+                      {t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
+                      {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
+                    </span>
+                    <span className="transfer-mini-progress" aria-hidden>
+                      <i style={{ transform: `scaleX(${Math.max(0.02, t.progress)})` }} />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="round-btn transfer-cancel"
+                    onClick={() => lumen.cancelTransfer(t.id)}
+                    aria-label={`取消 ${t.name}`}
+                    title="取消传输"
+                  >
+                    <IconX width={14} height={14} />
+                  </button>
+                </li>
+              ))}
+              {activeTransfers.length > 5 && <li className="transfer-more">还有 {activeTransfers.length - 5} 个传输中…</li>}
+            </ul>
+          </section>
+        )}
+
+        <section className="side-tips" aria-label="快捷操作">
+          <h2>快捷操作</h2>
+          <ul>
+            <li><IconBolt width={14} height={14} />拖拽文件到窗口即可发送</li>
+            <li><IconCopy width={14} height={14} />粘贴文件或图片直接发送</li>
+            <li><IconQr width={14} height={14} />扫码邀请其他设备加入</li>
+          </ul>
+        </section>
+
+        <div className="side-foot">
+          <button type="button" className="btn ghost leave-btn" onClick={() => setSettingsOpen(true)}>
+            <IconSettings width={16} height={16} /> 设置
+          </button>
+          <button type="button" className="btn ghost leave-btn" onClick={lumen.disconnect}>
+            <IconArrowLeft width={16} height={16} /> 离开房间
+          </button>
+        </div>
+      </aside>
+
+      <div className="chat-main">
+        <header className="top">
+          <button className="round-btn top-leave" onClick={lumen.disconnect} aria-label="离开房间" title="离开房间">
+            <IconArrowLeft />
+          </button>
+
+          <div className="top-center">
+            <div className="top-room">
+              <span className="room-dot" />
+              {lumen.room}
             </div>
-          ))}
-        </div>
-      )}
+            <div className="top-status">
+              {online ? (
+                <>
+                  <span className="status-pill">
+                    <IconUsers width={13} height={13} />
+                    {lumen.peers.length}
+                  </span>
+                  {p2pOpen > 0 ? (
+                    <span className="status-pill accent" title="已与对端建立 P2P 直连">
+                      <IconBolt width={13} height={13} />
+                      直连 ×{p2pOpen}
+                    </span>
+                  ) : p2pConnecting > 0 ? (
+                    <span className="status-pill warn">
+                      <IconSpinner width={13} height={13} />
+                      建链中 ×{p2pConnecting}
+                    </span>
+                  ) : (
+                    <span className="status-pill">服务端通道</span>
+                  )}
+                  {IS_DESKTOP_APP ? (
+                    <button className={`status-pill ${mode}`} onClick={lumen.disconnect} title="离开房间并切换连接方式" aria-label={`当前${modeLabel}，切换连接方式`}>
+                      {modeLabel} ▾
+                    </button>
+                  ) : (
+                    <span className={`status-pill ${mode}`}>{modeLabel}</span>
+                  )}
+                </>
+              ) : (
+                <span className="status-pill warn">
+                  <IconSpinner width={13} height={13} />
+                  {lumen.reconnectIn > 0 ? `${lumen.reconnectIn}s 后重连` : '连接中…'}
+                </span>
+              )}
+            </div>
+          </div>
 
-      <MessageList
-        messages={lumen.messages}
-        me={lumen.me}
-        peers={lumen.peers}
-        transfers={lumen.transfers}
-        downloads={lumen.downloads}
-        typing={typing}
-        onRetry={(id) => void lumen.retryFile(id)}
-        onLiveRetry={lumen.liveAvailable ? (id) => void lumen.retryFile(id, 'live') : undefined}
-        onDownload={(file, token) => void lumen.saveFile(file, token)}
-        room={lumen.room}
-        mode={mode}
-      />
+          <button
+            className="round-btn top-members"
+            onClick={() => setMembersOpen((v) => !v)}
+            aria-label="成员"
+            title="成员列表"
+          >
+            <span className="avatar-stack">
+              {others.slice(0, 2).map((p) => (
+                <i key={p.id} style={{ background: p.color }}>
+                  {p.name.slice(0, 1).toUpperCase()}
+                </i>
+              ))}
+              {others.length === 0 && <i className="empty" />}
+            </span>
+          </button>
 
-      {lumen.error && (
-        <div className="toast danger" onClick={lumen.clearError}>
-          <span>{lumen.error}</span>
-          <IconX width={16} height={16} />
-        </div>
-      )}
+          <button
+            className={`round-btn${searchOpen ? ' active' : ''}`}
+            onClick={() => setSearchOpen((v) => !v)}
+            aria-label="搜索消息"
+            title="搜索消息"
+            aria-expanded={searchOpen}
+          >
+            <IconSearch />
+          </button>
 
-      <Composer
-        onSend={lumen.sendText}
-        onFiles={lumen.sendFiles}
-        onTyping={lumen.sendTyping}
-        online={online}
-        pendingShare={pendingShare}
-        onShareConsumed={onShareConsumed}
-      />
+          <button className="round-btn top-qr" onClick={() => setQrOpen(true)} aria-label="二维码" title="邀请二维码">
+            <IconQr />
+          </button>
+        </header>
+
+        {searchOpen && (
+          <div className="search-bar" role="search">
+            <IconSearch width={16} height={16} />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setMatchIndex(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') goMatch(e.shiftKey ? -1 : 1);
+                if (e.key === 'Escape') setSearchOpen(false);
+              }}
+              placeholder="搜索消息或文件名…"
+              aria-label="搜索消息或文件名"
+            />
+            <span className="search-count" aria-live="polite">
+              {query.trim() ? (matches.length ? `${Math.min(matchIndex + 1, matches.length)}/${matches.length}` : '无匹配') : ''}
+            </span>
+            <button type="button" className="round-btn search-nav" onClick={() => goMatch(-1)} disabled={!matches.length} aria-label="上一个匹配" title="上一个 (Shift+Enter)">
+              <IconChevronUp width={16} height={16} />
+            </button>
+            <button type="button" className="round-btn search-nav" onClick={() => goMatch(1)} disabled={!matches.length} aria-label="下一个匹配" title="下一个 (Enter)">
+              <IconChevronDown width={16} height={16} />
+            </button>
+            <button type="button" className="round-btn search-nav" onClick={() => setSearchOpen(false)} aria-label="关闭搜索" title="关闭 (Esc)">
+              <IconX width={16} height={16} />
+            </button>
+          </div>
+        )}
+
+        {membersOpen && (
+          <div className="members">
+            <div className="members-head">
+              <span>房间成员 · {lumen.peers.length}</span>
+              <button className="link-btn" onClick={() => setMembersOpen(false)}>
+                收起
+              </button>
+            </div>
+            {(lumen.me ? [lumen.me, ...others] : others).map((p) => (
+              <div className="member" key={p.id}>
+                <span className="avatar" style={{ background: p.color }}>
+                  {p.name.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="member-name">
+                  {p.name}
+                  {p.id === lumen.me?.id && <em>（我）</em>}
+                </span>
+                <span className="member-os">
+                  <PlatformIcon platform={p.platform} width={15} height={15} />
+                  <em>{PLATFORM_LABEL[p.platform || 'web'] || 'Web'}</em>
+                </span>
+                {lumen.links[p.id] === 'open' && <span className="member-link">直连</span>}
+              </div>
+            ))}
+            <div className="members-foot">
+              <span className="members-foot-theme">
+                外观主题
+                <ThemeToggle theme={theme} onToggle={onToggleTheme} className="theme-mini" />
+              </span>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setMembersOpen(false);
+                  setSettingsOpen(true);
+                }}
+              >
+                设置
+              </button>
+            </div>
+          </div>
+        )}
+
+        <MessageList
+          messages={lumen.messages}
+          me={lumen.me}
+          peers={lumen.peers}
+          transfers={lumen.transfers}
+          downloads={lumen.downloads}
+          typing={typing}
+          onRetry={(id) => void lumen.retryFile(id)}
+          onLiveRetry={lumen.liveAvailable ? (id) => void lumen.retryFile(id, 'live') : undefined}
+          onDownload={(file, token) => void lumen.saveFile(file, token)}
+          onCancelTransfer={lumen.cancelTransfer}
+          onCopyInvite={() => void copyInvite()}
+          onOpenQr={() => setQrOpen(true)}
+          onOpenSaved={(path, kind) => void openSaved(path, kind)}
+          highlightQuery={searchOpen ? query : ''}
+          highlightId={currentMatchId}
+          room={lumen.room}
+          mode={mode}
+        />
+
+        {lumen.error && (
+          <div className="toast danger" onClick={lumen.clearError}>
+            <span>{lumen.error}</span>
+            <IconX width={16} height={16} />
+          </div>
+        )}
+
+        {savedNotice && (
+          <div className="toast danger" onClick={() => setSavedNotice('')}>
+            <span>{savedNotice}</span>
+            <IconX width={16} height={16} />
+          </div>
+        )}
+
+        <Composer
+          onSend={lumen.sendText}
+          onFiles={lumen.sendFiles}
+          onTyping={lumen.sendTyping}
+          online={online}
+          room={lumen.room}
+          pendingShare={pendingShare}
+          onShareConsumed={onShareConsumed}
+        />
+      </div>
 
       <QrSheet open={qrOpen} room={lumen.room} tailnet={lumen.tailnet} onClose={() => setQrOpen(false)} />
+
+      {settingsOpen && (
+        <SettingsSheet
+          settings={roomSettings}
+          theme={theme}
+          onThemeChange={onThemeChange}
+          inRoom
+          onApplied={lumen.disconnect}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       {dragOver && (
         <div className="drop-mask">
@@ -197,6 +465,16 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed }: Props
             <IconBolt width={40} height={40} />
             <p>松手即发送</p>
             <span>{lumen.tailnet ? '通过 Tailscale 发送' : '图片自动内嵌，大文件优先直连'}</span>
+            {dragFiles && dragFiles.length > 0 && (
+              <ul className="drop-list">
+                {dragFiles.slice(0, 5).map((f, i) => (
+                  <li key={`${f.name}-${i}`}><span className="drop-list-name">{f.name}</span><span>{formatBytes(f.size)}</span></li>
+                ))}
+                <li className="drop-list-total">
+                  共 {dragFiles.length} 个文件 · {formatBytes(dragFiles.reduce((sum, f) => sum + f.size, 0))}
+                </li>
+              </ul>
+            )}
           </div>
         </div>
       )}

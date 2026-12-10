@@ -43,6 +43,7 @@ interface LumenDownloadProgress {
 interface Window {
   lumenDesktop?: {
     isDesktop: boolean;
+    platform?: string;
     version?: string;
     recordDiagnostic?: (name: string, fields: Record<string, string | number | boolean | undefined>) => void;
     connection: LumenDesktopConnection;
@@ -56,6 +57,20 @@ interface Window {
     receiveFinish: (token: string) => Promise<void>;
     receiveDiscard: (token: string) => Promise<void>;
     receiveSave: (id: string, token: string, name: string) => Promise<{ cancelled: boolean; path?: string }>;
+    openSaved?: (path: string, kind: 'file' | 'folder') => Promise<boolean>;
     onDownloadProgress: (callback: (progress: LumenDownloadProgress) => void) => () => void;
+    setThemePreference?: (theme: 'dark' | 'light') => void;
+    loginItemSupported?: boolean;
+    getLoginItem?: () => Promise<boolean>;
+    setLoginItem?: (enabled: boolean) => Promise<boolean>;
+    focusWindow?: () => void;
+    /** 自绘无边框标题栏的窗口控制；仅桌面端存在 */
+    window?: {
+      minimize: () => void;
+      toggleMaximize: () => void;
+      close: () => void;
+      isMaximized: () => Promise<boolean>;
+      onMaximizedChange: (callback: (maximized: boolean) => void) => () => void;
+    };
   };
 }

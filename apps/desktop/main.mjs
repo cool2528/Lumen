@@ -4,7 +4,7 @@
  * 启动流程：
  * 本地服务提供 App 界面；聊天默认连接云端，用户也可选择局域网服务。
  */
-import { app, BrowserWindow, Menu, Tray, shell, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, Menu, Tray, shell, dialog, ipcMain, session, globalShortcut, screen } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,8 +28,78 @@ let activeTailnetHost = null;
 let tailnetAvailable = false;
 let isQuitting = false;
 const incomingFiles = new Map();
+/** 本次会话经 Lumen 保存成功的路径白名单（供「打开文件/文件夹」用，不信任渲染进程传入的任意路径） */
+const savedPaths = new Set();
 const DEFAULT_CLOUD_URL = 'https://glmd.de5.net';
 const settingsPath = path.join(app.getPath('userData'), 'connection.json');
+const windowStatePath = path.join(app.getPath('userData'), 'window-state.json');
+const themePrefPath = path.join(app.getPath('userData'), 'ui-theme.json');
+
+/* 单实例：再次启动只聚焦已有窗口，避免双开双服务 */
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+}
+
+function showMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function toggleMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isVisible() && mainWindow.isFocused() && !mainWindow.isMinimized()) mainWindow.hide();
+  else showMainWindow();
+}
+
+/** 界面主题持久化读取（供窗口底色，跟随渲染进程 applyTheme 写入） */
+function readThemeBackground() {
+  try {
+    const value = JSON.parse(fs.readFileSync(themePrefPath, 'utf8'))?.theme;
+    return value === 'light' ? '#edf1f6' : '#070b14';
+  } catch {
+    return '#070b14';
+  }
+}
+
+function readWindowState() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(windowStatePath, 'utf8'));
+    const b = saved?.bounds;
+    if (!b || ![b.x, b.y, b.width, b.height].every((n) => Number.isFinite(n))) return null;
+    if (b.width < 660 || b.height < 520) return null;
+    const visible = screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y < a.y + a.height - 40 && b.y + b.height > a.y + 40;
+    });
+    return visible ? { bounds: b, maximized: Boolean(saved.maximized) } : null;
+  } catch {
+    return null;
+  }
+}
+
+let windowStateTimer = null;
+function scheduleWindowStateSave() {
+  if (windowStateTimer) clearTimeout(windowStateTimer);
+  windowStateTimer = setTimeout(saveWindowState, 300);
+  windowStateTimer.unref?.();
+}
+function saveWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const data = { bounds: mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() };
+    fs.writeFileSync(windowStatePath, JSON.stringify(data), { mode: 0o600 });
+  } catch { /* 状态记忆失败不阻断使用 */ }
+}
 const incomingRoot = path.join(app.getPath('userData'), 'incoming');
 const diagnostics = createDiagnosticLog(path.join(app.getPath('userData'), 'diagnostics'), app.getVersion());
 const portMapper = createPortMapper();
@@ -459,6 +529,7 @@ ipcMain.handle('lumen:download', async (event, { id, url, name, size } = {}) => 
   }
   if (!response.body) throw new Error('下载响应为空');
   await saveStream(event, id, destination, response.body, size);
+  savedPaths.add(destination);
   return { cancelled: false, path: destination };
 });
 
@@ -522,6 +593,7 @@ ipcMain.handle('lumen:receive-save', async (event, { id, token, name } = {}) => 
       await fs.promises.rename(entry.temp, destination);
       entry.temp = destination;
       entry.owned = false;
+      savedPaths.add(destination);
       return { cancelled: false, path: destination };
     } catch (err) {
       if (err.code !== 'EXDEV') throw fileError(err);
@@ -533,18 +605,89 @@ ipcMain.handle('lumen:receive-save', async (event, { id, token, name } = {}) => 
     entry.temp = destination;
     entry.owned = false;
   }
+  savedPaths.add(destination);
   return { cancelled: false, path: destination };
 });
 
+ipcMain.handle('lumen:open-saved', async (event, { path: target, kind } = {}) => {
+  requireMainWindow(event);
+  if (typeof target !== 'string' || !savedPaths.has(target)) {
+    throw new Error('只能打开本次会话中通过 Lumen 保存的文件');
+  }
+  if (kind === 'folder') {
+    shell.showItemInFolder(target);
+    return true;
+  }
+  const error = await shell.openPath(target);
+  if (error) throw new Error(error);
+  return true;
+});
+
+/* 自绘标题栏的窗口控制：只接受主窗口自身的请求 */
+function fromMainWindow(event) {
+  return event.sender === mainWindow?.webContents;
+}
+
+function broadcastMaximized() {
+  scheduleWindowStateSave();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('lumen:window-maximized', mainWindow.isMaximized());
+  }
+}
+
+ipcMain.on('lumen:window-minimize', (event) => {
+  if (fromMainWindow(event)) mainWindow?.minimize();
+});
+
+ipcMain.on('lumen:window-toggle-maximize', (event) => {
+  if (!fromMainWindow(event) || !mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+
+ipcMain.on('lumen:window-close', (event) => {
+  // 走正式 close 流程：打包版下沿用既有「关闭到托盘」行为
+  if (fromMainWindow(event)) mainWindow?.close();
+});
+
+ipcMain.handle('lumen:window-is-maximized', (event) => fromMainWindow(event) && Boolean(mainWindow?.isMaximized()));
+
+ipcMain.on('lumen:window-focus', (event) => {
+  if (fromMainWindow(event)) showMainWindow();
+});
+
+ipcMain.on('lumen:set-theme-pref', (event, theme) => {
+  if (!fromMainWindow(event) || (theme !== 'light' && theme !== 'dark')) return;
+  try {
+    fs.mkdirSync(path.dirname(themePrefPath), { recursive: true });
+    fs.writeFileSync(themePrefPath, JSON.stringify({ theme }), { mode: 0o600 });
+  } catch { /* 持久化失败时仅本次窗口底色生效 */ }
+  mainWindow?.setBackgroundColor(theme === 'light' ? '#edf1f6' : '#070b14');
+});
+
+ipcMain.handle('lumen:get-login-item', (event) => fromMainWindow(event) && app.getLoginItemSettings().openAtLogin);
+
+ipcMain.handle('lumen:set-login-item', (event, enabled) => {
+  if (!fromMainWindow(event)) throw new Error('无权修改开机自启');
+  if (!app.isPackaged) throw new Error('开发模式下无法设置开机自启，请在打包版中设置');
+  app.setLoginItemSettings({
+    openAtLogin: Boolean(enabled),
+    ...(process.platform === 'darwin' ? { openAsHidden: true } : {}),
+  });
+  return app.getLoginItemSettings().openAtLogin;
+});
+
 function createWindow(url) {
+  const savedState = readWindowState();
   mainWindow = new BrowserWindow({
-    width: 1180,
-    height: 780,
+    ...(savedState ? savedState.bounds : { width: 1180, height: 780 }),
     minWidth: 660,
     minHeight: 520,
     show: false,
     title: 'Lumen 流明',
-    backgroundColor: '#070c17',
+    // 无边框窗口：标题栏由渲染进程自绘（三平台一致），见 TitleBar.tsx
+    frame: false,
+    backgroundColor: readThemeBackground(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -553,6 +696,11 @@ function createWindow(url) {
     },
   });
 
+  if (savedState?.maximized) mainWindow.maximize();
+  mainWindow.on('resize', scheduleWindowStateSave);
+  mainWindow.on('move', scheduleWindowStateSave);
+  mainWindow.on('maximize', broadcastMaximized);
+  mainWindow.on('unmaximize', broadcastMaximized);
   mainWindow.webContents.setWebRTCUDPPortRange(effectiveUdpRange(connection));
   mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) void portMapper.clear();
@@ -666,7 +814,7 @@ function createTray() {
 
 /* ───────────── 生命周期 ───────────── */
 
-app.whenReady().then(async () => {
+if (gotSingleInstanceLock) app.whenReady().then(async () => {
   try {
     diagnostics.record('app.start', { mode: connection.mode, proxyMode: connection.proxyMode });
     session.defaultSession.webRequest.onErrorOccurred(details => {
@@ -690,6 +838,9 @@ app.whenReady().then(async () => {
     buildMenu();
     createTray();
     createWindow(url);
+    if (!globalShortcut.register('CommandOrCtrl+Shift+L', toggleMainWindow)) {
+      diagnostics.record('app.shortcut-unavailable', { accelerator: 'CommandOrCtrl+Shift+L' });
+    }
   } catch (err) {
     dialog.showErrorBox('Lumen 启动失败', String(err));
     app.quit();
@@ -711,6 +862,8 @@ app.on('activate', () => {
 app.on('before-quit', (event) => {
   if (isQuitting) return;
   isQuitting = true;
+  saveWindowState();
+  globalShortcut.unregisterAll();
   const mappings = portMapper.clear();
   if (mappings) {
     event.preventDefault();

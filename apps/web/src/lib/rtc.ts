@@ -28,6 +28,24 @@ export type IncomingWriter = {
   abort: () => Promise<void>;
 };
 
+/**
+ * 单条直连链路的诊断信息（来自 RTCStats 选中的 candidate-pair）。
+ * engine/pairType/natProfile 为 native-p2p 接入预留：原生引擎产出同形状数据后 UI 无需改造。
+ */
+export type LinkDetailInfo = {
+  engine?: 'webrtc' | 'native';
+  pairType?: 'direct' | 'relay' | 'predicted' | 'manual';
+  candidateType?: string;
+  remoteCandidateType?: string;
+  protocol?: string;
+  localPort?: number;
+  remotePort?: number;
+  rttMs?: number;
+  bytesSent?: number;
+  bytesReceived?: number;
+  natProfile?: string;
+};
+
 export type RtcHooks = {
   sendSignal: (to: string, data: SignalData) => boolean;
   onIncomingStart: (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode) => Promise<IncomingWriter>;
@@ -35,6 +53,7 @@ export type RtcHooks = {
   onIncomingDone: (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => void;
   onIncomingError: (from: string, id: string, reason: string) => void;
   onLinkState: (peerId: string, state: 'connecting' | 'open' | 'closed') => void;
+  onLinkDetail?: (peerId: string, detail: LinkDetailInfo) => void;
 };
 
 type Task = {
@@ -90,6 +109,7 @@ type Link = FileLink & {
   trace: ReturnType<typeof observeRtc>;
   dc: RTCDataChannel | null;
   opened: boolean;
+  lastDetailKey?: string;
   pendingOpen: Set<(ok: boolean) => void>;
   pendingIce: RTCIceCandidateInit[];
   pendingLocalIce: RTCIceCandidateInit[];
@@ -144,10 +164,61 @@ export class RtcManager {
   private readonly hooks: RtcHooks;
   private links = new Map<string, Link>();
   private liveLinks = new Map<string, FileLink>();
+  private statsTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(myId: string, hooks: RtcHooks) {
     this.myId = myId;
     this.hooks = hooks;
+    if (rtcSupported) {
+      this.statsTimer = setInterval(() => this.pollAllLinkStats(), 3000);
+    }
+  }
+
+  /** 释放统计轮询定时器（房间断开、管理器弃用时调用，与 destroyAll 区分以便 setMyId 复用） */
+  dispose(): void {
+    if (this.statsTimer) clearInterval(this.statsTimer);
+    this.statsTimer = undefined;
+  }
+
+  private pollAllLinkStats(): void {
+    for (const link of this.links.values()) void this.pollLinkStats(link);
+  }
+
+  private async pollLinkStats(link: Link): Promise<void> {
+    if (link.closed || !link.opened) return;
+    let stats: RTCStatsReport;
+    try {
+      stats = await link.pc.getStats();
+    } catch {
+      return;
+    }
+    if (link.closed) return;
+    const byId = new Map<string, any>();
+    let pair: any;
+    stats.forEach((report) => {
+      const r = report as any;
+      byId.set(r.id, r);
+      if (r.type === 'candidate-pair' && (r.nominated || r.selected || r.state === 'succeeded')) pair = r;
+    });
+    if (!pair) return;
+    const local = byId.get(pair.localCandidateId);
+    const remote = byId.get(pair.remoteCandidateId);
+    const detail: LinkDetailInfo = {
+      engine: 'webrtc',
+      candidateType: local?.candidateType,
+      remoteCandidateType: remote?.candidateType,
+      protocol: local?.protocol,
+      localPort: local?.port,
+      remotePort: remote?.port,
+      rttMs: pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : undefined,
+      bytesSent: pair.bytesSent,
+      bytesReceived: pair.bytesReceived,
+      pairType: local?.candidateType === 'relay' ? 'relay' : 'direct',
+    };
+    const key = JSON.stringify(detail);
+    if (link.lastDetailKey === key) return;
+    link.lastDetailKey = key;
+    this.hooks.onLinkDetail?.(link.peerId, detail);
   }
 
   setMyId(id: string): void {
@@ -293,6 +364,7 @@ export class RtcManager {
       link.opened = true;
       if (link.mappingOwner && !link.mappingAnnounced) window.lumenDesktop?.releaseRtcUdp?.(link.mappingOwner);
       this.hooks.onLinkState(link.peerId, 'open');
+      void this.pollLinkStats(link);
       for (const resolve of link.pendingOpen) resolve(true);
       link.pendingOpen.clear();
       void this.pump(link);
@@ -546,14 +618,25 @@ export class RtcManager {
     (previous?.trace || next?.trace)?.signal('out', reset, sent);
   }
 
-  cancelFile(id: string): void {
+  cancelFile(id: string, reason = '传输已取消'): void {
     for (const link of [...this.links.values(), ...this.liveLinks.values()]) {
       link.queue = link.queue.filter((task) => task.id !== id);
       if (link.outgoing?.id === id) {
-        link.outgoing.error = '传输已中断，请重试';
+        link.outgoing.error = reason;
         for (const wake of link.outgoing.waiters) wake();
       }
     }
+  }
+
+  /** 取消一笔在接收中的文件：复用既有 abort 通道，落盘端丢弃半成品并通知发送方 */
+  cancelIncoming(id: string): boolean {
+    for (const link of [...this.links.values(), ...this.liveLinks.values()]) {
+      if (link.recv?.meta.id === id) {
+        this.failReceive(link, link.recv, '对方已取消接收');
+        return true;
+      }
+    }
+    return false;
   }
 
   private async flushIce(link: Link): Promise<void> {

@@ -1,8 +1,72 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
 import type { DownloadState, TransferState } from '../lib/useLumen';
 import { fileUrl, IS_DESKTOP_APP } from '../lib/env';
-import { IconCheck, IconDownload, IconFile, IconImage, IconRefresh, IconSpinner } from './icons';
+import { IconArchive, IconArrowDown, IconCheck, IconCode, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
+
+type LightboxState = { url: string; video: boolean };
+
+function dayLabel(ts: number): string {
+  const d = new Date(ts);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const fmt = (x: Date) => `${x.getMonth() + 1}月${x.getDate()}日`;
+  if (d.toDateString() === today.toDateString()) return '今天';
+  if (d.toDateString() === yesterday.toDateString()) return '昨天';
+  const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+  return d.getFullYear() === today.getFullYear() ? `${fmt(d)} · ${week}` : `${d.getFullYear()}年${fmt(d)} · ${week}`;
+}
+
+/** 搜索命中高亮：大小写不敏感地把 query 子串包成 <mark>，当前命中项加 current 强调 */
+function renderHighlighted(text: string, query: string, current: boolean): ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+  const lower = text.toLowerCase();
+  const needle = q.toLowerCase();
+  const out: ReactNode[] = [];
+  let pos = 0;
+  let k = 0;
+  for (;;) {
+    const i = lower.indexOf(needle, pos);
+    if (i < 0) break;
+    if (i > pos) out.push(text.slice(pos, i));
+    out.push(
+      <mark key={k++} className={current ? 'search-hl current' : 'search-hl'}>
+        {text.slice(i, i + q.length)}
+      </mark>,
+    );
+    pos = i + q.length;
+  }
+  out.push(text.slice(pos));
+  return out;
+}
+
+function formatEta(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))} 秒`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分 ${Math.round(seconds % 60)} 秒`;
+  return `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分`;
+}
+
+/** 按类型给文件卡片着色并换图标（mime 优先，扩展名兜底），让传输状态比颜色先被读到。 */
+type FileKind = 'image' | 'video' | 'audio' | 'archive' | 'code' | 'doc' | 'other';
+function fileKindOf(name: string, mime: string): FileKind {
+  const m = (mime || '').toLowerCase();
+  if (m.startsWith('image/')) return 'image';
+  if (m.startsWith('video/')) return 'video';
+  if (m.startsWith('audio/')) return 'audio';
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext)) return 'video';
+  if (['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) return 'audio';
+  if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'].includes(ext)) return 'archive';
+  if (['js', 'ts', 'tsx', 'jsx', 'py', 'go', 'rs', 'c', 'cpp', 'h', 'java', 'json', 'html', 'css', 'sh', 'md'].includes(ext)) return 'code';
+  if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv'].includes(ext)) return 'doc';
+  return 'other';
+}
+const FILE_KIND_ICON: Record<FileKind, typeof IconFile> = {
+  image: IconImage, video: IconVideo, audio: IconMusic,
+  archive: IconArchive, code: IconCode, doc: IconFileText, other: IconFile,
+};
 
 type Props = {
   messages: ChatRecord[];
@@ -14,6 +78,13 @@ type Props = {
   onRetry: (fileId: string) => void;
   onLiveRetry?: (fileId: string) => void;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
+  onCancelTransfer?: (id: string) => void;
+  onCopyInvite?: () => void;
+  onOpenQr?: () => void;
+  onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
+  /** 搜索关键词与当前命中的消息 id（由 ChatView 搜索条驱动） */
+  highlightQuery?: string;
+  highlightId?: string;
   room: string;
   mode: LumenDesktopMode | 'unknown';
 };
@@ -28,13 +99,23 @@ export default function MessageList({
   onRetry,
   onLiveRetry,
   onDownload,
+  onCancelTransfer,
+  onCopyInvite,
+  onOpenQr,
+  onOpenSaved,
+  highlightQuery = '',
+  highlightId,
   room,
   mode,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const [lightbox, setLightbox] = useState<string | null>(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const [unreadAway, setUnreadAway] = useState(0);
+  const prevCount = useRef(messages.length);
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const liveLabel = mode === 'tailnet' ? 'Tailscale 传输' : '实时转发';
+  const alone = peers.length <= 1;
 
   useEffect(() => {
     const el = scroller.current;
@@ -42,10 +123,34 @@ export default function MessageList({
     if (stick.current) el.scrollTop = el.scrollHeight;
   }, [messages, transfers]);
 
+  // 搜索跳转：定位到当前命中消息
+  useEffect(() => {
+    if (!highlightId) return;
+    document.getElementById(`msg-${highlightId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [highlightId]);
+
+  // 上翻阅读时统计错过的新消息，供回到底部按钮提示
+  useEffect(() => {
+    const delta = messages.length - prevCount.current;
+    prevCount.current = messages.length;
+    if (delta > 0 && !stick.current) setUnreadAway((n) => n + delta);
+  }, [messages.length]);
+
   const pendingTransfers = useMemo(() => {
     const visible = new Set(messages.map((m) => m.file?.id).filter(Boolean));
-    return Object.values(transfers).filter((t) => t.dir === 'out' && !visible.has(t.id)).sort((a, b) => a.ts - b.ts);
+    return Object.values(transfers)
+      .filter((t) => t.dir === 'out' && !visible.has(t.id) && !t.cancelled)
+      .sort((a, b) => a.ts - b.ts);
   }, [messages, transfers]);
+
+  const scrollToBottom = () => {
+    const el = scroller.current;
+    if (!el) return;
+    stick.current = true;
+    setAtBottom(true);
+    setUnreadAway(0);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
 
   const peerMap = useMemo(() => {
     const m = new Map<string, Peer>();
@@ -57,39 +162,66 @@ export default function MessageList({
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    stick.current = bottom;
+    setAtBottom(bottom);
+    if (bottom) setUnreadAway(0);
   };
 
   return (
     <>
+    <div className="msgs-wrap">
       <div className="msgs" ref={scroller} onScroll={onScroll}>
         <div className="msgs-inner">
-          <div className="room-intro">
-            <div className="room-intro-badge">{mode === 'tailnet' ? 'Tailscale' : mode === 'cloud' ? '☁️ 云端' : mode === 'lan' ? '📶 局域网' : '连接房间'}</div>
-            <h3>房间 {room}</h3>
-            <p>
-              {mode === 'tailnet' ? '文件通过当前 Tailnet 连接传输。' : '文件优先点对点直传；超过 25 MiB 的文件不会自动上传云端。'}
-            </p>
-          </div>
+          {alone ? (
+            <div className="room-intro room-intro-empty">
+              <div className="room-intro-badge">{mode === 'tailnet' ? 'Tailscale 房间' : mode === 'cloud' ? '云端房间' : mode === 'lan' ? '局域网房间' : '连接房间'}</div>
+              <h3>房间已就绪</h3>
+              <p>把邀请链接或二维码发给对方，两边进入同一个房间后即可直传文件。对方加入后，这里会显示你们的对话。</p>
+              {(onCopyInvite || onOpenQr) && (
+                <div className="room-intro-actions">
+                  {onCopyInvite && <button type="button" className="btn ghost" onClick={onCopyInvite}>复制邀请链接</button>}
+                  {onOpenQr && <button type="button" className="btn primary" onClick={onOpenQr}>显示二维码</button>}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="room-intro">
+              <div className="room-intro-badge">{mode === 'tailnet' ? 'Tailscale 房间' : mode === 'cloud' ? '云端房间' : mode === 'lan' ? '局域网房间' : '连接房间'}</div>
+              <p>
+                {mode === 'tailnet' ? '文件通过当前 Tailnet 连接传输。' : '文件优先点对点直传；超过 25 MiB 的文件不会自动上传云端。'}
+              </p>
+            </div>
+          )}
 
           {messages.map((m, i) => {
             const prev = messages[i - 1];
             const showMeta = !prev || prev.from !== m.from || m.ts - prev.ts > 3 * 60 * 1000;
+            // 日期行按真实消息计：系统行不参与判定，否则首条消息会被同日的系统行吞掉日期行
+            const prevReal = messages.slice(0, i).reverse().find((x) => x.kind !== 'system');
+            const showDay = !prevReal || new Date(prevReal.ts).toDateString() !== new Date(m.ts).toDateString();
             return (
-              <Row
-                key={m.id}
-                record={m}
-                mine={!!me && m.from === me.id}
-                peer={peerMap.get(m.from)}
-                showMeta={showMeta}
-                transfer={m.file ? transfers[m.file.id] : undefined}
-                download={m.file ? downloads[m.file.id] : undefined}
-                liveLabel={liveLabel}
-                onOpenImage={setLightbox}
-                onRetry={onRetry}
-                onLiveRetry={onLiveRetry}
-                onDownload={onDownload}
-              />
+              <div className="msg-group" key={m.id}>
+                {showDay && m.kind !== 'system' && <div className="day-row">{dayLabel(m.ts)}</div>}
+                <Row
+                  record={m}
+                  mine={!!me && m.from === me.id}
+                  peer={peerMap.get(m.from)}
+                  showMeta={showMeta}
+                  transfer={m.file ? transfers[m.file.id] : undefined}
+                  download={m.file ? downloads[m.file.id] : undefined}
+                  liveLabel={liveLabel}
+                  onOpenImage={(url) => setLightbox({ url, video: false })}
+                  onOpenVideo={(url) => setLightbox({ url, video: true })}
+                  onRetry={onRetry}
+                  onLiveRetry={onLiveRetry}
+                  onDownload={onDownload}
+                  onCancel={onCancelTransfer}
+                  onOpenSaved={onOpenSaved}
+                  highlightQuery={highlightQuery}
+                  highlightCurrent={m.id === highlightId}
+                />
+              </div>
             );
           })}
 
@@ -99,7 +231,10 @@ export default function MessageList({
               color: me?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
               file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
             }} mine peer={me || undefined} showMeta={false} transfer={t} download={downloads[t.id]} liveLabel={liveLabel}
-              onOpenImage={setLightbox} onRetry={onRetry} onLiveRetry={onLiveRetry} onDownload={onDownload} />
+              onOpenImage={(url) => setLightbox({ url, video: false })}
+              onOpenVideo={(url) => setLightbox({ url, video: true })}
+              onRetry={onRetry} onLiveRetry={onLiveRetry} onDownload={onDownload} onCancel={onCancelTransfer}
+              onOpenSaved={onOpenSaved} highlightQuery={highlightQuery} highlightCurrent={false} />
           ))}
 
           {typing.length > 0 && (
@@ -115,11 +250,23 @@ export default function MessageList({
         </div>
       </div>
 
+      {!atBottom && messages.length > 0 && (
+        <button type="button" className="msgs-fab" onClick={scrollToBottom} aria-label="回到底部">
+          <IconArrowDown width={16} height={16} />
+          <span>{unreadAway > 0 ? `${unreadAway} 条新消息` : '回到底部'}</span>
+        </button>
+      )}
+    </div>
+
       {lightbox && (
         <div className="lightbox" onClick={() => setLightbox(null)}>
-          <img src={lightbox} alt="" />
+          {lightbox.video ? (
+            <video src={lightbox.url} controls autoPlay playsInline onClick={(e) => e.stopPropagation()} />
+          ) : (
+            <img src={lightbox.url} alt="" />
+          )}
           <button className="lightbox-close" onClick={() => setLightbox(null)} aria-label="关闭">
-            ✕
+            <IconX width={18} height={18} />
           </button>
         </div>
       )}
@@ -138,9 +285,14 @@ function Row({
   download,
   liveLabel,
   onOpenImage,
+  onOpenVideo,
   onRetry,
   onLiveRetry,
   onDownload,
+  onCancel,
+  onOpenSaved,
+  highlightQuery,
+  highlightCurrent,
 }: {
   record: ChatRecord;
   mine: boolean;
@@ -150,9 +302,14 @@ function Row({
   download?: DownloadState;
   liveLabel: string;
   onOpenImage: (url: string) => void;
+  onOpenVideo: (url: string) => void;
   onRetry: (id: string) => void;
   onLiveRetry?: (id: string) => void;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
+  onCancel?: (id: string) => void;
+  onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
+  highlightQuery?: string;
+  highlightCurrent?: boolean;
 }) {
   if (record.kind === 'system') {
     return <div className="sys-row">{record.text}</div>;
@@ -167,7 +324,7 @@ function Row({
     transfer?.blobUrl;
 
   return (
-    <div className={`msg ${mine ? 'mine' : 'theirs'}`}>
+    <div className={`msg ${mine ? 'mine' : 'theirs'}`} id={`msg-${record.id}`}>
       {!mine && (
         <div className="msg-avatar" style={{ background: color }} aria-hidden>
           {name.slice(0, 1).toUpperCase()}
@@ -192,10 +349,16 @@ function Row({
             onRetry={onRetry}
             onLiveRetry={onLiveRetry}
             onDownload={onDownload}
+            onOpenImage={onOpenImage}
+            onOpenVideo={onOpenVideo}
+            onCancel={onCancel}
+            onOpenSaved={onOpenSaved}
+            highlightQuery={highlightQuery}
+            highlightCurrent={highlightCurrent}
           />
         ) : (
           <div className="bubble text">
-            <span className="bubble-text">{record.text}</span>
+            <span className="bubble-text">{renderHighlighted(record.text, highlightQuery || '', Boolean(highlightCurrent))}</span>
             <span className="bubble-time">{formatTime(record.ts)}</span>
           </div>
         )}
@@ -216,6 +379,12 @@ function FileCard({
   onRetry,
   onLiveRetry,
   onDownload,
+  onOpenImage,
+  onOpenVideo,
+  onCancel,
+  onOpenSaved,
+  highlightQuery,
+  highlightCurrent,
 }: {
   file: NonNullable<ChatRecord['file']>;
   transfer?: TransferState;
@@ -226,8 +395,15 @@ function FileCard({
   onRetry: (id: string) => void;
   onLiveRetry?: (id: string) => void;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
+  onOpenImage: (url: string) => void;
+  onOpenVideo: (url: string) => void;
+  onCancel?: (id: string) => void;
+  onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
+  highlightQuery?: string;
+  highlightCurrent?: boolean;
 }) {
-  const isImg = /^image\//i.test(file.mime || '');
+  const kind = fileKindOf(file.name, file.mime || '');
+  const KindIcon = FILE_KIND_ICON[kind];
   const status = transfer?.status || (file.mode === 'relay' ? 'done' : 'pending');
   const downloadActive = download?.status === 'starting' || download?.status === 'active';
   const progress = download?.status === 'active' ? download.progress : transfer?.progress ?? 0;
@@ -235,16 +411,39 @@ function FileCard({
   const showProgress = download?.status === 'active' || status === 'active';
   const progressLabel = download?.status === 'active' ? '下载中' : mine ? '发送中' : '接收中';
   const mode = transfer?.mode || file.mode;
+  const playableUrl = transfer?.blobUrl || (file.mode === 'relay' && file.url ? fileUrl(file.url) : undefined);
+  const openPreview = playableUrl && kind === 'video'
+    ? () => onOpenVideo(playableUrl)
+    : playableUrl && kind === 'image' && status === 'done'
+      ? () => onOpenImage(playableUrl)
+      : undefined;
+  const cancellable = Boolean(onCancel) && !downloadActive && (status === 'pending' || status === 'active');
+  const speedBps = transfer?.speedBps;
+  const etaSeconds = speedBps && speedBps > 0 && progress < 1 ? (file.size * (1 - progress)) / speedBps : undefined;
 
   return (
-    <div className={`filecard ${mine ? 'mine' : ''} ${status}`}>
-      <div className="filecard-icon">
-        {isImg ? <IconImage width={22} height={22} /> : <IconFile width={22} height={22} />}
-      </div>
+    <div className={`filecard ${mine ? 'mine' : ''} ${status}`} id={`filecard-${file.id}`}>
+      {file.thumb && (kind === 'image' || kind === 'video') ? (
+        openPreview ? (
+          <button type="button" className="filecard-thumb" onClick={openPreview} aria-label={`预览 ${file.name}`}>
+            <img src={file.thumb} alt="" loading="lazy" />
+            {kind === 'video' && <span className="filecard-play"><IconPlay width={14} height={14} /></span>}
+          </button>
+        ) : (
+          <div className="filecard-thumb" aria-hidden>
+            <img src={file.thumb} alt="" loading="lazy" />
+            {kind === 'video' && <span className="filecard-play"><IconPlay width={14} height={14} /></span>}
+          </div>
+        )
+      ) : (
+        <div className={`filecard-icon kind-${kind}`}>
+          <KindIcon width={22} height={22} />
+        </div>
+      )}
 
       <div className="filecard-main">
         <div className="filecard-name" title={file.name}>
-          {file.name}
+          {renderHighlighted(file.name, highlightQuery || '', Boolean(highlightCurrent))}
         </div>
         <div className="filecard-meta">
           <span>{formatBytes(file.size)}</span>
@@ -254,6 +453,11 @@ function FileCard({
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
+          {cancellable && (
+            <button type="button" className="link-btn filecard-cancel" onClick={() => onCancel?.(file.id)} aria-label={`取消传输 ${file.name}`}>
+              取消
+            </button>
+          )}
         </div>
 
         {showProgress && (
@@ -263,8 +467,25 @@ function FileCard({
           </div>
         )}
 
+        {showProgress && speedBps != null && speedBps > 0 && (
+          <div className="filecard-speed">
+            {formatBytes(speedBps)}/s
+            {etaSeconds != null && etaSeconds > 0 && <span> · 剩余约 {formatEta(etaSeconds)}</span>}
+          </div>
+        )}
+
         {download?.status === 'starting' && <div className="filecard-wait">请选择保存位置…</div>}
-        {download?.status === 'done' && <div className="filecard-saved">{IS_DESKTOP_APP ? '已保存' : '已开始保存'}</div>}
+        {download?.status === 'done' && (
+          <div className="filecard-saved">
+            {IS_DESKTOP_APP ? '已保存' : '已开始保存'}
+            {download.path && onOpenSaved && (
+              <>
+                <button type="button" className="link-btn" onClick={() => onOpenSaved(download.path!, 'file')}>打开文件</button>
+                <button type="button" className="link-btn" onClick={() => onOpenSaved(download.path!, 'folder')}>打开文件夹</button>
+              </>
+            )}
+          </div>
+        )}
         {download?.status === 'failed' && <div className="filecard-err">下载失败：{download.error}</div>}
         {status === 'done' && !mine && (transfer?.diskToken || transfer?.blobUrl) && !download && (
           <div className="filecard-wait">已接收，请点击保存</div>

@@ -1,0 +1,226 @@
+import { useEffect, useState } from 'react';
+import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP } from '../lib/env';
+import { getSoundOn, setSoundOn } from '../lib/session';
+import type { ConnectionSettings } from '../lib/useConnectionSettings';
+import type { Theme } from '../lib/theme';
+import { IconMoon, IconSun, IconX } from './icons';
+
+type Props = {
+  settings: ConnectionSettings;
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
+  /** 房间内打开时修改连接设置需要返回入场页重连 */
+  inRoom?: boolean;
+  /** 连接设置保存成功后的回调（房间内用于断开返回入场页） */
+  onApplied?: () => void;
+  onClose: () => void;
+};
+
+/**
+ * 设置中心：外观 / 连接 / 代理 / P2P 端口 / 提示音统一在此编辑。
+ * 外观与提示音即时生效；连接类设置点「保存」后由调用方决定重连时机。
+ * 由父组件条件挂载（打开时新建、关闭即卸载），内部状态天然回到最新持久化值。
+ */
+export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, onApplied, onClose }: Props) {
+  const [sound, setSound] = useState(() => getSoundOn());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [loginItem, setLoginItem] = useState<boolean | null>(null);
+  const [loginError, setLoginError] = useState('');
+  const showLoginItem = IS_DESKTOP_APP && Boolean(window.lumenDesktop?.loginItemSupported);
+
+  useEffect(() => {
+    if (!showLoginItem) return;
+    void window.lumenDesktop?.getLoginItem?.()
+      .then((v) => setLoginItem(v))
+      .catch(() => setLoginItem(false));
+  }, [showLoginItem]);
+
+  const toggleLoginItem = async (enabled: boolean) => {
+    setLoginItem(enabled);
+    setLoginError('');
+    try {
+      const value = await window.lumenDesktop?.setLoginItem?.(enabled);
+      if (value != null) setLoginItem(value);
+    } catch (err) {
+      setLoginItem(!enabled);
+      const message = err instanceof Error ? err.message : '设置失败';
+      setLoginError(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
+    }
+  };
+
+  const s = settings;
+  const showServerField = IS_NATIVE_APP || (IS_DESKTOP_APP && s.connectionMode === 'cloud');
+  const showDesktopCloud = IS_DESKTOP_APP && s.connectionMode === 'cloud';
+  const showPortField = showDesktopCloud && Boolean(DESKTOP_CONNECTION?.webrtcUdpRange);
+  const hasConnectionFields = showServerField || showDesktopCloud || showPortField;
+
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await s.apply();
+      onApplied?.();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '无法保存设置');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="sheet-mask" onClick={onClose}>
+      <div className="sheet settings-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="设置">
+        <div className="sheet-grab" />
+        <button className="sheet-close" onClick={onClose} aria-label="关闭">
+          <IconX />
+        </button>
+
+        <h2>设置</h2>
+        <p className="sheet-sub">{inRoom ? '外观与提示音即时生效；连接设置保存后将返回入场页重新连接' : '连接服务器、代理与外观偏好'}</p>
+
+        <div className="set-body">
+          <section className="set-section">
+            <h3>外观</h3>
+            <div className="seg-control" role="group" aria-label="外观主题">
+              <button type="button" className={theme === 'dark' ? 'active' : ''} onClick={() => onThemeChange('dark')} aria-pressed={theme === 'dark'}>
+                <IconMoon width={15} height={15} /> 深色
+              </button>
+              <button type="button" className={theme === 'light' ? 'active' : ''} onClick={() => onThemeChange('light')} aria-pressed={theme === 'light'}>
+                <IconSun width={15} height={15} /> 浅色
+              </button>
+            </div>
+          </section>
+
+          <section className="set-section">
+            <h3>提示音</h3>
+            <label className="set-switch-row">
+              <span>新消息提示音<small>来消息、文件传完时响一声</small></span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={sound}
+                  onChange={(e) => {
+                    setSound(e.target.checked);
+                    setSoundOn(e.target.checked);
+                  }}
+                />
+              </span>
+            </label>
+          </section>
+
+          {showLoginItem && (
+            <section className="set-section">
+              <h3>开机自启</h3>
+              <label className="set-switch-row">
+                <span>登录时启动 Lumen<small>启动后隐藏到托盘常驻，随时点托盘图标打开</small></span>
+                <span className="switch">
+                  <input
+                    type="checkbox"
+                    checked={loginItem ?? false}
+                    disabled={loginItem == null}
+                    onChange={(e) => void toggleLoginItem(e.target.checked)}
+                  />
+                </span>
+              </label>
+              {loginError && <p className="set-inline-error">{loginError}</p>}
+            </section>
+          )}
+
+          {hasConnectionFields && (
+            <fieldset className="set-fieldset" disabled={busy}>
+              {showServerField && (
+                <section className="set-section">
+                  <h3>服务器地址</h3>
+                  <label className="field">
+                    <input
+                      className="input"
+                      type="url"
+                      value={s.serverUrl}
+                      onChange={(e) => { s.setServerUrl(e.target.value); setError(''); }}
+                      placeholder="https://example.com"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                    />
+                    <span className="field-hint">输入可访问的 Lumen 服务地址，之后可随时修改</span>
+                  </label>
+                </section>
+              )}
+
+              {showDesktopCloud && (
+                <section className="set-section">
+                  <h3>代理</h3>
+                  <div className="proxy-fields set-proxy-fields">
+                    <label className="field">
+                      <span className="field-label">代理方式</span>
+                      <select className="input" value={s.proxyMode} onChange={(e) => { s.setProxyMode(e.target.value as typeof s.proxyMode); setError(''); }}>
+                        <option value="system">跟随系统设置</option>
+                        <option value="custom">自定义代理</option>
+                        <option value="direct">不使用代理</option>
+                      </select>
+                    </label>
+                    {s.proxyMode === 'custom' && (
+                      <label className="field">
+                        <span className="field-label">代理地址</span>
+                        <input
+                          className="input"
+                          type="text"
+                          value={s.proxyUrl}
+                          onChange={(e) => { s.setProxyUrl(e.target.value); setError(''); }}
+                          placeholder="http://127.0.0.1:7890"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                        />
+                        <span className="field-hint">支持 HTTP、HTTPS 和 SOCKS5，不支持账号密码</span>
+                      </label>
+                    )}
+                    <span className="field-hint">代理用于云端聊天和文件转发。P2P 直连使用设备的网络。</span>
+                  </div>
+                </section>
+              )}
+
+              {showPortField && (
+                <section className="set-section">
+                  <h3>P2P 直连端口</h3>
+                  <div className="proxy-fields set-proxy-fields">
+                    <label className="field">
+                      <span className="field-label">已转发的 UDP 端口</span>
+                      <input
+                        className="input"
+                        value={s.forwardedPorts}
+                        placeholder="例如 48200-48215"
+                        onChange={(e) => { s.setForwardedPorts(e.target.value); setError(''); }}
+                      />
+                    </label>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={s.autoMapPorts}
+                        disabled={Boolean(s.forwardedPorts.trim())}
+                        onChange={(e) => s.setAutoMapPorts(e.target.checked)}
+                      />
+                      <span>自动请求路由器映射</span>
+                    </label>
+                    <span className="field-hint">直连尚未建立时，Lumen 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。</span>
+                  </div>
+                </section>
+              )}
+            </fieldset>
+          )}
+
+          {error && <div className="notice danger">{error}</div>}
+
+          <div className="sheet-actions set-actions">
+            <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>取消</button>
+            <button type="button" className="btn primary" onClick={() => void save()} disabled={busy}>
+              {busy ? '保存中…' : '保存'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

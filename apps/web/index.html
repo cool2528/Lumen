@@ -6,7 +6,22 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#0a1020" />
+    <meta name="theme-color" content="#070b14" />
+    <!-- 首帧前确定主题（lumen-theme 存储优先，否则跟随系统），避免深浅闪烁。须在样式加载前执行 -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('lumen-theme');
+          if (t !== 'dark' && t !== 'light') {
+            t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          }
+          document.documentElement.dataset.theme = t;
+          document.documentElement.style.colorScheme = t;
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
     <meta name="description" content="Lumen 流明 · 局域网与互联网之间的极速文件快传和即时聊天" />
 
     <!-- PWA -->
