@@ -94,6 +94,8 @@ type Link = FileLink & {
   pendingIce: RTCIceCandidateInit[];
   pendingLocalIce: RTCIceCandidateInit[];
   localDescriptionSent: boolean;
+  mappingOwner?: string;
+  mappingAnnounced?: boolean;
 };
 
 const ICE_SERVERS: RTCIceServer[] = [
@@ -124,6 +126,17 @@ function forwardedCandidate(ice: RTCIceCandidate, range: LumenDesktopConnection[
   fields[5] = String(port);
   result.candidate = fields.join(' ');
   return result;
+}
+
+function routerCandidate(base: RTCIceCandidate, mapping: LumenRtcPortMapping): RTCIceCandidateInit {
+  const fields = base.candidate.split(/\s+/);
+  fields[0] = 'candidate:M' + fields[0].slice('candidate:'.length, 'candidate:'.length + 31);
+  fields[3] = String(100 * 0x1000000 + ((base.priority || 0) & 0xffffff));
+  fields[4] = mapping.address;
+  fields[5] = String(mapping.port);
+  fields[7] = 'srflx';
+  fields.splice(8, 0, 'raddr', '0.0.0.0', 'rport', '0');
+  return { ...base.toJSON(), candidate: fields.join(' ') };
 }
 
 export class RtcManager {
@@ -190,6 +203,13 @@ export class RtcManager {
     this.hooks.onLinkState(peerId, 'connecting');
 
     const sentMappings = new Set<string>();
+    const requestMapping = window.lumenDesktop?.mapRtcUdp;
+    const automaticMapping = requestMapping && DESKTOP_CONNECTION?.mode === 'cloud' &&
+      DESKTOP_CONNECTION.autoMapPorts && !DESKTOP_CONNECTION.forwardedPorts;
+    const owner = automaticMapping ? randomId(20) : undefined;
+    link.mappingOwner = owner;
+    const mappingDelay = owner ? new Promise<void>(resolve => window.setTimeout(resolve, 800)) : undefined;
+    const requestedPorts = new Set<number>();
     const announce = (candidate: RTCIceCandidateInit) => {
       if (link.localDescriptionSent) this.sendSignal(link, { kind: 'ice', candidate });
       else link.pendingLocalIce.push(candidate);
@@ -197,13 +217,31 @@ export class RtcManager {
     pc.onicecandidate = ({ candidate }) => {
       if (link.closed || !candidate) return;
       announce(candidate.toJSON());
-      const mapped = forwardedCandidate(candidate, DESKTOP_CONNECTION?.webrtcUdpRange);
-      if (!mapped) return;
-      const key = [candidate.sdpMid, candidate.address, candidate.relatedPort].join('/');
-      if (sentMappings.has(key)) return;
-      sentMappings.add(key);
-      announce(mapped);
-      link.trace?.log('rtc.forwarded-candidate', { protocol: 'udp', port: candidate.relatedPort ?? undefined });
+      if (DESKTOP_CONNECTION?.mode === 'cloud' && DESKTOP_CONNECTION.forwardedPorts) {
+        const mapped = forwardedCandidate(candidate, DESKTOP_CONNECTION.webrtcUdpRange);
+        const key = [candidate.sdpMid, candidate.address, candidate.relatedPort].join('/');
+        if (mapped && !sentMappings.has(key)) {
+          sentMappings.add(key);
+          announce(mapped);
+          link.trace?.log('rtc.forwarded-candidate', { protocol: 'udp', port: candidate.relatedPort ?? undefined });
+        }
+      }
+
+      const port = candidate.port;
+      if (!owner || !mappingDelay || !requestMapping || candidate.type !== 'host' || candidate.protocol !== 'udp' ||
+          !port || requestedPorts.has(port) || !candidate.address) return;
+      const address = /^\d+(?:\.\d+){3}$/.test(candidate.address) ? candidate.address : undefined;
+      if (!address && !/\.local\.?$/i.test(candidate.address)) return;
+      requestedPorts.add(port);
+
+      void mappingDelay.then(async () => {
+        if (link.closed || link.opened || pc.connectionState === 'connected') return;
+        const mapping = await requestMapping({ owner, port, address });
+        if (!mapping || link.closed || link.opened) return;
+        link.mappingAnnounced = true;
+        announce(routerCandidate(candidate, mapping));
+        link.trace?.log('rtc.router-candidate', { protocol: 'udp', server: mapping.method, port: mapping.port, relatedPort: port });
+      }).catch(error => link.trace?.log('rtc.router-error', { error: failureKind(error) }));
     };
 
     pc.onconnectionstatechange = () => {
@@ -253,6 +291,7 @@ export class RtcManager {
       if (link.closed) return;
       link.trace?.log('rtc.channel', { channelState: dc.readyState });
       link.opened = true;
+      if (link.mappingOwner && !link.mappingAnnounced) window.lumenDesktop?.releaseRtcUdp?.(link.mappingOwner);
       this.hooks.onLinkState(link.peerId, 'open');
       for (const resolve of link.pendingOpen) resolve(true);
       link.pendingOpen.clear();
@@ -716,6 +755,7 @@ export class RtcManager {
     link.trace?.log('rtc.close', { reason, connection: link.pc.connectionState });
     link.trace?.stop();
     this.links.delete(peerId);
+    if (link.mappingOwner) window.lumenDesktop?.releaseRtcUdp?.(link.mappingOwner);
     this.closeFileLink(link, '点对点连接中断，请重试');
     try {
       link.dc?.close();

@@ -52,7 +52,7 @@ function normalizeProxyOrigin(value: string): string {
   return `${url.protocol}//${url.host}`;
 }
 
-export async function setDesktopConnection(mode: LumenDesktopMode, cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string, forwardedPorts?: string): Promise<void> {
+export async function setDesktopConnection(mode: LumenDesktopMode, cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string, forwardedPorts?: string, autoMapPorts?: boolean): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
   const info = await window.lumenDesktop.setConnection({
     mode,
@@ -60,6 +60,9 @@ export async function setDesktopConnection(mode: LumenDesktopMode, cloudUrl: str
     proxyMode,
     proxyUrl: mode === 'cloud' && proxyMode === 'custom' ? normalizeProxyOrigin(proxyUrl) : proxyUrl,
     forwardedPorts: forwardedPorts?.trim(),
+    autoMapPorts,
+  }).catch((error: Error) => {
+    throw new Error(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
   });
   DESKTOP_CONNECTION = info;
   ORIGIN = info.mode === 'cloud' ? info.cloudUrl : info.localOrigin;

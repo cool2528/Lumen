@@ -10,9 +10,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { isIPv4 } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createDiagnosticLog } from './diagnostics.mjs';
+import { AUTO_UDP_RANGE, createPortMapper } from './port-mapping.mjs';
 import { findTailnetAddress } from './tailnet.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -23,12 +25,14 @@ let tray = null;
 let serverProc = null;
 let childPort = 0;
 let activeTailnetHost = null;
+let tailnetAvailable = false;
 let isQuitting = false;
 const incomingFiles = new Map();
 const DEFAULT_CLOUD_URL = 'https://glmd.de5.net';
 const settingsPath = path.join(app.getPath('userData'), 'connection.json');
 const incomingRoot = path.join(app.getPath('userData'), 'incoming');
 const diagnostics = createDiagnosticLog(path.join(app.getPath('userData'), 'diagnostics'), app.getVersion());
+const portMapper = createPortMapper();
 const incomingSessionDir = path.join(incomingRoot, `${process.pid}-${randomBytes(8).toString('hex')}`);
 let connection = readConnection();
 
@@ -106,8 +110,12 @@ function udpPortRange(ports) {
   return { min, max };
 }
 
+function usesRouterMapping(settings) {
+  return settings.mode === 'cloud' && settings.autoMapPorts && !settings.forwardedPorts;
+}
+
 function effectiveUdpRange(settings) {
-  return udpPortRange(settings.mode === 'cloud' ? settings.forwardedPorts : '');
+  return usesRouterMapping(settings) ? AUTO_UDP_RANGE : udpPortRange(settings.mode === 'cloud' ? settings.forwardedPorts : '');
 }
 
 function readConnection() {
@@ -137,7 +145,7 @@ function readConnection() {
     if (saved.forwardedPorts && udpPortRange(saved.forwardedPorts).min) forwardedPorts = saved.forwardedPorts.trim();
   } catch { /* Use normal ICE if an old preference is invalid. */ }
   const mode = !process.env.LUMEN_URL && ['lan', 'tailnet'].includes(saved.mode) ? saved.mode : 'cloud';
-  return { mode, cloudUrl, proxyMode, proxyUrl, forwardedPorts };
+  return { mode, cloudUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts: saved.autoMapPorts !== false };
 }
 
 function lanAddress() {
@@ -162,6 +170,7 @@ function connectionInfo() {
     version: app.getVersion(),
     localOrigin: `http://127.0.0.1:${childPort}`,
     lanOrigin: ip ? `http://${ip}:${childPort}` : null,
+    tailnetAvailable,
     tailnetOrigin: activeTailnetHost ? `http://${activeTailnetHost}:${childPort}` : null,
   };
 }
@@ -265,12 +274,16 @@ async function updateConnection(next) {
     proxyUrl: next.mode === 'cloud' && next.proxyMode === 'custom'
       ? normalizeProxyOrigin(next.proxyUrl) : connection.proxyUrl,
     forwardedPorts: next.mode === 'cloud' && next.forwardedPorts !== undefined ? next.forwardedPorts : connection.forwardedPorts,
+    autoMapPorts: next.mode === 'cloud' && typeof next.autoMapPorts === 'boolean' ? next.autoMapPorts : connection.autoMapPorts,
   };
   const udpRange = effectiveUdpRange(updated);
   const previous = connection;
   const previousTailnetHost = activeTailnetHost;
   const tailnetHost = updated.mode === 'tailnet' ? await findTailnetAddress() : null;
-  if (updated.mode === 'tailnet' && !tailnetHost) throw new Error('请先在这台电脑连接 Tailscale，然后重试');
+  if (updated.mode === 'tailnet') {
+    tailnetAvailable = Boolean(tailnetHost);
+    if (!tailnetHost) throw new Error('Tailscale 当前未连接，可以选择云端模式直接入房');
+  }
   const serverChanged = updated.mode !== previous.mode || tailnetHost !== previousTailnetHost;
   if (serverChanged) {
     await stopServer();
@@ -283,7 +296,8 @@ async function updateConnection(next) {
     }
   }
   const proxyChanged = updated.mode !== previous.mode || updated.proxyMode !== previous.proxyMode || updated.proxyUrl !== previous.proxyUrl;
-  const portsChanged = updated.mode !== previous.mode || updated.forwardedPorts !== previous.forwardedPorts;
+  const previousRange = effectiveUdpRange(previous);
+  const portsChanged = udpRange.min !== previousRange.min || udpRange.max !== previousRange.max;
   try {
     if (proxyChanged) await applyProxy(updated);
     if (portsChanged) mainWindow.webContents.setWebRTCUDPPortRange(udpRange);
@@ -299,6 +313,7 @@ async function updateConnection(next) {
     throw new Error(`无法应用连接设置：${err.message}`);
   }
   connection = updated;
+  if (portsChanged || serverChanged) void portMapper.clear();
   if (!proxyChanged && updated.cloudUrl !== previous.cloudUrl) logProxy(updated);
   return connectionInfo();
 }
@@ -315,6 +330,28 @@ function fromLocalWindow(event) {
 ipcMain.handle('lumen:set-connection', async (event, next) => {
   if (!fromLocalWindow(event)) throw new Error('无权修改连接设置');
   return updateConnection(next);
+});
+
+ipcMain.handle('lumen:check-tailnet', async (event) => {
+  return fromLocalWindow(event) && Boolean(await findTailnetAddress());
+});
+
+function validMappingOwner(owner) {
+  return typeof owner === 'string' && /^[a-z0-9]{20}$/.test(owner);
+}
+
+ipcMain.handle('lumen:map-rtc-udp', async (event, request) => {
+  if (!fromLocalWindow(event) || isQuitting || !usesRouterMapping(connection)) return null;
+  const { owner, port, address } = request || {};
+  if (!validMappingOwner(owner) || !Number.isInteger(port) || port < AUTO_UDP_RANGE.min || port > AUTO_UDP_RANGE.max ||
+      (address != null && (typeof address !== 'string' || !isIPv4(address)))) return null;
+  const mapping = await portMapper.acquire(owner, port, address);
+  diagnostics.record('rtc.router-map', { ok: Boolean(mapping), port: mapping?.port, relatedPort: port, server: mapping?.method });
+  return mapping;
+});
+
+ipcMain.on('lumen:release-rtc-udp', (event, owner) => {
+  if (fromLocalWindow(event) && validMappingOwner(owner)) portMapper.release(owner);
 });
 
 ipcMain.on('lumen:diagnostic', (event, name, fields) => {
@@ -517,6 +554,10 @@ function createWindow(url) {
   });
 
   mainWindow.webContents.setWebRTCUDPPortRange(effectiveUdpRange(connection));
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) void portMapper.clear();
+  });
+  mainWindow.webContents.on('render-process-gone', () => { void portMapper.clear(); });
   mainWindow.loadURL(url);
   mainWindow.once('ready-to-show', () => mainWindow?.show());
 
@@ -533,6 +574,7 @@ function createWindow(url) {
   });
 
   mainWindow.on('closed', () => {
+    void portMapper.clear();
     mainWindow = null;
   });
 }
@@ -633,11 +675,15 @@ app.whenReady().then(async () => {
       }
     });
     await cleanupOldIncoming();
-    const tailnetHost = connection.mode === 'tailnet' ? await findTailnetAddress() : null;
+    const detectedTailnetHost = await findTailnetAddress();
+    tailnetAvailable = Boolean(detectedTailnetHost);
+    if (connection.mode === 'tailnet' && !tailnetAvailable) connection = { ...connection, mode: 'cloud' };
+    const tailnetHost = connection.mode === 'tailnet' ? detectedTailnetHost : null;
     const url = await startServer(connection.mode, tailnetHost).catch(async (error) => {
       if (!tailnetHost) throw error;
       diagnostics.record('socket.tailnet-unavailable', { reason: 'listen-failed' });
       await stopServer();
+      connection = { ...connection, mode: 'cloud' };
       return startServer(connection.mode);
     });
     await applyProxy(connection);
@@ -662,8 +708,15 @@ app.on('activate', () => {
   }
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (isQuitting) return;
   isQuitting = true;
+  const mappings = portMapper.clear();
+  if (mappings) {
+    event.preventDefault();
+    const deadline = new Promise(resolve => setTimeout(resolve, 900).unref());
+    void Promise.race([mappings, deadline]).then(() => app.quit(), () => app.quit());
+  }
   diagnostics.record('app.quit');
   diagnostics.flush();
   if (serverProc && !serverProc.killed) {

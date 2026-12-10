@@ -69,24 +69,31 @@ async function startTestStun() {
   return { server, url: `stun:${local.address}:${server.address().port}` };
 }
 
-async function allowOnlyForwardedCandidate(client, stunUrl) {
-  await client.page.addInitScript((url) => {
+async function allowOnlyMappedCandidate(client, { prefix, stunUrl, address } = {}) {
+  await client.page.addInitScript(({ prefix, stunUrl, address }) => {
     const NativeConnection = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends NativeConnection {
       constructor(configuration) {
-        super({ ...configuration, iceServers: [{ urls: url }] });
+        super({ ...configuration, iceServers: stunUrl ? [{ urls: stunUrl }] : [] });
         window.testPortConnection = this;
       }
     };
-    window.testForwardedCandidates = 0;
+    window.testMappedCandidates = [];
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (frame) {
       if (typeof frame !== 'string') throw new Error('Unexpected binary relay frame in a direct transfer');
       const msg = JSON.parse(frame);
       if (msg.t === 'signal') {
         if (msg.data.kind === 'ice') {
-          if (!msg.data.candidate.candidate.startsWith('candidate:F')) return;
-          window.testForwardedCandidates++;
+          const fields = msg.data.candidate.candidate.split(/\s+/);
+          if (!prefix || !fields[0].startsWith(prefix)) return;
+          window.testMappedCandidates.push({ address: fields[4], port: Number(fields[5]) });
+          if (address) {
+            // Make the simulated external address reachable from this process.
+            fields[4] = address;
+            msg.data.candidate.candidate = fields.join(' ');
+            frame = JSON.stringify(msg);
+          }
         } else if (msg.data.sdp) {
           msg.data.sdp = msg.data.sdp.replace(/^a=(?:candidate:[^\r\n]*|end-of-candidates)\r?\n/gm, '');
           frame = JSON.stringify(msg);
@@ -94,8 +101,18 @@ async function allowOnlyForwardedCandidate(client, stunUrl) {
       }
       return send.call(this, frame);
     };
-  }, stunUrl);
+  }, { prefix, stunUrl, address });
   await client.page.reload();
+}
+
+async function selectedRemoteCandidate(client) {
+  return client.page.evaluate(async () => {
+    const stats = await window.testPortConnection.getStats();
+    const transport = [...stats.values()].find(row => row.type === 'transport' && row.selectedCandidatePairId);
+    const pair = stats.get(transport.selectedCandidatePairId);
+    const remote = stats.get(pair.remoteCandidateId);
+    return { port: remote.port, protocol: remote.protocol, state: pair.state };
+  });
 }
 function hash(file) {
   return new Promise((resolve, reject) => {
@@ -113,6 +130,30 @@ async function sparseFile(file, size) {
       await handle.write(randomBytes(32), 0, 32, size - 32);
     }
   } finally { await handle.close(); }
+}
+
+async function startTestRouter() {
+  const local = Object.values(os.networkInterfaces()).flat().find(nic => nic?.family === 'IPv4' && !nic.internal);
+  assert.ok(local, 'An IPv4 interface is required for the router mapping test');
+  const socket = dgram.createSocket('udp4');
+  const publicAddress = '45.65.75.85';
+  socket.on('message', (packet, remote) => {
+    if (packet.length !== 60 || packet[0] !== 2 || packet[1] !== 1 || packet[36] !== 17 || remote.address !== local.address) return;
+    const reply = Buffer.alloc(60);
+    reply[0] = 2;
+    reply[1] = 0x81;
+    packet.copy(reply, 4, 4, 8);
+    packet.copy(reply, 24, 24, 42);
+    reply.writeUInt16BE(packet.readUInt16BE(40), 42);
+    reply.writeUInt16BE(0xffff, 54);
+    Buffer.from(publicAddress.split('.').map(Number)).copy(reply, 56);
+    socket.send(reply, remote.port, remote.address);
+  });
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, local.address, resolve);
+  });
+  return { socket, address: local.address, port: socket.address().port, publicAddress };
 }
 
 async function startWorker() {
@@ -214,11 +255,22 @@ async function startProxy(workerPort) {
   return listen(proxy);
 }
 
-async function launch(name, origin, profile = path.join(temp, `profile-${name}`)) {
+async function launch(name, origin, profile = path.join(temp, `profile-${name}`), router) {
+  await fsp.mkdir(profile, { recursive: true });
+  try {
+    await fsp.writeFile(path.join(profile, 'connection.json'), JSON.stringify({ autoMapPorts: false }), { flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
   const app = await electron.launch({
     executablePath: process.env.LUMEN_TEST_ELECTRON || require('electron'),
     args: [path.join(root, 'scripts/transfer-test-app.cjs'), '--dev', '--no-sandbox'],
-    env: { ...process.env, LUMEN_TEST_PROFILE: profile, LUMEN_URL: origin },
+    env: {
+      ...process.env,
+      LUMEN_TEST_PROFILE: profile,
+      LUMEN_URL: origin,
+      LUMEN_TEST_ROUTER: router ? JSON.stringify({ address: router.address, port: router.port }) : '',
+    },
     timeout: 30000,
   });
   const client = { app, page: await app.firstWindow(), profile, name, logs: [] };
@@ -278,6 +330,34 @@ async function partFiles(profile) {
   return parts;
 }
 
+async function testTailnetAvailability(client) {
+  const option = client.page.locator('input[name="connection"][value="tailnet"]');
+  await client.page.getByRole('button', { name: '进入房间' }).waitFor();
+  const network = await client.app.evaluateHandle(() => {
+    const os = process.getBuiltinModule('node:os');
+    const original = os.networkInterfaces;
+    return {
+      setAvailable(available) {
+        os.networkInterfaces = () => available ? {
+          tailscale0: [{ address: '100.64.0.1', family: 'IPv4', internal: false }],
+        } : {};
+      },
+      restore() { os.networkInterfaces = original; },
+    };
+  });
+  try {
+    for (const available of [false, true, false]) {
+      await network.evaluate((state, value) => state.setAvailable(value), available);
+      await client.page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await option.waitFor({ state: available ? 'attached' : 'detached', timeout: 5000 });
+    }
+  } finally {
+    await network.evaluate(state => state.restore());
+    await network.dispose();
+  }
+  console.log('✓ 返回 Lumen 窗口时刷新 Tailscale 入口');
+}
+
 async function testTailnetTransfers(file, expectedHash) {
   const origins = await startTailnetRoom();
   const clients = await Promise.all(['tailnet-host', 'tailnet-guest'].map((name, index) => launch(name, origins[index])));
@@ -315,6 +395,36 @@ async function testTailnetTransfers(file, expectedHash) {
   console.log('✓ Tailscale 房间邀请预填、双向流式传输和落盘哈希通过，无需 WebRTC 或存储中转');
 }
 
+async function testAutomaticRouterMapping(origin, file, expectedHash) {
+  const router = await startTestRouter();
+  try {
+    const sender = await launch('auto-mapped', origin, undefined, router);
+    const receiver = await launch('auto-mapped-receiver', origin);
+    await Promise.all([
+      allowOnlyMappedCandidate(sender, { prefix: 'candidate:M', address: router.address }),
+      allowOnlyMappedCandidate(receiver),
+    ]);
+    await sender.page.locator('.port-settings summary').click();
+    await sender.page.getByLabel('自动请求路由器映射').check();
+    await join(sender, 'ROUTER1', '自动映射端');
+    await join(receiver, 'ROUTER1', '外网接收端');
+    await receiver.page.getByText('P2P ×1').waitFor({ timeout: 30000 });
+    const advertised = await sender.page.evaluate(() => window.testMappedCandidates);
+    const selected = await selectedRemoteCandidate(receiver);
+    assert.ok(advertised.some(candidate => candidate.port === selected.port && candidate.address === router.publicAddress));
+    assert.equal(selected.protocol, 'udp');
+    assert.equal(selected.state, 'succeeded');
+    await chooseFile(sender, file);
+    const saved = path.join(temp, 'auto-mapped.bin');
+    await saveAs(receiver, path.basename(file), saved);
+    assert.equal(await hash(saved), expectedHash);
+    await Promise.all([sender.app.close(), receiver.app.close()]);
+    console.log('✓ 自动请求路由器 UDP 映射，通过映射候选直传文件并校验哈希');
+  } finally {
+    router.socket.close();
+  }
+}
+
 try {
   const workerPort = await startWorker();
   proxyAddress = `http://127.0.0.1:${await startProxy(workerPort)}`;
@@ -324,6 +434,7 @@ try {
   await sparseFile(large, largeSize);
   const expectedHash = await hash(large);
   const sender = await launch('sender', origin);
+  await testTailnetAvailability(sender);
   await join(sender, 'TESTA1', '发送端');
 
   // Large files must never be silently sent to KV when nobody is reachable.
@@ -546,7 +657,7 @@ try {
   await sender.app.close();
   const stun = await startTestStun();
   try {
-    await Promise.all([third, reopened].map(client => allowOnlyForwardedCandidate(client, stun.url)));
+    await Promise.all([third, reopened].map(client => allowOnlyMappedCandidate(client, { prefix: 'candidate:F', stunUrl: stun.url })));
     await third.page.locator('.port-settings summary').click();
     const portInput = third.page.getByLabel('已转发的 UDP 端口');
     await portInput.fill('900-800');
@@ -563,15 +674,9 @@ try {
     await saveAs(reopened, 'large.bin', saved);
     assert.equal(await hash(saved), expectedHash);
     assert.equal(uploadCount, beforeUpload);
-    assert.ok(await third.page.evaluate(() => window.testForwardedCandidates > 0));
-    assert.equal(await reopened.page.evaluate(() => window.testForwardedCandidates), 0);
-    const remote = await reopened.page.evaluate(async () => {
-      const stats = await window.testPortConnection.getStats();
-      const transport = [...stats.values()].find(row => row.type === 'transport' && row.selectedCandidatePairId);
-      const pair = stats.get(transport.selectedCandidatePairId);
-      const candidate = stats.get(pair.remoteCandidateId);
-      return { port: candidate.port, protocol: candidate.protocol, state: pair.state };
-    });
+    assert.ok(await third.page.evaluate(() => window.testMappedCandidates.length > 0));
+    assert.equal(await reopened.page.evaluate(() => window.testMappedCandidates.length), 0);
+    const remote = await selectedRemoteCandidate(reopened);
     assert.equal(remote.protocol, 'udp');
     assert.equal(remote.state, 'succeeded');
     assert.ok(remote.port >= 48200 && remote.port <= 48215);
@@ -580,6 +685,7 @@ try {
     stun.server.close();
   }
   await Promise.all([third.app.close(), reopened.app.close()]);
+  await testAutomaticRouterMapping(origin, large, expectedHash);
   await testTailnetTransfers(large, expectedHash);
 } catch (err) {
   console.error(err);

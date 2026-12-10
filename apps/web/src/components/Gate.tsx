@@ -20,11 +20,13 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
   const [sound, setSound] = useState(() => getSoundOn());
   const [busy, setBusy] = useState(false);
   const [connectionMode, setConnectionMode] = useState<LumenDesktopMode>(DESKTOP_CONNECTION?.mode || 'cloud');
+  const [tailnetAvailable, setTailnetAvailable] = useState(DESKTOP_CONNECTION?.tailnetAvailable ?? false);
   const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || ORIGIN);
   const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'custom'>(DESKTOP_CONNECTION?.proxyMode || 'system');
   const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
   const [proxyExpanded, setProxyExpanded] = useState(DESKTOP_CONNECTION?.proxyMode === 'custom');
   const [forwardedPorts, setForwardedPorts] = useState(DESKTOP_CONNECTION?.forwardedPorts || '');
+  const [autoMapPorts, setAutoMapPorts] = useState(DESKTOP_CONNECTION?.autoMapPorts ?? true);
   const [serverError, setServerError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -36,11 +38,28 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
     if (!getName() && nameRef.current) nameRef.current.focus();
   }, []);
 
+  useEffect(() => {
+    const checkTailnet = window.lumenDesktop?.checkTailnet;
+    if (!checkTailnet) return;
+    let latestRequest = 0;
+    const refresh = async () => {
+      const request = ++latestRequest;
+      const available = await checkTailnet().catch(() => null);
+      if (request === latestRequest && available !== null) setTailnetAvailable(available);
+    };
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      latestRequest++;
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
   const recent = useMemo(() => getRooms().slice(0, 4), []);
   const mode = IS_DESKTOP_APP ? connectionMode : info?.mode;
 
   const applyConnection = async () => {
-    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts);
+    if (IS_DESKTOP_APP) await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts);
     else if (IS_NATIVE_APP) setServerOrigin(serverUrl);
   };
 
@@ -106,20 +125,20 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
                 <label className={`connection-option ${connectionMode === 'cloud' ? 'selected' : ''}`}>
                   <input type="radio" name="connection" value="cloud" checked={connectionMode === 'cloud'} onChange={() => { setConnectionMode('cloud'); setServerError(''); }} />
                   <IconCloud />
-                  <span><b>云端</b><small>跨网络连接</small></span>
+                  <span><b>云端</b><small>免安装跨网</small></span>
                 </label>
                 <label className={`connection-option ${connectionMode === 'lan' ? 'selected' : ''}`}>
                   <input type="radio" name="connection" value="lan" checked={connectionMode === 'lan'} onChange={() => { setConnectionMode('lan'); setServerError(''); }} />
                   <IconWifi />
                   <span><b>局域网</b><small>同一 Wi-Fi</small></span>
                 </label>
-                <label className={`connection-option ${connectionMode === 'tailnet' ? 'selected' : ''}`}>
+                {(tailnetAvailable || connectionMode === 'tailnet') && <label className={`connection-option ${connectionMode === 'tailnet' ? 'selected' : ''}`}>
                   <input type="radio" name="connection" value="tailnet" checked={connectionMode === 'tailnet'} onChange={() => { setConnectionMode('tailnet'); setServerError(''); }} />
                   <IconBolt />
                   <span><b>Tailscale</b><small>跨网私有连接</small></span>
-                </label>
+                </label>}
               </div>
-              <span className="field-hint">{connectionMode === 'cloud' ? '使用云端房间，文件仍会优先点对点传输'
+              <span className="field-hint">{connectionMode === 'cloud' ? '两端输入同一房间号即可，Lumen 会自动尝试直连'
                 : connectionMode === 'tailnet' ? '在这台电脑托管房间，其他设备连接同一个 Tailnet 后打开邀请链接'
                 : '在这台电脑创建房间，其他设备需连接同一网络'}</span>
             </fieldset>
@@ -172,14 +191,19 @@ export default function Gate({ onEnter, error, onClearError, shared }: Props) {
           )}
           {connectionMode === 'cloud' && DESKTOP_CONNECTION?.webrtcUdpRange && (
             <details className="port-settings">
-              <summary><span>P2P 直连端口</span><span>{forwardedPorts || '自动'}</span></summary>
+              <summary><span>P2P 直连端口</span><span>{forwardedPorts || (autoMapPorts ? '自动映射' : '自动选端口')}</span></summary>
               <div className="proxy-fields">
                 <label className="field">
                   <span className="field-label">已转发的 UDP 端口</span>
                   <input className="input" value={forwardedPorts} disabled={busy}
                     placeholder="例如 48200-48215" onChange={e => { setForwardedPorts(e.target.value); setServerError(''); }} />
                 </label>
-                <span className="field-hint">留空使用自动打洞。有公网 IPv4 时，可在一端路由器将相同的内外 UDP 端口转发到这台电脑，再填入范围。</span>
+                <label className="switch">
+                  <input type="checkbox" checked={autoMapPorts} disabled={busy || Boolean(forwardedPorts.trim())}
+                    onChange={(e) => setAutoMapPorts(e.target.checked)} />
+                  <span>自动请求路由器映射</span>
+                </label>
+                <span className="field-hint">直连尚未建立时，Lumen 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。</span>
               </div>
             </details>
           )}

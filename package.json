@@ -25,7 +25,7 @@
     "mobile:android": "npx cap open android",
     "mobile:ios": "npx cap open ios",
     "smoke": "node scripts/smoke.mjs",
-    "test:transfers": "node scripts/transfer-e2e.mjs"
+    "test:transfers": "node --test scripts/port-mapping.test.mjs && node scripts/transfer-e2e.mjs"
   },
   "engines": {
     "node": ">=22.12.0"

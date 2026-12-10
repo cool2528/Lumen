@@ -20,10 +20,18 @@ interface LumenDesktopConnection {
   proxyMode: 'system' | 'direct' | 'custom';
   proxyUrl: string;
   forwardedPorts?: string;
+  autoMapPorts?: boolean;
   webrtcUdpRange?: { min: number; max: number };
   localOrigin: string;
   lanOrigin: string | null;
   tailnetOrigin: string | null;
+  tailnetAvailable?: boolean;
+}
+
+interface LumenRtcPortMapping {
+  address: string;
+  port: number;
+  method: 'pcp' | 'nat-pmp';
 }
 
 interface LumenDownloadProgress {
@@ -38,7 +46,10 @@ interface Window {
     version?: string;
     recordDiagnostic?: (name: string, fields: Record<string, string | number | boolean | undefined>) => void;
     connection: LumenDesktopConnection;
-    setConnection: (settings: { mode: LumenDesktopMode; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string; forwardedPorts?: string }) => Promise<LumenDesktopConnection>;
+    setConnection: (settings: { mode: LumenDesktopMode; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string; forwardedPorts?: string; autoMapPorts?: boolean }) => Promise<LumenDesktopConnection>;
+    checkTailnet?: () => Promise<boolean>;
+    mapRtcUdp?: (details: { owner: string; port: number; address?: string }) => Promise<LumenRtcPortMapping | null>;
+    releaseRtcUdp?: (owner: string) => void;
     download: (details: { id: string; url: string; name: string; size: number }) => Promise<{ cancelled: boolean; path?: string }>;
     receiveStart: (details: { id: string; size: number }) => Promise<string>;
     receiveWrite: (token: string, data: ArrayBuffer) => Promise<void>;

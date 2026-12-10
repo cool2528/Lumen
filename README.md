@@ -110,13 +110,15 @@ cloudflared tunnel run lumen
 
 ### 跨网络 P2P 直连
 
+选择 **云端**，两台设备输入同一个房间号即可尝试跨网直连。桌面端在 WebRTC 尚未建立时，会向支持 PCP 或 NAT-PMP 的路由器申请临时 UDP 映射。房间退出后 Lumen 会释放映射。可在 **P2P 直连端口** 中关闭自动申请或填写已转发的端口。
+
 两台设备都有可达的公网 IPv6 时，Lumen 会自动尝试 IPv6 直连。使用 IPv4 时，如果其中一端路由器有可入站的公网 IPv4，可以把一段 UDP 端口（例如 `48200-48215`）按相同的内外端口转发到安装 Lumen 的电脑，并允许 Lumen 接收该范围的 UDP。在这台电脑的云端房间入口展开 **P2P 直连端口**，填入已转发的范围或单个端口，再进入房间。另一端保持自动即可。桌面端会从该范围建立 WebRTC 连接，并通过房间信令把可用端口告诉对端。
 
 如果路由器上游还有一层 NAT，映射需要覆盖到公网入口。清空端口设置即可恢复自动选择。
 
 ### 通过 Tailscale 跨网传输
 
-两台设备连接到同一个 Tailnet 后，在负责托管房间的 Lumen 桌面端选择 **Tailscale** 并进入房间。另一台设备扫描房间二维码或打开邀请链接，通过浏览器加入。
+该入口在桌面端检测到 Tailscale 地址后显示。返回 Lumen 窗口时会重新检测。两台设备连接到同一个 Tailnet 后，在负责托管房间的 Lumen 桌面端选择 **Tailscale** 并进入房间。另一台设备扫描房间二维码或打开邀请链接，通过浏览器加入。
 
 房间服务监听本机回环和 Tailscale IPv4 地址，文件通过房间连接分块传给在线成员。两台设备互传时，托管房间的电脑就是其中一端。传输时可以用 `tailscale status` 查看底层选路，`direct` 表示设备间直连，`relay` 或 `peer-relay` 表示 Tailscale 正在转发流量。
 
@@ -153,7 +155,7 @@ npm run desktop:pack
 
 推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**；取消发布选项时，仅在 Actions 运行记录中保留构建产物。
 
-`npm run build && npm run test:transfers` 会启动隔离的本地 Worker 和真实 Electron 客户端，验证直连、重试、多人接收、磁盘保存以及代理下的中转下载；Linux 需要通过 `xvfb-run -a npm run test:transfers` 运行。
+`npm run build && npm run test:transfers` 会启动隔离的本地 Worker 和 Electron 客户端，验证直传、重试、多人接收、磁盘保存、中转下载，以及使用模拟网关的 UDP 自动映射和本地 Tailscale 房间传输路径。Linux 上构建后运行 `xvfb-run -a npm run test:transfers`。
 
 桌面安装包未签名；Android APK 使用临时调试签名，适合手动安装测试，不同构建之间可能需要卸载旧版才能安装。
 
