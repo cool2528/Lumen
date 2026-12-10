@@ -7,14 +7,18 @@
  * 用法：node scripts/smoke.mjs [port] [--bundled]
  */
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import http from 'node:http';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.argv.slice(2).find((arg) => /^\d+$/.test(arg)) || 18991);
 const BASE = `http://127.0.0.1:${PORT}`;
 const bundled = process.argv.includes('--bundled');
+const dataDir = await mkdtemp(path.join(os.tmpdir(), 'lumen-smoke-'));
 
 let child = null;
 const results = [];
@@ -62,7 +66,7 @@ async function main() {
     : [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'apps/server/src/index.ts')];
   child = spawn(process.execPath, serverArgs, {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), LUMEN_HOST: '127.0.0.1', LUMEN_DATA: path.join(ROOT, 'data-smoke') },
+    env: { ...process.env, PORT: String(PORT), LUMEN_HOST: '127.0.0.1', LUMEN_DATA: dataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stderr.on('data', (d) => process.stderr.write(`[server] ${d}`));
@@ -165,6 +169,11 @@ main()
     console.error('\n  冒烟测试异常:', err);
     process.exitCode = 1;
   })
-  .finally(() => {
-    if (child && !child.killed) child.kill('SIGTERM');
+  .finally(async () => {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      await exited;
+    }
+    await rm(dataDir, { recursive: true, force: true });
   });
