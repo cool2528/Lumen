@@ -1,4 +1,99 @@
 /** 运行时环境与端点推导 —— 本地服务端与 Cloudflare 版共用同一套逻辑 */
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from '@tauri-apps/plugin-notification';
+
+/**
+ * Tauri 适配垫片：把 Tauri IPC 包装成与 Electron preload 完全相同的
+ * `window.lumenDesktop` 接口，业务代码（useLumen/rtc/env）无需区分两种壳。
+ * 连接信息由主进程在建窗时通过 initialization_script 注入 __LUMEN_CONNECTION__，
+ * 语义与 Electron preload 的同步注入一致。
+ */
+function installTauriShim(): void {
+  const w = window as any;
+  if (w.lumenDesktop || !('__TAURI_INTERNALS__' in w)) return;
+  const connection = w.__LUMEN_CONNECTION__ || null;
+  const platform: string = w.__LUMEN_PLATFORM__
+    || (/mac/i.test(navigator.platform) ? 'darwin' : /win/i.test(navigator.platform) ? 'windows' : 'linux');
+  const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+  const focus = () => {
+    const win = getCurrentWindow();
+    void win.unminimize().catch(() => undefined)
+      .then(() => win.show()).catch(() => undefined)
+      .then(() => win.setFocus()).catch(() => undefined);
+  };
+  w.lumenDesktop = {
+    isDesktop: true,
+    platform,
+    version: connection?.version,
+    connection,
+    recordDiagnostic: (name: string, fields: unknown) => {
+      void call('diagnostic', { name, fields }).catch(() => undefined);
+    },
+    setConnection: (settings: unknown) => call('set_connection', { settings }),
+    mapRtcUdp: (details: unknown) => call('map_rtc_udp', details as Record<string, unknown>).catch(() => null),
+    releaseRtcUdp: (owner: string) => {
+      void call('release_rtc_udp', { owner }).catch(() => undefined);
+    },
+    checkTailnet: () => call<boolean>('check_tailnet'),
+    download: (details: unknown) => call('download', details as Record<string, unknown>),
+    receiveStart: (details: unknown) => call('receive_start', details as Record<string, unknown>),
+    receiveWrite: (token: string, data: ArrayBuffer) => {
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as unknown as ArrayLike<number>);
+      return call('receive_write', { token, data: Array.from(bytes) });
+    },
+    receiveFinish: (token: string) => call('receive_finish', { token }),
+    receiveDiscard: (token: string) => call('receive_discard', { token }),
+    receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
+    openSaved: (path: string, kind: string) => call('open_saved', { path, kind }),
+    onDownloadProgress: (callback: (progress: unknown) => void) => {
+      let unlisten: (() => void) | undefined;
+      void listen('lumen:download-progress', (event) => callback(event.payload)).then((u) => { unlisten = u; }).catch(() => undefined);
+      return () => unlisten?.();
+    },
+    setThemePreference: (theme: string) => {
+      void call('set_theme_pref', { theme }).catch(() => undefined);
+    },
+    loginItemSupported: true,
+    getLoginItem: () => call<boolean>('get_login_item'),
+    setLoginItem: (enabled: boolean) => call<boolean>('set_login_item', { enabled }),
+    focusWindow: focus,
+    notify: async (title: string, body: string) => {
+      try {
+        let granted = await isPermissionGranted();
+        if (!granted) granted = (await requestPermission()) === 'granted';
+        if (granted) sendNotification({ title, body, onClick: focus } as any);
+      } catch {
+        /* ignore */
+      }
+    },
+    window: {
+      minimize: () => { void getCurrentWindow().minimize().catch(() => undefined); },
+      toggleMaximize: () => { void getCurrentWindow().toggleMaximize().catch(() => undefined); },
+      close: () => { void getCurrentWindow().close().catch(() => undefined); },
+      isMaximized: () => getCurrentWindow().isMaximized(),
+      onMaximizedChange: (callback: (maximized: boolean) => void) => {
+        let unlisten: (() => void) | undefined;
+        const win = getCurrentWindow();
+        void win.onResized(async () => {
+          try {
+            callback(await win.isMaximized());
+          } catch {
+            /* ignore */
+          }
+        }).then((u) => { unlisten = u; }).catch(() => undefined);
+        return () => unlisten?.();
+      },
+    },
+  };
+}
+
+installTauriShim();
 
 // 原生 App 的页面来自本地 WebView，服务端地址由用户设置，可随时修改。
 export const IS_NATIVE_APP = import.meta.env.VITE_LUMEN_NATIVE_APP === 'true';

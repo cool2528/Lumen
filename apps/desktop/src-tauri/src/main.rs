@@ -1,0 +1,1342 @@
+// Lumen Tauri 桌面端主进程
+//
+// 职责与原 Electron main.mjs 对齐：
+//   · 拉起内置 Node 服务子进程并在其就绪后创建主窗口（注入连接信息给前端）
+//   · 连接设置持久化与模式切换（云端/局域网/Tailscale）
+//   · 文件接收流式落盘、中转下载、打开已保存文件（白名单）
+//   · 诊断日志、设备登录项、全窗口快捷键、托盘
+// 已知降级（与 Electron 版的差异）：
+//   · 无 setWebRTCUDPPortRange 等价 API：手动转发端口范围不再生效，
+//     自动 PCP/NAT-PMP 映射仍按候选实际端口工作（无续租定时器，有效期 1800s）
+//   · 无会话级代理：proxy 设置仅持久化，实际流量跟随系统代理
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use futures_util::StreamExt;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{
+    image::Image, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
+use tokio::io::AsyncWriteExt;
+
+const DEFAULT_CLOUD_URL: &str = "https://glmd.de5.net";
+const AUTO_UDP_MIN: u16 = 48328;
+const AUTO_UDP_MAX: u16 = 48583;
+const MAPPING_LIFETIME: u32 = 1800;
+
+/* ─────────────────────────── 设置与连接 ─────────────────────────── */
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionSettings {
+    mode: String,
+    cloud_url: String,
+    proxy_mode: String,
+    proxy_url: String,
+    forwarded_ports: String,
+    auto_map_ports: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionSettingsInput {
+    mode: String,
+    cloud_url: String,
+    proxy_mode: String,
+    proxy_url: String,
+    forwarded_ports: Option<String>,
+    auto_map_ports: Option<bool>,
+}
+
+impl ConnectionSettings {
+    fn to_input(&self) -> ConnectionSettingsInput {
+        ConnectionSettingsInput {
+            mode: self.mode.clone(),
+            cloud_url: self.cloud_url.clone(),
+            proxy_mode: self.proxy_mode.clone(),
+            proxy_url: self.proxy_url.clone(),
+            forwarded_ports: Some(self.forwarded_ports.clone()),
+            auto_map_ports: Some(self.auto_map_ports),
+        }
+    }
+}
+
+fn normalize_origin(value: &str) -> Result<String, String> {
+    let url = url::Url::parse(value.trim()).map_err(|_| "请输入完整的服务器地址，例如 https://example.com".to_string())?;
+    let scheme_ok = matches!(url.scheme(), "http" | "https");
+    let path_ok = url.path() == "/" || url.path().is_empty();
+    if !scheme_ok || !url.username().is_empty() || url.password().is_some() || !path_ok || url.query().is_some() || url.fragment().is_some() {
+        return Err("请输入完整的服务器地址，例如 https://example.com".to_string());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+fn normalize_proxy_origin(value: &str) -> Result<String, String> {
+    let url = url::Url::parse(value.trim()).map_err(|_| "请输入有效的代理地址，例如 http://127.0.0.1:7890".to_string())?;
+    let scheme_ok = matches!(url.scheme(), "http" | "https" | "socks5");
+    let path_ok = url.path().is_empty() || url.path() == "/";
+    if !scheme_ok || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || !path_ok || url.query().is_some() || url.fragment().is_some() {
+        return Err("代理地址需使用 HTTP、HTTPS 或 SOCKS5，且不包含账号密码或路径".to_string());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+fn parse_forwarded_ports(value: &str) -> Result<(u16, u16), String> {
+    let t = value.trim();
+    if t.is_empty() {
+        return Ok((0, 0));
+    }
+    let invalid = || "请输入 1024 到 65535 之间的 UDP 端口或连续范围，例如 48200-48215".to_string();
+    let parts: Vec<&str> = t.split('-').collect();
+    let (min, max) = match parts.len() {
+        1 => {
+            let p: u16 = parts[0].trim().parse().map_err(|_| invalid())?;
+            (p, p)
+        }
+        2 => (
+            parts[0].trim().parse().map_err(|_| invalid())?,
+            parts[1].trim().parse().map_err(|_| invalid())?,
+        ),
+        _ => return Err(invalid()),
+    };
+    if min < 1024 || max < min {
+        return Err(invalid());
+    }
+    Ok((min, max))
+}
+
+fn effective_udp_range(s: &ConnectionSettings) -> (u16, u16) {
+    if s.mode == "cloud" && s.auto_map_ports && s.forwarded_ports.trim().is_empty() {
+        (AUTO_UDP_MIN, AUTO_UDP_MAX)
+    } else if s.mode == "cloud" {
+        parse_forwarded_ports(&s.forwarded_ports).unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    }
+}
+
+fn lan_address() -> Option<String> {
+    for target in ["8.8.8.8:80", "192.168.0.1:80"] {
+        if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
+            if socket.connect(target).is_ok() {
+                if let Ok(addr) = socket.local_addr() {
+                    let ip = addr.ip().to_string();
+                    if ip != "0.0.0.0" {
+                        return Some(ip);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+        .unwrap_or(8787)
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    rand::thread_rng().fill_bytes(&mut buf);
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+/* ─────────────────────────── Tailscale 探测 ─────────────────────────── */
+
+fn tailnet_candidates() -> Vec<String> {
+    let mut bins = vec!["tailscale".to_string()];
+    #[cfg(target_os = "macos")]
+    bins.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale".to_string());
+    #[cfg(target_os = "windows")]
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        bins.push(format!("{pf}\\Tailscale\\tailscale.exe"));
+    }
+    bins
+}
+
+fn is_tailnet_ipv4(s: &str) -> bool {
+    match s.parse::<Ipv4Addr>() {
+        Ok(o) => {
+            let a = o.octets();
+            a[0] == 100 && (64..=127).contains(&a[1])
+        }
+        Err(_) => false,
+    }
+}
+
+/** 与原 Electron 版的最终确认方式一致：以 tailscale CLI 的 `ip -4` 输出为准 */
+async fn find_tailnet_address() -> Option<String> {
+    let bins = tailnet_candidates();
+    tokio::task::spawn_blocking(move || {
+        for bin in bins {
+            let output = Command::new(&bin)
+                .args(["ip", "-4"])
+                .env("TERM", "dumb")
+                .stdin(Stdio::null())
+                .output();
+            if let Ok(out) = output {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    let address = text.trim();
+                    if is_tailnet_ipv4(address) {
+                        return Some(address.to_string());
+                    }
+                }
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/* ─────────────────────────── 端口映射（PCP / NAT-PMP） ─────────────────────────── */
+
+fn is_public_ipv4(s: &str) -> bool {
+    let Ok(ip) = s.parse::<Ipv4Addr>() else { return false };
+    let o = ip.octets();
+    !(o[0] == 0
+        || o[0] == 10
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || o[0] == 127
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 192 && o[1] == 168)
+        || (o[0] == 198 && (18..=19).contains(&o[1]))
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        || o[0] >= 224)
+}
+
+fn find_default_gateway() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/sbin/route").args(["-n", "get", "-inet", "default"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("gateway:") {
+                return Some(rest.trim().to_string());
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/net/route").ok()?;
+        let mut best: Option<(u32, String)> = None;
+        for line in text.lines().skip(1) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 8 || f[1] != "00000000" || f[7] != "00000000" {
+                continue;
+            }
+            let flags = u32::from_str_radix(f[3], 16).unwrap_or(0);
+            if flags & 3 != 3 {
+                continue;
+            }
+            let metric: u32 = f[6].parse().unwrap_or(u32::MAX);
+            let hex = f[2];
+            if hex.len() != 8 {
+                continue;
+            }
+            let bytes: Vec<u8> = (0..4).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap_or(0)).collect();
+            let ip = format!("{}.{}.{}.{}", bytes[3], bytes[2], bytes[1], bytes[0]);
+            if best.as_ref().map(|(m, _)| metric < *m).unwrap_or(true) {
+                best = Some((metric, ip));
+            }
+        }
+        best.map(|(_, ip)| ip)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let out = Command::new("route.exe").args(["PRINT", "-4"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut best: Option<(u32, String)> = None;
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() >= 6 && f[0] == "0.0.0.0" && f[1] == "0.0.0.0" {
+                let metric: u32 = f[5].parse().unwrap_or(u32::MAX);
+                if best.as_ref().map(|(m, _)| metric < *m).unwrap_or(true) {
+                    best = Some((metric, f[2].to_string()));
+                }
+            }
+        }
+        best.map(|(_, ip)| ip)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct Lease {
+    local_address: String,
+    method: String,
+    address: String,
+    port: u16,
+}
+
+struct LeaseEntry {
+    owners: HashSet<String>,
+    lease: Option<Lease>,
+}
+
+#[derive(Default)]
+struct PortMapper {
+    entries: StdMutex<HashMap<u16, LeaseEntry>>,
+}
+
+fn write_ipv4_mapped(buf: &mut [u8], offset: usize, addr: &str) {
+    buf[offset + 10] = 0xff;
+    buf[offset + 11] = 0xff;
+    if let Ok(ip) = addr.parse::<Ipv4Addr>() {
+        buf[offset + 12..offset + 16].copy_from_slice(&ip.octets());
+    }
+}
+
+async fn udp_exchange(socket: &tokio::net::UdpSocket, request: &[u8]) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 2048];
+    for _ in 0..2 {
+        socket.send(request).await.ok()?;
+        match tokio::time::timeout(Duration::from_millis(450), socket.recv_from(&mut buf)).await {
+            Ok(Ok((n, _))) => {
+                buf.truncate(n);
+                return Some(buf);
+            }
+            _ => continue,
+        }
+    }
+    None
+}
+
+fn pcp_request(local: &str, port: u16, nonce: &[u8], lifetime: u32, prev: Option<&Lease>) -> Vec<u8> {
+    let mut req = vec![0u8; 60];
+    req[0] = 2;
+    req[1] = 1;
+    req[4..8].copy_from_slice(&lifetime.to_be_bytes());
+    write_ipv4_mapped(&mut req, 8, local);
+    req[24..36].copy_from_slice(nonce);
+    req[36] = 17;
+    req[40..42].copy_from_slice(&port.to_be_bytes());
+    req[42..44].copy_from_slice(&prev.map(|p| p.port).unwrap_or(port).to_be_bytes());
+    write_ipv4_mapped(&mut req, 44, prev.map(|p| p.address.as_str()).unwrap_or("0.0.0.0"));
+    req
+}
+
+fn parse_pcp_response(pkt: &[u8], nonce: &[u8], port: u16) -> Option<Option<Lease>> {
+    // 外层 None = 继续等待；内层 None = 不支持；Some = 结果
+    if pkt.len() < 4 || pkt[1] != 0x81 {
+        return None;
+    }
+    if pkt[0] == 0 && u16::from_be_bytes([pkt[2], pkt[3]]) == 1 {
+        return Some(None);
+    }
+    if pkt[0] != 2 || pkt.len() < 24 {
+        return None;
+    }
+    if pkt[3] != 0 {
+        return Some(None);
+    }
+    if pkt.len() < 60 || &pkt[24..36] != nonce || pkt[36] != 17 || u16::from_be_bytes([pkt[40], pkt[41]]) != port {
+        return None;
+    }
+    let is_v4 = pkt[44..54].iter().all(|b| *b == 0) && u16::from_be_bytes([pkt[54], pkt[55]]) == 0xffff;
+    let address = if is_v4 {
+        format!("{}.{}.{}.{}", pkt[56], pkt[57], pkt[58], pkt[59])
+    } else {
+        String::new()
+    };
+    let _lifetime = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+    Some(Some(Lease {
+        local_address: String::new(),
+        method: "pcp".into(),
+        address,
+        port: u16::from_be_bytes([pkt[42], pkt[43]]),
+    }))
+}
+
+fn parse_pmp_address(pkt: &[u8]) -> Option<Option<String>> {
+    if pkt.len() < 8 || pkt[0] != 0 || pkt[1] != 0x80 {
+        return None;
+    }
+    if u16::from_be_bytes([pkt[2], pkt[3]]) != 0 {
+        return Some(None);
+    }
+    if pkt.len() >= 12 {
+        Some(Some(format!("{}.{}.{}.{}", pkt[8], pkt[9], pkt[10], pkt[11])))
+    } else {
+        None
+    }
+}
+
+fn parse_pmp_map(pkt: &[u8], port: u16, address: &str) -> Option<Option<Lease>> {
+    if pkt.len() < 8 || pkt[0] != 0 || pkt[1] != 0x81 {
+        return None;
+    }
+    if u16::from_be_bytes([pkt[2], pkt[3]]) != 0 {
+        return Some(None);
+    }
+    if pkt.len() < 16 || u16::from_be_bytes([pkt[8], pkt[9]]) != port {
+        return None;
+    }
+    Some(Some(Lease {
+        local_address: String::new(),
+        method: "nat-pmp".into(),
+        address: address.to_string(),
+        port: u16::from_be_bytes([pkt[10], pkt[11]]),
+    }))
+}
+
+async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lease>) -> Option<Lease> {
+    let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    socket.connect((gateway, 5351)).await.ok()?;
+    let local = socket.local_addr().ok()?.ip().to_string();
+    if let Some(p) = prev {
+        if p.local_address != local {
+            return None;
+        }
+    }
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    // PCP 优先
+    let req = pcp_request(&local, port, &nonce, lifetime, prev);
+    let mut method_lease: Option<Lease> = None;
+    let mut pcp_unsupported = true;
+    if let Some(pkt) = udp_exchange(&socket, &req).await {
+        if let Some(parsed) = parse_pcp_response(&pkt, &nonce, port) {
+            match parsed {
+                Some(mut lease) => {
+                    lease.local_address = local.clone();
+                    method_lease = Some(lease);
+                    pcp_unsupported = false;
+                }
+                None => {}
+            }
+        }
+    }
+    if method_lease.is_none() && pcp_unsupported {
+        // NAT-PMP：先取网关公网地址再映射
+        let addr_req = vec![0u8; 2];
+        let mut pmp_addr: Option<String> = None;
+        if let Some(pkt) = udp_exchange(&socket, &addr_req).await {
+            if let Some(parsed) = parse_pmp_address(&pkt) {
+                pmp_addr = parsed;
+            }
+        }
+        let gw_addr = pmp_addr?;
+        if !is_public_ipv4(&gw_addr) {
+            return None;
+        }
+        let mut req = vec![0u8; 12];
+        req[1] = 1;
+        req[4..6].copy_from_slice(&port.to_be_bytes());
+        let ext = if lifetime == 0 { 0 } else { prev.map(|p| p.port).unwrap_or(port) };
+        req[6..8].copy_from_slice(&ext.to_be_bytes());
+        req[8..12].copy_from_slice(&lifetime.to_be_bytes());
+        if let Some(pkt) = udp_exchange(&socket, &req).await {
+            if let Some(Some(mut lease)) = parse_pmp_map(&pkt, port, &gw_addr) {
+                lease.local_address = local.clone();
+                method_lease = Some(lease);
+            }
+        }
+    }
+    method_lease
+}
+
+impl PortMapper {
+    async fn acquire(&self, owner: &str, port: u16, candidate: Option<&str>) -> Option<Value> {
+        {
+            let mut entries = self.entries.lock().unwrap();
+            let entry = entries.entry(port).or_insert_with(|| LeaseEntry {
+                owners: HashSet::new(),
+                lease: None,
+            });
+            entry.owners.insert(owner.to_string());
+            if let Some(lease) = &entry.lease {
+                if candidate.map(|c| c != lease.local_address).unwrap_or(false) || !is_public_ipv4(&lease.address) {
+                    entry.owners.remove(owner);
+                    return None;
+                }
+                return Some(json!({ "address": lease.address, "port": lease.port, "method": lease.method }));
+            }
+        }
+        let gateway = find_default_gateway()?;
+        if !is_public_ipv4(&gateway) && gateway.parse::<Ipv4Addr>().is_err() {
+            return None;
+        }
+        let lease = map_exchange(&gateway, port, MAPPING_LIFETIME, None).await?;
+        if !is_public_ipv4(&lease.address) || lease.port == 0 {
+            return None;
+        }
+        let mut entries = self.entries.lock().unwrap();
+        let entry = entries.entry(port).or_insert_with(|| LeaseEntry {
+            owners: HashSet::new(),
+            lease: None,
+        });
+        entry.owners.insert(owner.to_string());
+        entry.lease = Some(lease.clone());
+        Some(json!({ "address": lease.address, "port": lease.port, "method": lease.method }))
+    }
+
+    async fn release(&self, owner: &str) {
+        let mut to_delete: Vec<(u16, Lease)> = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            for (_port, entry) in entries.iter_mut() {
+                if entry.owners.remove(owner) && entry.owners.is_empty() {
+                    entry.owners.clear();
+                }
+            }
+            let empties: Vec<u16> = entries
+                .iter()
+                .filter(|(_, e)| e.owners.is_empty())
+                .map(|(p, _)| *p)
+                .collect();
+            for p in empties {
+                if let Some(entry) = entries.remove(&p) {
+                    if let Some(lease) = entry.lease {
+                        to_delete.push((p, lease));
+                    }
+                }
+            }
+        }
+        if let Some(gateway) = find_default_gateway() {
+            for (port, lease) in to_delete {
+                let _ = map_exchange(&gateway, port, 0, Some(&lease)).await;
+            }
+        }
+    }
+
+    async fn clear(&self) {
+        let drained: Vec<(u16, Lease)> = {
+            let mut entries = self.entries.lock().unwrap();
+            entries
+                .drain()
+                .filter_map(|(p, e)| e.lease.map(|l| (p, l)))
+                .collect()
+        };
+        if let Some(gateway) = find_default_gateway() {
+            for (port, lease) in drained {
+                let _ = map_exchange(&gateway, port, 0, Some(&lease)).await;
+            }
+        }
+    }
+}
+
+/* ─────────────────────────── 共享状态 ─────────────────────────── */
+
+struct ConnState {
+    settings: ConnectionSettings,
+    port: u16,
+    tailnet_host: Option<String>,
+    tailnet_available: bool,
+}
+
+struct Incoming {
+    file: Option<tokio::fs::File>,
+    temp: PathBuf,
+    size: u64,
+    written: u64,
+    complete: bool,
+}
+
+#[derive(Clone)]
+struct Shared {
+    conn: Arc<StdMutex<ConnState>>,
+    child: Arc<StdMutex<Option<Child>>>,
+    saved: Arc<StdMutex<HashSet<PathBuf>>>,
+    incoming: Arc<tokio::sync::Mutex<HashMap<String, Incoming>>>,
+    mapper: Arc<PortMapper>,
+    settings_path: PathBuf,
+    diagnostics_path: PathBuf,
+    theme_path: PathBuf,
+    incoming_root: PathBuf,
+    incoming_session_dir: PathBuf,
+}
+
+fn read_connection(settings_path: &Path) -> ConnectionSettings {
+    let mut settings = ConnectionSettings {
+        mode: "cloud".into(),
+        cloud_url: DEFAULT_CLOUD_URL.into(),
+        proxy_mode: "system".into(),
+        proxy_url: String::new(),
+        forwarded_ports: String::new(),
+        auto_map_ports: true,
+    };
+    if let Ok(text) = std::fs::read_to_string(settings_path) {
+        if let Ok(saved) = serde_json::from_str::<ConnectionSettings>(&text) {
+            settings = saved;
+        }
+    }
+    if let Ok(env_url) = std::env::var("LUMEN_URL") {
+        if !env_url.trim().is_empty() {
+            if let Ok(origin) = normalize_origin(&env_url) {
+                settings.cloud_url = origin;
+            }
+            settings.mode = "cloud".into();
+        }
+    }
+    if !["cloud", "lan", "tailnet"].contains(&settings.mode.as_str()) {
+        settings.mode = "cloud".into();
+    }
+    settings
+}
+
+fn persist_settings(shared: &Shared, settings: &ConnectionSettings) {
+    if let Ok(text) = serde_json::to_string(settings) {
+        let _ = std::fs::write(&shared.settings_path, text);
+    }
+}
+
+fn connection_info(_app: &AppHandle, shared: &Shared) -> Value {
+    let conn = shared.conn.lock().unwrap();
+    let s = &conn.settings;
+    let (min, max) = effective_udp_range(s);
+    let local_origin = format!("http://127.0.0.1:{}", conn.port);
+    let lan_origin = lan_address().filter(|_| conn.port != 0).map(|ip| format!("http://{ip}:{}", conn.port));
+    let tailnet_origin = conn.tailnet_host.clone().map(|h| format!("http://{h}:{}", conn.port));
+    json!({
+        "mode": s.mode,
+        "cloudUrl": s.cloud_url,
+        "proxyMode": s.proxy_mode,
+        "proxyUrl": s.proxy_url,
+        "forwardedPorts": s.forwarded_ports,
+        "autoMapPorts": s.auto_map_ports,
+        "webrtcUdpRange": { "min": min, "max": max },
+        "version": env!("CARGO_PKG_VERSION"),
+        "localOrigin": local_origin,
+        "lanOrigin": lan_origin,
+        "tailnetAvailable": conn.tailnet_available,
+        "tailnetOrigin": tailnet_origin,
+    })
+}
+
+fn record_diagnostic(shared: &Shared, event: &str, fields: Value) {
+    let line = json!({ "ts": now_ms(), "event": event, "fields": fields }).to_string();
+    if let Some(parent) = shared.diagnostics_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&shared.diagnostics_path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/* ─────────────────────────── 服务子进程 ─────────────────────────── */
+
+fn server_paths(app: &AppHandle) -> (PathBuf, PathBuf) {
+    let resource_dir = app.path().resource_dir().unwrap_or_default();
+    let bundled_script = resource_dir.join("server/server.mjs");
+    let bundled_web = resource_dir.join("web");
+    if bundled_script.exists() {
+        return (bundled_script, bundled_web);
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    (
+        manifest.join("../server/dist/index.mjs"),
+        manifest.join("../../web/dist"),
+    )
+}
+
+fn node_binary(app: &AppHandle) -> PathBuf {
+    let arch = std::env::consts::ARCH;
+    let os = std::env::consts::OS;
+    let triple = match (arch, os) {
+        ("aarch64", "macos") => "aarch64-apple-darwin",
+        ("x86_64", "macos") => "x86_64-apple-darwin",
+        ("x86_64", "windows") => "x86_64-pc-windows-msvc",
+        ("x86_64", "linux") => "x86_64-unknown-linux-gnu",
+        ("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+        _ => "unknown",
+    };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    for name in [format!("node-{triple}.exe"), format!("node-{triple}"), format!("node.exe"), "node".to_string()] {
+        let candidate = exe_dir.join(&name);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    let _ = app;
+    if cfg!(windows) {
+        PathBuf::from("node.exe")
+    } else {
+        PathBuf::from("node")
+    }
+}
+
+async fn wait_health(port: u16) -> bool {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build();
+    let client = match client {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    for _ in 0..60 {
+        if let Ok(resp) = client.get(format!("http://127.0.0.1:{port}/api/health")).send().await {
+            if resp.status().is_success() {
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    false
+}
+
+async fn kill_child(child: Option<Child>) {
+    if let Some(mut child) = child {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = child.kill();
+            let _ = child.wait();
+        })
+        .await;
+    }
+}
+
+async fn stop_server(shared: &Shared) {
+    let child = shared.child.lock().unwrap().take();
+    kill_child(child).await;
+}
+
+async fn spawn_server(app: &AppHandle, shared: &Shared, tailnet_host: Option<String>) -> Result<String, String> {
+    stop_server(shared).await;
+    let (port, mode) = {
+        let mut conn = shared.conn.lock().unwrap();
+        if conn.port == 0 {
+            conn.port = free_port();
+        }
+        (conn.port, conn.settings.mode.clone())
+    };
+    let (script, web_dist) = server_paths(app);
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("relay");
+    std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    let host = if mode == "lan" { "0.0.0.0" } else { "127.0.0.1" };
+    let child = Command::new(node_binary(app))
+        .arg(&script)
+        .env("PORT", port.to_string())
+        .env("LUMEN_HOST", host)
+        .env("LUMEN_TAILNET_HOST", tailnet_host.clone().unwrap_or_default())
+        .env("LUMEN_WEB_DIST", &web_dist)
+        .env("LUMEN_DATA", &data_dir)
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("无法启动本地服务: {e}"))?;
+    *shared.child.lock().unwrap() = Some(child);
+    if !wait_health(port).await {
+        stop_server(shared).await;
+        return Err("本地服务启动超时".into());
+    }
+    {
+        let mut conn = shared.conn.lock().unwrap();
+        conn.tailnet_host = tailnet_host;
+    }
+    Ok(format!("http://127.0.0.1:{port}"))
+}
+
+fn cleanup_old_incoming(root: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep || !path.is_dir() {
+            continue;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let pid: Option<u64> = name.split('-').next().and_then(|p| p.parse().ok());
+        let alive = pid.map(|p| {
+            if p == std::process::id() as u64 {
+                return true;
+            }
+            #[cfg(unix)]
+            {
+                Command::new("kill").args(["-0", &p.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        }).unwrap_or(false);
+        if !alive {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/* ─────────────────────────── Tauri 命令 ─────────────────────────── */
+
+#[tauri::command]
+fn get_connection(app: AppHandle, shared: State<'_, Shared>) -> Value {
+    connection_info(&app, &shared)
+}
+
+#[tauri::command]
+async fn set_connection(app: AppHandle, shared: State<'_, Shared>, settings: ConnectionSettingsInput) -> Result<Value, String> {
+    if !["cloud", "lan", "tailnet"].contains(&settings.mode.as_str()) {
+        return Err("请选择有效的连接方式".into());
+    }
+    let (prev_settings, prev_tailnet) = {
+        let conn = shared.conn.lock().unwrap();
+        (conn.settings.clone(), conn.tailnet_host.clone())
+    };
+    let prev_mode = prev_settings.mode.clone();
+    let mut next = ConnectionSettings {
+        mode: settings.mode.clone(),
+        cloud_url: settings.cloud_url.clone(),
+        proxy_mode: settings.proxy_mode.clone(),
+        proxy_url: settings.proxy_url.clone(),
+        forwarded_ports: settings.forwarded_ports.clone().unwrap_or_default(),
+        auto_map_ports: settings.auto_map_ports.unwrap_or(true),
+    };
+    if next.mode == "cloud" {
+        next.cloud_url = normalize_origin(&next.cloud_url)?;
+        if next.proxy_mode == "custom" {
+            next.proxy_url = normalize_proxy_origin(&next.proxy_url)?;
+        }
+        parse_forwarded_ports(&next.forwarded_ports)?;
+    }
+    if !["system", "direct", "custom"].contains(&next.proxy_mode.as_str()) {
+        next.proxy_mode = "system".into();
+    }
+    let tailnet_host = if next.mode == "tailnet" {
+        let host = find_tailnet_address().await;
+        match host {
+            Some(h) => Some(h),
+            None => return Err("Tailscale 当前未连接，可以选择云端模式直接入房".into()),
+        }
+    } else {
+        None
+    };
+    {
+        let mut conn = shared.conn.lock().unwrap();
+        if next.mode == "tailnet" {
+            conn.tailnet_available = true;
+        }
+        conn.settings = next.clone();
+    }
+    let server_changed = next.mode != prev_mode || tailnet_host != prev_tailnet;
+    if server_changed {
+        match spawn_server(&app, &shared, tailnet_host.clone()).await {
+            Ok(_) => {}
+            Err(e) => {
+                // 回滚到上一完整设置
+                let prev_settings = {
+                    let mut conn = shared.conn.lock().unwrap();
+                    conn.settings = prev_settings.clone();
+                    prev_settings.clone()
+                };
+                let _ = spawn_server(&app, &shared, prev_tailnet).await;
+                persist_settings(&shared, &prev_settings);
+                return Err(e);
+            }
+        }
+    }
+    let prev_range = effective_udp_range(&prev_settings);
+    if server_changed || prev_range != effective_udp_range(&next) {
+        shared.mapper.clear().await;
+    }
+    persist_settings(&shared, &next);
+    record_diagnostic(&shared, "connection.updated", json!({ "mode": next.mode, "proxyMode": next.proxy_mode }));
+    Ok(connection_info(&app, &shared))
+}
+
+#[tauri::command]
+async fn check_tailnet(shared: State<'_, Shared>) -> Result<bool, String> {
+    let found = find_tailnet_address().await;
+    let ok = found.is_some();
+    shared.conn.lock().unwrap().tailnet_available = ok;
+    Ok(ok)
+}
+
+#[tauri::command]
+fn diagnostic(shared: State<'_, Shared>, name: String, fields: Value) {
+    record_diagnostic(&shared, &name, fields);
+}
+
+async fn export_diagnostics_inner(app: &AppHandle, shared: &Shared) -> Result<bool, String> {
+    let stamp = chrono_stamp();
+    let name = format!("Lumen-{}-{}-{}.log", env!("CARGO_PKG_VERSION"), std::env::consts::OS, stamp);
+    let dest = app.dialog().file().set_file_name(name).blocking_save_file();
+    let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
+        return Ok(false);
+    };
+    let content = std::fs::read_to_string(&shared.diagnostics_path).unwrap_or_default();
+    std::fs::write(&dest, content).map_err(|e| format!("导出诊断日志失败: {e}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn export_diagnostics(app: AppHandle, shared: State<'_, Shared>) -> Result<bool, String> {
+    export_diagnostics_inner(&app, &shared).await
+}
+
+fn chrono_stamp() -> String {
+    // 秒级时间戳字符串（诊断文件名用，无需日期格式化依赖）
+    now_ms().to_string()
+}
+
+#[tauri::command]
+async fn set_theme_pref(app: AppHandle, shared: State<'_, Shared>, theme: String) -> Result<(), String> {
+    if theme != "dark" && theme != "light" {
+        return Err("无效的主题".into());
+    }
+    let _ = std::fs::write(&shared.theme_path, json!({ "theme": theme }).to_string());
+    if let Some(window) = app.get_webview_window("main") {
+        let color = if theme == "light" {
+            tauri::window::Color(237, 241, 246, 255)
+        } else {
+            tauri::window::Color(7, 11, 20, 255)
+        };
+        let _ = window.set_background_color(Some(color));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_login_item() -> bool {
+    make_launcher().map(|l| l.is_enabled().unwrap_or(false)).unwrap_or(false)
+}
+
+fn make_launcher() -> Result<auto_launch::AutoLaunch, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name("Lumen")
+        .set_app_path(&exe.to_string_lossy())
+        .set_args(&[] as &[&str])
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_login_item(enabled: bool) -> Result<bool, String> {
+    // 开发版的 exe 是 cargo 产物，注册登录项会指向错误路径，与 Electron 版一致地拒绝
+    if cfg!(debug_assertions) {
+        return Err("开发模式下无法设置开机自启，请在打包版中设置".into());
+    }
+    let launcher = make_launcher()?;
+    if enabled {
+        launcher.enable().map_err(|e| e.to_string())?;
+    } else {
+        launcher.disable().map_err(|e| e.to_string())?;
+    }
+    Ok(launcher.is_enabled().unwrap_or(false))
+}
+
+#[tauri::command]
+async fn map_rtc_udp(shared: State<'_, Shared>, owner: String, port: u16, address: Option<String>) -> Result<Option<Value>, String> {
+    let result = shared.mapper.acquire(&owner, port, address.as_deref()).await;
+    record_diagnostic(&shared, "rtc.router-map", json!({ "ok": result.is_some(), "port": result.as_ref().and_then(|v| v.get("port")), "method": result.as_ref().and_then(|v| v.get("method")) }));
+    Ok(result)
+}
+
+#[tauri::command]
+async fn release_rtc_udp(shared: State<'_, Shared>, owner: String) -> Result<(), String> {
+    shared.mapper.release(&owner).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: String, name: String, size: i64) -> Result<Value, String> {
+    let (cloud_url, local_origin, mode) = {
+        let conn = shared.conn.lock().unwrap();
+        (conn.settings.cloud_url.clone(), format!("http://127.0.0.1:{}", conn.port), conn.settings.mode.clone())
+    };
+    let expected_origin = if mode == "cloud" { cloud_url } else { local_origin };
+    let parsed = url::Url::parse(&url).map_err(|_| "无效的文件下载地址".to_string())?;
+    let path_ok = parsed.path().starts_with("/api/file/");
+    if parsed.origin().ascii_serialization() != expected_origin || !path_ok || parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("无效的文件下载地址".into());
+    }
+    if size < 0 {
+        return Err("无效的文件信息".into());
+    }
+    let safe_name: String = name.chars().map(|c| if "\\/<>\"|?*\0".contains(c) { '_' } else { c }).take(180).collect();
+    let dest = app.dialog().file().set_file_name(safe_name).blocking_save_file();
+    let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    // 不设总超时：大文件中转下载的 body 流式读取可能持续数分钟
+    let client = reqwest::Client::builder().build().map_err(|e| e.to_string())?;
+    let resp = client.get(&url).send().await.map_err(|e| format!("下载失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载失败（{}）", resp.status().as_u16()));
+    }
+    let tmp = dest.with_extension("part");
+    let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
+    let mut stream = resp.bytes_stream();
+    let mut received: u64 = 0;
+    let mut last_emit = Instant::now();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("下载失败: {e}"))?;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        received += chunk.len() as u64;
+        if last_emit.elapsed() >= Duration::from_millis(100) || (size > 0 && received >= size as u64) {
+            let _ = app.emit("lumen:download-progress", json!({ "id": id, "received": received, "total": size }));
+            last_emit = Instant::now();
+        }
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    if size > 0 && received != size as u64 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("下载数据不完整，请重试".into());
+    }
+    tokio::fs::rename(&tmp, &dest).await.map_err(|e| e.to_string())?;
+    shared.saved.lock().unwrap().insert(dest.clone());
+    Ok(json!({ "cancelled": false, "path": dest.to_string_lossy() }))
+}
+
+#[tauri::command]
+async fn receive_start(shared: State<'_, Shared>, id: String, size: i64) -> Result<String, String> {
+    if size < 0 || id.is_empty() {
+        return Err("无效的接收文件信息".into());
+    }
+    std::fs::create_dir_all(&shared.incoming_session_dir).map_err(|e| e.to_string())?;
+    let token = random_hex(16);
+    let temp = shared.incoming_session_dir.join(format!("{token}.part"));
+    let file = tokio::fs::File::create(&temp).await.map_err(|e| e.to_string())?;
+    shared.incoming.lock().await.insert(token.clone(), Incoming {
+        file: Some(file),
+        temp,
+        size: size as u64,
+        written: 0,
+        complete: false,
+    });
+    Ok(token)
+}
+
+#[tauri::command]
+async fn receive_write(shared: State<'_, Shared>, token: String, data: Vec<u8>) -> Result<(), String> {
+    if data.len() > 2 * 1024 * 1024 {
+        return Err("无效的文件分块".into());
+    }
+    let mut map = shared.incoming.lock().await;
+    let entry = map.get_mut(&token).ok_or_else(|| "无效的文件分块".to_string())?;
+    if entry.complete {
+        return Err("无效的文件分块".into());
+    }
+    if entry.written + data.len() as u64 > entry.size {
+        return Err("无效的文件分块".into());
+    }
+    let file = entry.file.as_mut().ok_or_else(|| "无效的文件分块".to_string())?;
+    file.write_all(&data).await.map_err(|e| e.to_string())?;
+    entry.written += data.len() as u64;
+    Ok(())
+}
+
+#[tauri::command]
+async fn receive_finish(shared: State<'_, Shared>, token: String) -> Result<(), String> {
+    let mut map = shared.incoming.lock().await;
+    let entry = map.get_mut(&token).ok_or_else(|| "无效的文件分块".to_string())?;
+    if entry.complete || entry.written != entry.size {
+        return Err("接收的文件不完整".into());
+    }
+    if let Some(mut f) = entry.file.take() {
+        f.flush().await.map_err(|e| e.to_string())?;
+        drop(f);
+    }
+    entry.complete = true;
+    Ok(())
+}
+
+#[tauri::command]
+async fn receive_discard(shared: State<'_, Shared>, token: String) -> Result<(), String> {
+    if let Some(entry) = shared.incoming.lock().await.remove(&token) {
+        drop(entry.file);
+        let _ = std::fs::remove_file(&entry.temp);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, token: String, name: String) -> Result<Value, String> {
+    let _ = id;
+    let (temp, complete) = {
+        let map = shared.incoming.lock().await;
+        let entry = map.get(&token).ok_or_else(|| "文件尚未接收完成或已失效".to_string())?;
+        if !entry.complete {
+            return Err("文件尚未接收完成或已失效".into());
+        }
+        (entry.temp.clone(), entry.complete)
+    };
+    let _ = complete;
+    let safe_name: String = name.chars().map(|c| if "\\/<>\"|?*".contains(c) { '_' } else { c }).take(180).collect();
+    let dest = app.dialog().file().set_file_name(safe_name).blocking_save_file();
+    let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    // 同盘 rename，跨盘 copy（与 Electron 版一致）
+    match std::fs::rename(&temp, &dest) {
+        Ok(()) => {}
+        Err(_) => {
+            tokio::fs::copy(&temp, &dest).await.map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+    shared.saved.lock().unwrap().insert(dest.clone());
+    Ok(json!({ "cancelled": false, "path": dest.to_string_lossy() }))
+}
+
+#[tauri::command]
+fn open_saved(app: AppHandle, shared: State<'_, Shared>, path: String, kind: String) -> Result<bool, String> {
+    let target = PathBuf::from(&path);
+    if !shared.saved.lock().unwrap().contains(&target) {
+        return Err("只能打开本次会话中通过 Lumen 保存的文件".into());
+    }
+    if kind == "folder" {
+        app.opener().reveal_item_in_dir(&target).map_err(|e| e.to_string())?;
+    } else {
+        app.opener().open_path(target.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
+/* ─────────────────────────── 窗口初始化 ─────────────────────────── */
+
+fn platform_slug() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "windows",
+        _ => "linux",
+    }
+}
+
+async fn init_and_show(app: AppHandle) {
+    let shared = app.state::<Shared>().inner().clone();
+    cleanup_old_incoming(&shared.incoming_root, &shared.incoming_session_dir);
+
+    let detected_tailnet = find_tailnet_address().await;
+    {
+        let mut conn = shared.conn.lock().unwrap();
+        conn.tailnet_available = detected_tailnet.is_some();
+        if conn.settings.mode == "tailnet" && detected_tailnet.is_none() {
+            conn.settings.mode = "cloud".into();
+        }
+    }
+    let (mode, tailnet_host) = {
+        let conn = shared.conn.lock().unwrap();
+        (conn.settings.mode.clone(), if conn.settings.mode == "tailnet" { detected_tailnet.clone() } else { None })
+    };
+    let started = spawn_server(&app, &shared, tailnet_host.clone()).await;
+    if started.is_err() && mode == "tailnet" {
+        {
+            let mut conn = shared.conn.lock().unwrap();
+            conn.settings.mode = "cloud".into();
+        }
+        record_diagnostic(&shared, "socket.tailnet-unavailable", json!({ "reason": "listen-failed" }));
+        if let Err(e) = spawn_server(&app, &shared, None).await {
+            eprintln!("Lumen 启动失败: {e}");
+            return;
+        }
+    } else if let Err(e) = started {
+        eprintln!("Lumen 启动失败: {e}");
+        return;
+    }
+
+    let info = connection_info(&app, &shared);
+    let local_origin = info.get("localOrigin").and_then(|v| v.as_str()).unwrap_or("http://127.0.0.1:8787").to_string();
+    let url: url::Url = match local_origin.parse() {
+        Ok(u) => u,
+        Err(_) => return,
+    };
+    let init_script = format!(
+        "window.__LUMEN_CONNECTION__ = {}; window.__LUMEN_PLATFORM__ = {};",
+        serde_json::to_string(&info).unwrap_or_else(|_| "null".into()),
+        serde_json::to_string(platform_slug()).unwrap_or_else(|_| "\"linux\"".into())
+    );
+    let theme_light = std::fs::read_to_string(&shared.theme_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("theme").and_then(|x| x.as_str()).map(|s| s == "light"))
+        .unwrap_or(false);
+    let bg = if theme_light {
+        tauri::window::Color(237, 241, 246, 255)
+    } else {
+        tauri::window::Color(7, 11, 20, 255)
+    };
+    let builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url))
+        .title("Lumen 流明")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(660.0, 520.0)
+        .decorations(false)
+        .background_color(bg)
+        .initialization_script(&init_script);
+    match builder.build() {
+        Ok(_) => record_diagnostic(&shared, "app.start", json!({ "mode": mode })),
+        Err(e) => eprintln!("窗口创建失败: {e}"),
+    }
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let visible = window.is_visible().unwrap_or(false);
+        let focused = window.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = window.hide();
+        } else {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+}
+
+fn main() {
+    let session_dir_name = format!("{}-{}", std::process::id(), random_hex(8));
+
+    let builder = tauri::Builder::default()
+        .plugin(
+            tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }),
+        )
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            get_connection,
+            set_connection,
+            check_tailnet,
+            diagnostic,
+            export_diagnostics,
+            set_theme_pref,
+            get_login_item,
+            set_login_item,
+            map_rtc_udp,
+            release_rtc_udp,
+            download,
+            receive_start,
+            receive_write,
+            receive_finish,
+            receive_discard,
+            receive_save,
+            open_saved,
+        ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if !cfg!(debug_assertions) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .setup(move |app| {
+            let app_data = app.path().app_data_dir()?;
+            let incoming_root = app_data.join("incoming");
+            let shared = Shared {
+                conn: {
+                    let settings_path = app_data.join("connection.json");
+                    Arc::new(StdMutex::new(ConnState {
+                        settings: read_connection(&settings_path),
+                        port: 0,
+                        tailnet_host: None,
+                        tailnet_available: false,
+                    }))
+                },
+                child: Arc::new(StdMutex::new(None)),
+                saved: Arc::new(StdMutex::new(HashSet::new())),
+                incoming: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+                mapper: Arc::new(PortMapper::default()),
+                settings_path: app_data.join("connection.json"),
+                diagnostics_path: app_data.join("diagnostics").join("lumen.log"),
+                theme_path: app_data.join("ui-theme.json"),
+                incoming_root: incoming_root.clone(),
+                incoming_session_dir: incoming_root.join(&session_dir_name),
+            };
+            app.manage(shared.clone());
+            let _ = std::fs::create_dir_all(&app_data);
+
+            // 托盘菜单
+            let handle = app.handle().clone();
+            let open_item = MenuItem::with_id(app, "open", "打开 Lumen", true, None::<&str>)?;
+            let export_item = MenuItem::with_id(app, "export-diagnostics", "导出连接诊断日志…", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let tray_menu = Menu::new(app)?;
+            tray_menu.append(&open_item)?;
+            tray_menu.append(&export_item)?;
+            tray_menu.append(&quit_item)?;
+            let icon = Image::from_bytes(include_bytes!("../icons/icon.png")).ok();
+            let mut tray = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("Lumen 流明")
+                .on_menu_event(move |app, event| match event.id().as_ref() {
+                    "open" => toggle_main_window(app),
+                    "export-diagnostics" => {
+                        let app_clone = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let shared = app_clone.state::<Shared>().inner().clone();
+                            let _ = export_diagnostics_inner(&app_clone, &shared).await;
+                        });
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        toggle_main_window(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = icon {
+                tray = tray.icon(icon);
+            }
+            tray.build(app)?;
+
+            // 全局快捷键：显示/隐藏主窗口
+            let shortcut_handle = handle.clone();
+            if let Err(e) = shortcut_handle.global_shortcut().on_shortcut("CommandOrCtrl+Shift+L", move |app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    toggle_main_window(app);
+                }
+            }) {
+                eprintln!("全局快捷键注册失败: {e}");
+            }
+
+            let init_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                init_and_show(init_handle).await;
+            });
+            Ok(())
+        });
+
+    builder
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(shared) = app_handle.try_state::<Shared>() {
+                    if let Some(mut child) = shared.child.lock().unwrap().take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+            }
+        });
+}

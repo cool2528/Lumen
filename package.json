@@ -20,12 +20,11 @@
     "typecheck": "npm run typecheck -w @lumen/web && npm run typecheck -w @lumen/server",
     "deploy:worker": "npm run build:web && npm run deploy -w @lumen/worker",
     "desktop": "npm run dev -w @lumen/desktop",
-    "desktop:pack": "npm run build && npm run pack -w @lumen/desktop",
+    "desktop:pack": "npm run build -w @lumen/desktop",
     "mobile:add": "npm run build:web && npx cap sync",
     "mobile:android": "npx cap open android",
     "mobile:ios": "npx cap open ios",
-    "smoke": "node scripts/smoke.mjs",
-    "test:transfers": "node --test scripts/port-mapping.test.mjs && node scripts/transfer-e2e.mjs"
+    "smoke": "node scripts/smoke.mjs"
   },
   "engines": {
     "node": ">=22.12.0"
@@ -34,8 +33,7 @@
     "esbuild@0.24.2": true,
     "esbuild@0.28.2": true,
     "esbuild@0.21.5": true,
-    "workerd@1.20261127.1": true,
-    "electron@33.4.11": true
+    "workerd@1.20261127.1": true
   },
   "devDependencies": {
     "playwright-core": "1.65.1"

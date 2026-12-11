@@ -60,6 +60,7 @@ interface Window {
     openSaved?: (path: string, kind: 'file' | 'folder') => Promise<boolean>;
     onDownloadProgress: (callback: (progress: LumenDownloadProgress) => void) => () => void;
     setThemePreference?: (theme: 'dark' | 'light') => void;
+    notify?: (title: string, body: string) => void | Promise<void>;
     loginItemSupported?: boolean;
     getLoginItem?: () => Promise<boolean>;
     setLoginItem?: (enabled: boolean) => Promise<boolean>;

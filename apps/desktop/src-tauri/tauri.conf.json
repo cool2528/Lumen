@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lumen 流明",
+  "version": "1.0.0",
+  "identifier": "com.lumen.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../.. run build",
+    "beforeBuildCommand": "npm --prefix ../.. run build",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Lumen 流明 · 局域网快传与即时聊天",
+    "externalBin": ["binaries/node"],
+    "resources": {
+      "../../web/dist": "web",
+      "../../server/dist/index.mjs": "server/server.mjs"
+    },
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
+  }
+}

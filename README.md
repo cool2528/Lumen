@@ -6,7 +6,7 @@
 |------|------|----------|
 | **PWA** | 手机 / 平板 / 桌面浏览器 | 局域网直连 或 Cloudflare |
 | **本地服务** | Windows / macOS / Linux | 局域网满速 + 服务端中转 |
-| **Electron 桌面端** | Windows / macOS / Linux | 内置服务 + 托盘常驻 |
+| **Tauri 桌面端** | Windows / macOS / Linux | 内置服务 + 托盘常驻 |
 | **Capacitor 原生端** | Android / iOS | 可上架应用商店 |
 
 ## 核心能力
@@ -130,7 +130,7 @@ WebRTC 直连需要双方在线。遇到对称 NAT 或防火墙时，云端房�
 
 ---
 
-## 桌面端（Electron）
+## 桌面端（Tauri 2 + 系统 WebView）
 
 ```bash
 # 开发运行（自动拉起内置服务）
@@ -140,22 +140,24 @@ npm run desktop
 npm run desktop:pack
 ```
 
-产物：
-- Windows：安装版 + 便携版 `.exe`
-- macOS：`.dmg` + `.zip`（universal）
+产物（Tauri bundler 按平台生成）：
+- Windows：NSIS 安装包 `.exe` + MSI
+- macOS：`.dmg` + 应用包
 - Linux：AppImage + deb
 
 桌面端默认连接云端 `https://glmd.de5.net`，也可以在入房界面选择「局域网」，让同一网络的设备通过邀请链接加入。云端和局域网使用不同的房间服务，设备需要选择同一服务并输入相同房间号。桌面端会记住上次选择，房间顶部的模式标签可返回切换。
 
-云端模式的「代理设置」默认跟随系统，也可以选择直连或填写自定义 HTTP、HTTPS、SOCKS5 代理地址，例如 `http://127.0.0.1:7890`。自定义代理不支持账号密码。代理用于云端聊天和服务端文件中转，WebRTC 点对点文件传输不经过代理；局域网模式始终直连。
+云端模式的「代理设置」仍可填写并保存（跟随系统/直连/自定义地址）。注意 Tauri 系统 WebView 没有会话级代理 API，目前实际流量跟随系统代理，自定义代理待后端转发实现；局域网模式始终直连。
+
+P2P 直连端口：设置页的自动映射（PCP/NAT-PMP）仍按浏览器候选的实际端口向路由器请求映射；但手动填写的已转发 UDP 端口范围不再生效——系统 WebView 无法像 Chromium 那样约束 ICE 端口范围。
 
 桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。`LUMEN_URL` 环境变量可覆盖启动时的云端地址。
 
-排查直连时，让两端进入同一房间，发送一次文件。出现问题后，在两台电脑上分别选择桌面菜单 **Lumen → 导出连接诊断日志…**。日志自动保存在本机，重启后也能导出最近的记录。两份报告可以按协商和传输标识匹配，查看信令收发、ICE 候选类型、连通性探测的请求与应答、数据通道状态和文件写入进度。报告保留地址类别与端口，省略完整 IP、房间号、聊天正文、文件名和 SDP 原文。
+排查直连时，让两端进入同一房间，发送一次文件。出现问题后，在两台电脑上从托盘菜单选择 **导出连接诊断日志…**。日志自动保存在本机数据目录，重启后也能导出最近的记录。两份报告可以按协商和传输标识匹配，查看信令收发、ICE 候选类型、连通性探测的请求与应答、数据通道状态和文件写入进度。报告保留地址类别与端口，省略完整 IP、房间号、聊天正文、文件名和 SDP 原文。
 
 推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**；取消发布选项时，仅在 Actions 运行记录中保留构建产物。
 
-`npm run build && npm run test:transfers` 会启动隔离的本地 Worker 和 Electron 客户端，验证直传、重试、多人接收、磁盘保存、中转下载，以及使用模拟网关的 UDP 自动映射和本地 Tailscale 房间传输路径。Linux 上构建后运行 `xvfb-run -a npm run test:transfers`。
+桌面端 Rust 主进程通过 `cargo check` 验证；原 Electron 端到端传输测试（`scripts/transfer-e2e.mjs`）随框架替换一并移除，待用 tauri-driver 重写后再恢复 CI 覆盖。
 
 桌面安装包未签名；Android APK 使用临时调试签名，适合手动安装测试，不同构建之间可能需要卸载旧版才能安装。
 
@@ -219,7 +221,7 @@ lumen/
 │   │   └── src/
 │   │       ├── lib/       rtc / useLumen / relay / session
 │   │       └── components/ Gate / ChatView / MessageList / Composer / QrSheet
-│   ├── desktop/           Electron 壳
+│   ├── desktop/           Tauri 壳（src-tauri/ 为 Rust 主进程）
 │   └── mobile/            Capacitor 配置
 └── scripts/smoke.mjs      端到端冒烟测试
 ```
@@ -248,7 +250,7 @@ npm run smoke     # 9 项端到端测试：健康接口 / 中转上传下载 / R
 | `LUMEN_HOST` | `0.0.0.0` | 监听地址 |
 | `LUMEN_DATA` | `./data` | 中转文件目录 |
 | `LUMEN_WEB_DIST` | `../web/dist` | 前端产物目录 |
-| `LUMEN_URL` | `https://glmd.de5.net` | Electron 启动时使用的云端服务地址 |
+| `LUMEN_URL` | `https://glmd.de5.net` | 桌面端启动时使用的云端服务地址 |
 | `LUMEN_SERVER_URL` | — | Capacitor 原生壳加载的远程地址 |
 
 ## 安全设计

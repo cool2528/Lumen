@@ -134,6 +134,13 @@ export async function ensureNotifyPermission(): Promise<boolean> {
 
 export function notify(title: string, body: string): void {
   try {
+    // Tauri 壳走系统通知插件（WKWebView 无 Notification API）；Electron/网页走原生 API
+    const desktopNotify = window.lumenDesktop?.notify;
+    if (desktopNotify) {
+      if (!document.hidden && document.hasFocus()) return;
+      void desktopNotify(title, body);
+      return;
+    }
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     // 隐藏到托盘或窗口失焦时提醒；桌面端点击通知聚焦主窗口
     if (!document.hidden && document.hasFocus()) return;

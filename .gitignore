@@ -9,3 +9,7 @@ release/
 *.log
 .DS_Store
 Thumbs.db
+# Tauri build artifacts and downloaded Node sidecar binary (fetched by release CI)
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/binaries/node-*

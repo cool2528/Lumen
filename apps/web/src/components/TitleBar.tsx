@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Theme } from '../lib/theme';
 import { IconMinus, IconRestore, IconSquare, IconX } from './icons';
 import ThemeToggle from './ThemeToggle';
@@ -52,8 +53,15 @@ export default function TitleBar({ theme, onToggleTheme, room }: Props) {
     </>
   );
 
+  // Tauri/WKWebView 不支持 CSS -webkit-app-region，由 JS 在背景按下时发起原生拖动；Electron 走 CSS
+  const onDragMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    void getCurrentWindow().startDragging().catch(() => undefined);
+  };
+
   return (
-    <div className="titlebar" onDoubleClick={toggleMaximize}>
+    <div className="titlebar" onDoubleClick={toggleMaximize} onMouseDown={onDragMouseDown}>
       {isMac && (
         <div className="tb-traffic" aria-label="窗口控制">
           <button type="button" className="tb-light tb-light-close" onClick={() => controls.close()} aria-label="关闭" title="关闭（隐藏到托盘）">
