@@ -114,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          find apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.tar.gz' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release/ \;
+          find apps/desktop/src-tauri/target/release/bundle -type f -name 'Lumen*' \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release/ \;
           ls -lh release/
       - name: 检查安装包
         env:
