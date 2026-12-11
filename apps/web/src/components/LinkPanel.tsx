@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { formatBytes, type Peer } from '@lumen/shared';
 import { PLATFORM_LABEL } from '../lib/env';
 import type { LinkDetailInfo, LinkState } from '../lib/useLumen';
-import { PlatformIcon, IconShield, IconBolt } from './icons';
+import { PlatformIcon, IconShield, IconBolt, IconLink } from './icons';
 import type { SelfTestResult } from '../lib/selftest';
 
 type Props = {
@@ -17,6 +17,8 @@ type Props = {
   onSelfTest?: () => void;
   selfTestBusy?: boolean;
   selfTestResult?: SelfTestResult | null;
+  onOpenNativePair?: () => void;
+  nativeDetail?: LinkDetailInfo | null;
 };
 
 /**
@@ -25,7 +27,7 @@ type Props = {
  * 点击展开看候选对详情。native-p2p 的端口预测、手动配对、中继状态将通过
  * LinkDetailInfo 的 pairType/engine/natProfile 字段填入同一界面。
  */
-export default function LinkPanel({ me, peers, links, linkDetails, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult }: Props) {
+export default function LinkPanel({ me, peers, links, linkDetails, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult, onOpenNativePair, nativeDetail }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const everyone = (me ? [me, ...peers.filter((p) => p.id !== me.id)] : peers);
   const directCount = peers.filter((p) => p.id !== me?.id && links[p.id] === 'open').length;
@@ -91,11 +93,21 @@ export default function LinkPanel({ me, peers, links, linkDetails, modeLabel, on
         {everyone.length === 0 && <li className="link-empty">暂无成员</li>}
       </ul>
 
-      {onSelfTest && (
-        <button type="button" className="selftest-btn" onClick={onSelfTest} disabled={selfTestBusy || !online}>
-          <IconBolt width={14} height={14} />
-          {selfTestBusy ? '检测中…' : '一键网络自检'}
-        </button>
+      {(onSelfTest || onOpenNativePair) && (
+        <div className="link-actions">
+          {onSelfTest && (
+            <button type="button" className="selftest-btn" onClick={onSelfTest} disabled={selfTestBusy || !online}>
+              <IconBolt width={14} height={14} />
+              {selfTestBusy ? '检测中…' : '一键网络自检'}
+            </button>
+          )}
+          {onOpenNativePair && (
+            <button type="button" className="selftest-btn" onClick={onOpenNativePair} disabled={!online}>
+              <IconLink width={14} height={14} />
+              NativeP2P 配对
+            </button>
+          )}
+        </div>
       )}
       {selfTestResult && (
         <dl className="link-detail selftest-box">
@@ -107,17 +119,24 @@ export default function LinkPanel({ me, peers, links, linkDetails, modeLabel, on
             <dt>公网映射</dt>
             <dd>{selfTestResult.srflx[0] ? `${selfTestResult.srflx[0].address}:${selfTestResult.srflx[0].port}` : '无'}</dd>
           </div>
-          <div className="link-detail-row">
-            <dt>候选构成</dt>
-            <dd>本机 {selfTestResult.hostCount} · 中继 {selfTestResult.relayCount}</dd>
-          </div>
+          {selfTestResult.source === 'native' ? (
+            <div className="link-detail-row">
+              <dt>探测方式</dt>
+              <dd>NativeP2P{selfTestResult.elapsedMs != null ? ` · ${selfTestResult.elapsedMs}ms` : ''}</dd>
+            </div>
+          ) : (
+            <div className="link-detail-row">
+              <dt>候选构成</dt>
+              <dd>本机 {selfTestResult.hostCount} · 中继 {selfTestResult.relayCount}</dd>
+            </div>
+          )}
           <p className="link-detail-note">{selfTestResult.natHint}</p>
         </dl>
       )}
 
       <footer className="engine-row" title="当前传输引擎">
         <IconShield width={15} height={15} />
-        <span>浏览器 WebRTC</span>
+        <span>{nativeDetail?.engine === 'native' ? 'NativeP2P 已连接' : '浏览器 WebRTC'}</span>
         <span className="engine-mode">{online ? modeLabel : '连接中…'}</span>
       </footer>
     </section>

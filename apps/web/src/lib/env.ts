@@ -51,6 +51,16 @@ function installTauriShim(): void {
     receiveDiscard: (token: string) => call('receive_discard', { token }),
     receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
     openSaved: (path: string, kind: string) => call('open_saved', { path, kind }),
+    nativeP2pStatus: () => call('native_p2p_status'),
+    nativeP2pStunTest: () => call('native_p2p_stun_test'),
+    nativeManualStart: (role: string) => call('native_p2p_manual_start', { role }),
+    nativeManualSubmit: (code: string) => call('native_p2p_manual_submit', { code }),
+    nativeManualCancel: () => call('native_p2p_manual_cancel'),
+    onNativeEvent: (callback: (payload: any) => void) => {
+      let unlisten: (() => void) | undefined;
+      void listen('native://event', (event) => callback(event.payload)).then((u) => { unlisten = u; }).catch(() => undefined);
+      return () => unlisten?.();
+    },
     onDownloadProgress: (callback: (progress: unknown) => void) => {
       let unlisten: (() => void) | undefined;
       void listen('lumen:download-progress', (event) => callback(event.payload)).then((u) => { unlisten = u; }).catch(() => undefined);

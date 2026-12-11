@@ -1,0 +1,231 @@
+import { useEffect, useRef, useState } from 'react';
+import { IconCheck, IconCopy, IconX } from './icons';
+
+type Props = {
+  onClose: () => void;
+  /** 配对成功后把原生链路详情回填给侧边栏（result 为 p2p_peer 的结果 JSON） */
+  onPaired: (result: any) => void;
+};
+
+type Phase = 'idle' | 'waiting-code' | 'waiting-paste' | 'waiting-peer' | 'done' | 'failed';
+
+/**
+ * NativeP2P 手动配对（无信令服务器）：本机生成 OFFER 码 -> 私下发给对方 ->
+ * 对方导入生成 ANSWER 回发 -> 本机导入后建立原生加密通道并完成回显验证。
+ * 配对码是 bearer 邀请（内含临时 PSK 与 ICE 凭据），只能通过可信私下通道交换。
+ */
+export default function NativePairSheet({ onClose, onPaired }: Props) {
+  const [status, setStatus] = useState<{ available: boolean; version?: string; path?: string } | null>(null);
+  const [role, setRole] = useState<'offer' | 'answer'>('offer');
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [codeOut, setCodeOut] = useState('');
+  const [paste, setPaste] = useState('');
+  const [logLines, setLogLines] = useState<string[]>([]);
+  const [result, setResult] = useState<any>(null);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const startedRef = useRef(false);
+
+  useEffect(() => {
+    const api = window.lumenDesktop;
+    void api?.nativeP2pStatus?.()
+      .then((s) => setStatus(s))
+      .catch(() => setStatus({ available: false }));
+
+    const off = api?.onNativeEvent?.((payload: any) => {
+      if (!payload) return;
+      if (payload.type === 'code') {
+        setCodeOut(String(payload.code || ''));
+        setPhase(payload.role === 'offer' ? 'waiting-paste' : 'waiting-peer');
+      } else if (payload.type === 'line') {
+        const text = String(payload.text || '');
+        if (text.trim()) setLogLines((prev) => [...prev.slice(-5), text.slice(0, 160)]);
+      } else if (payload.type === 'done') {
+        startedRef.current = false;
+        const res = payload.result;
+        setResult(res || null);
+        if (res?.status === 'PASS') {
+          setPhase('done');
+          onPaired(res);
+        } else {
+          setPhase('failed');
+          setError(res?.failure_reason || '配对未成功，请检查两端网络与 STUN 可达性后重试');
+        }
+      }
+    });
+    return () => {
+      off?.();
+      if (startedRef.current) void api?.nativeManualCancel?.().catch(() => undefined);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const active = phase === 'waiting-code' || phase === 'waiting-paste' || phase === 'waiting-peer';
+
+  const start = async () => {
+    const api = window.lumenDesktop;
+    if (!api?.nativeManualStart) {
+      setError('当前环境不支持 NativeP2P');
+      return;
+    }
+    setError('');
+    setResult(null);
+    setCodeOut('');
+    setPaste('');
+    setLogLines([]);
+    setPhase(role === 'offer' ? 'waiting-code' : 'waiting-paste');
+    try {
+      await api.nativeManualStart(role);
+      startedRef.current = true;
+    } catch (err) {
+      startedRef.current = false;
+      setPhase('failed');
+      setError(err instanceof Error ? err.message : '启动配对失败');
+    }
+  };
+
+  const submit = async () => {
+    const api = window.lumenDesktop;
+    if (!api?.nativeManualSubmit || !paste.trim()) return;
+    setError('');
+    try {
+      await api.nativeManualSubmit(paste);
+      setPaste('');
+      setPhase('waiting-peer');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '提交配对码失败');
+    }
+  };
+
+  const cancel = async () => {
+    try {
+      await window.lumenDesktop?.nativeManualCancel?.();
+    } catch { /* ignore */ }
+    startedRef.current = false;
+    setPhase('idle');
+    setCodeOut('');
+    setPaste('');
+    setLogLines([]);
+  };
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(codeOut);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch { /* ignore */ }
+  };
+
+  return (
+    <div className="sheet-mask" onClick={onClose}>
+      <div className="sheet settings-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="NativeP2P 手动配对">
+        <div className="sheet-grab" />
+        <button className="sheet-close" onClick={onClose} aria-label="关闭">
+          <IconX />
+        </button>
+
+        <h2>NativeP2P 手动配对</h2>
+        <p className="sheet-sub">无需信令服务器：双方交换一次性连接码后建立原生加密通道并验证连通性</p>
+
+        <div className="set-body">
+          <section className="set-section">
+            <h3>组件状态</h3>
+            {status === null ? (
+              <p className="field-hint">正在检测…</p>
+            ) : status.available ? (
+              <p className="native-status ok">已就绪 · {status.version || 'NativeP2P'}</p>
+            ) : (
+              <p className="native-status">未找到 NativeP2P 组件（打包版应随附；开发版可用环境变量 LUMEN_NATIVE_P2P_BIN 指定 p2p_peer 路径）</p>
+            )}
+          </section>
+
+          <section className="set-section">
+            <h3>我的角色</h3>
+            <div className="seg-control" role="group" aria-label="配对角色">
+              <button type="button" className={role === 'offer' ? 'active' : ''} onClick={() => setRole('offer')} disabled={active} aria-pressed={role === 'offer'}>
+                生成连接码
+              </button>
+              <button type="button" className={role === 'answer' ? 'active' : ''} onClick={() => setRole('answer')} disabled={active} aria-pressed={role === 'answer'}>
+                导入连接码
+              </button>
+            </div>
+            <p className="field-hint" style={{ marginTop: 8 }}>
+              {role === 'offer' ? '先生成连接码私下发给对方，等对方回发回应码后再粘贴回来。' : '把对方发来的完整连接码粘贴到下方，生成回应码再发回去。'}
+            </p>
+          </section>
+
+          {!active && phase !== 'done' && (
+            <button type="button" className="btn primary" onClick={() => void start()} disabled={!status?.available}>
+              {role === 'offer' ? '开始生成连接码' : '开始导入连接码'}
+            </button>
+          )}
+
+          {codeOut && (
+            <section className="set-section">
+              <h3>{role === 'offer' ? '你的连接码（发给对方）' : '你的回应码（发回给对方）'}</h3>
+              <textarea className="input native-code" readOnly value={codeOut} rows={6} aria-label="配对码" />
+              <button type="button" className="link-btn" onClick={() => void copyCode()}>
+                {copied ? <><IconCheck width={13} height={13} /> 已复制</> : <><IconCopy width={13} height={13} /> 复制配对码</>}
+              </button>
+            </section>
+          )}
+
+          {phase === 'waiting-paste' && (
+            <section className="set-section">
+              <h3>{role === 'offer' ? '粘贴对方的回应码' : '粘贴对方的连接码'}</h3>
+              <textarea
+                className="input native-code"
+                value={paste}
+                onChange={(e) => setPaste(e.target.value)}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder={role === 'offer' ? '粘贴完整的 ANSWER 块…' : '粘贴完整的 OFFER 块…'}
+                rows={6}
+                aria-label="对方配对码"
+              />
+              <button type="button" className="btn primary" onClick={() => void submit()} disabled={!paste.trim()}>
+                提交配对码
+              </button>
+            </section>
+          )}
+
+          {phase === 'waiting-code' && <p className="field-hint">正在收集 ICE 候选，连接码生成后会显示在这里…</p>}
+          {phase === 'waiting-peer' && <p className="field-hint">已提交，正在等待对方上线并完成加密握手（双方程序都需保持运行）…</p>}
+
+          {phase === 'done' && result && (
+            <section className="set-section">
+              <h3>配对结果</h3>
+              <dl className="link-detail selftest-box" style={{ margin: 0 }}>
+                <div className="link-detail-row"><dt>状态</dt><dd>PASS · 路径 {String(result.path || 'direct')}</dd></div>
+                <div className="link-detail-row"><dt>加密回显</dt><dd>{String(result.echo_verified ?? '-')} / {String(result.peer_ping_unique ?? '-')} 轮</dd></div>
+                <div className="link-detail-row"><dt>收尾握手</dt><dd>{result.completion_handshake ? '完成' : '-'}</dd></div>
+                <div className="link-detail-row"><dt>加密</dt><dd>{String(result.encrypted_data || 'AES-256-GCM')}</dd></div>
+              </dl>
+              <p className="field-hint" style={{ marginTop: 8 }}>原生通道已验证连通。文件传输仍走当前房间通道，原生文件协议接入中（见链路面板引擎状态）。</p>
+            </section>
+          )}
+
+          {logLines.length > 0 && (
+            <pre className="native-log" aria-label="配对日志">
+              {logLines.join('\n')}
+            </pre>
+          )}
+
+          {error && <div className="notice danger">{error}</div>}
+
+          <div className="sheet-actions set-actions">
+            {active && (
+              <button type="button" className="btn ghost" onClick={() => void cancel()}>
+                取消配对
+              </button>
+            )}
+            <button type="button" className="btn primary" onClick={onClose}>
+              {phase === 'done' ? '完成' : '关闭'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

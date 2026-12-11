@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-p2p-status"
+description = "Enables the native_p2p_status command without any pre-configured scope."
+commands.allow = ["native_p2p_status"]
+
+[[permission]]
+identifier = "deny-native-p2p-status"
+description = "Denies the native_p2p_status command without any pre-configured scope."
+commands.deny = ["native_p2p_status"]

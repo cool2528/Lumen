@@ -11,7 +11,9 @@ import QrSheet from './QrSheet';
 import LinkPanel from './LinkPanel';
 import ThemeToggle from './ThemeToggle';
 import { useConnectionSettings } from '../lib/useConnectionSettings';
-import { runNetworkSelfTest, type SelfTestResult } from '../lib/selftest';
+import { nativeSelfTest, runNetworkSelfTest, type SelfTestResult } from '../lib/selftest';
+import type { LinkDetailInfo } from '../lib/useLumen';
+import NativePairSheet from './NativePairSheet';
 import SettingsSheet from './SettingsSheet';
 import { IconArrowLeft, IconBolt, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconQr, IconSearch, IconSettings, IconSpinner, IconUsers, IconX, PlatformIcon } from './icons';
 
@@ -35,6 +37,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   const [selfTestBusy, setSelfTestBusy] = useState(false);
   const [selfTestResult, setSelfTestResult] = useState<SelfTestResult | null>(null);
   const [savedNotice, setSavedNotice] = useState('');
+  const [nativePairOpen, setNativePairOpen] = useState(false);
+  const [nativeDetail, setNativeDetail] = useState<LinkDetailInfo | null>(null);
   const roomSettings = useConnectionSettings();
   const [membersOpen, setMembersOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -120,7 +124,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
     setSelfTestBusy(true);
     setSelfTestResult(null);
     try {
-      setSelfTestResult(await runNetworkSelfTest());
+      const native = await nativeSelfTest().catch(() => null);
+      setSelfTestResult(native ?? (await runNetworkSelfTest()));
     } catch {
       setSelfTestResult({ latencyMs: null, srflx: [], hostCount: 0, relayCount: 0, natHint: '自检失败，请检查网络连接后重试' });
     } finally {
@@ -189,6 +194,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           onSelfTest={() => void runSelfTest()}
           selfTestBusy={selfTestBusy}
           selfTestResult={selfTestResult}
+          onOpenNativePair={IS_DESKTOP_APP ? () => setNativePairOpen(true) : undefined}
+          nativeDetail={nativeDetail}
         />
 
         {activeTransfers.length > 0 && (
@@ -447,6 +454,30 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       </div>
 
       <QrSheet open={qrOpen} room={lumen.room} tailnet={lumen.tailnet} onClose={() => setQrOpen(false)} />
+
+      {nativePairOpen && (
+        <NativePairSheet
+          onClose={() => setNativePairOpen(false)}
+          onPaired={(result: any) => {
+            const parseCand = (s: unknown) => {
+              if (typeof s !== 'string') return {} as { type?: string; port?: number };
+              const m = s.match(/\s(\S+)\s(\d+)\s+typ\s+(\S+)\s*$/);
+              return m ? { type: m[3], port: Number(m[2]) } : ({} as { type?: string; port?: number });
+            };
+            const local = parseCand(result?.local_candidate);
+            const remote = parseCand(result?.remote_candidate);
+            setNativeDetail({
+              engine: 'native',
+              pairType: result?.path === 'relay' ? 'relay' : 'direct',
+              candidateType: local.type,
+              remoteCandidateType: remote.type,
+              protocol: 'udp',
+              localPort: local.port,
+              remotePort: remote.port,
+            });
+          }}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsSheet

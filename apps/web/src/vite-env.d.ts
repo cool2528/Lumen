@@ -58,6 +58,12 @@ interface Window {
     receiveDiscard: (token: string) => Promise<void>;
     receiveSave: (id: string, token: string, name: string) => Promise<{ cancelled: boolean; path?: string }>;
     openSaved?: (path: string, kind: 'file' | 'folder') => Promise<boolean>;
+    nativeP2pStatus?: () => Promise<{ available: boolean; path?: string; version?: string }>;
+    nativeP2pStunTest?: () => Promise<any>;
+    nativeManualStart?: (role: 'offer' | 'answer') => Promise<unknown>;
+    nativeManualSubmit?: (code: string) => Promise<unknown>;
+    nativeManualCancel?: () => Promise<unknown>;
+    onNativeEvent?: (callback: (payload: any) => void) => () => void;
     onDownloadProgress: (callback: (progress: LumenDownloadProgress) => void) => () => void;
     setThemePreference?: (theme: 'dark' | 'light') => void;
     notify?: (title: string, body: string) => void | Promise<void>;

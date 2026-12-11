@@ -95,6 +95,11 @@ jobs:
       - name: 准备 Node sidecar 与 Rust 工具链
         shell: bash
         run: bash scripts/fetch-node-sidecar.sh
+      - name: 准备 NativeP2P 组件
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-native-p2p.sh
       - uses: dtolnay/rust-toolchain@stable
       - name: 安装 Linux 构建依赖
         if: matrix.platform == 'linux'

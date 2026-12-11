@@ -16,10 +16,10 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
+use std::io::{BufRead, BufReader, Write as _};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
@@ -646,6 +646,14 @@ struct Incoming {
     complete: bool,
 }
 
+/// NativeP2P 手动配对子进程会话（std 子进程，stdout 由读线程转发为事件）
+struct NativeSession {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    result_path: PathBuf,
+    role: String,
+}
+
 #[derive(Clone)]
 struct Shared {
     conn: Arc<StdMutex<ConnState>>,
@@ -653,6 +661,7 @@ struct Shared {
     saved: Arc<StdMutex<HashSet<PathBuf>>>,
     incoming: Arc<tokio::sync::Mutex<HashMap<String, Incoming>>>,
     mapper: Arc<PortMapper>,
+    native: Arc<StdMutex<Option<NativeSession>>>,
     settings_path: PathBuf,
     diagnostics_path: PathBuf,
     theme_path: PathBuf,
@@ -1210,6 +1219,207 @@ fn open_saved(app: AppHandle, shared: State<'_, Shared>, path: String, kind: Str
     Ok(true)
 }
 
+/* ─────────────────────────── NativeP2P 桥 ─────────────────────────── */
+
+fn native_triple() -> &'static str {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("aarch64", "macos") => "aarch64-apple-darwin",
+        ("x86_64", "macos") => "x86_64-apple-darwin",
+        ("x86_64", "windows") => "x86_64-pc-windows-msvc",
+        ("x86_64", "linux") => "x86_64-unknown-linux-gnu",
+        ("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+        _ => "unknown",
+    }
+}
+
+fn resolve_native_peer() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("LUMEN_NATIVE_P2P_BIN") {
+        let pb = PathBuf::from(&p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let triple = native_triple();
+    if let Some(dir) = exe_dir {
+        for name in [format!("p2p-peer-{triple}.exe"), format!("p2p-peer-{triple}"), "p2p-peer.exe".to_string(), "p2p-peer".to_string()] {
+            let candidate = dir.join(&name);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    // 开发环境回退 PATH
+    let bin_name = if cfg!(windows) { "p2p_peer.exe" } else { "p2p_peer" };
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn stop_native_session(shared: &Shared) {
+    let session = shared.native.lock().unwrap().take();
+    if let Some(mut session) = session {
+        drop(session.stdin.take());
+        if let Some(mut child) = session.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[tauri::command]
+async fn native_p2p_status() -> Value {
+    let Some(bin) = resolve_native_peer() else {
+        return json!({ "available": false });
+    };
+    let version = tokio::task::spawn_blocking({
+        let bin = bin.clone();
+        move || {
+            Command::new(&bin)
+                .arg("--version")
+                .output()
+                .ok()
+                .map(|o| {
+                    let text = String::from_utf8_lossy(&o.stdout).to_string();
+                    let text = if text.trim().is_empty() {
+                        String::from_utf8_lossy(&o.stderr).to_string()
+                    } else {
+                        text
+                    };
+                    text.lines().next().unwrap_or("").trim().to_string()
+                })
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    json!({ "available": true, "path": bin.to_string_lossy(), "version": version })
+}
+
+#[tauri::command]
+async fn native_p2p_stun_test() -> Result<Value, String> {
+    let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 LUMEN_NATIVE_P2P_BIN）".to_string())?;
+    let result_path = std::env::temp_dir().join(format!("lumen-native-stun-{}.json", random_hex(6)));
+    let result_arg = result_path.to_string_lossy().to_string();
+    let output = tokio::time::timeout(
+        Duration::from_secs(25),
+        tokio::process::Command::new(&bin)
+            .args(["--stun-test", "--stun", "stun.cloudflare.com:3478", "--timeout", "10", "--result", &result_arg])
+            .output(),
+    )
+    .await
+    .map_err(|_| "NativeP2P STUN 自检超时".to_string())?
+    .map_err(|e| format!("NativeP2P 组件启动失败: {e}"))?;
+    let _ = output;
+    let text = std::fs::read_to_string(&result_path).map_err(|_| "NativeP2P 未返回自检结果".to_string())?;
+    let _ = std::fs::remove_file(&result_path);
+    serde_json::from_str::<Value>(&text).map_err(|_| "NativeP2P 自检结果解析失败".to_string())
+}
+
+#[tauri::command]
+async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role: String) -> Result<Value, String> {
+    if role != "offer" && role != "answer" {
+        return Err("无效的配对角色".into());
+    }
+    let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 LUMEN_NATIVE_P2P_BIN）".to_string())?;
+    stop_native_session(&shared);
+    let result_path = std::env::temp_dir().join(format!("lumen-native-manual-{}-{}.json", role, random_hex(6)));
+    let mut child = Command::new(&bin)
+        .args(["--manual", "--role", &role, "--stun", "stun.cloudflare.com:3478", "--result", &result_path.to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("NativeP2P 组件启动失败: {e}"))?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().ok_or_else(|| "无法读取子进程输出".to_string())?;
+    {
+        let mut guard = shared.native.lock().unwrap();
+        *guard = Some(NativeSession {
+            child: Some(child),
+            stdin,
+            result_path: result_path.clone(),
+            role: role.clone(),
+        });
+    }
+    let app_handle = app.clone();
+    let shared_clone = shared.inner().clone();
+    let role_thread = role.clone();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        let mut block: Vec<String> = Vec::new();
+        let mut in_block = false;
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            let text = line.trim_end().to_string();
+            if text.starts_with("-----BEGIN NATIVEP2P ") {
+                in_block = true;
+                block.clear();
+            }
+            if in_block {
+                block.push(text.clone());
+                if text.starts_with("-----END NATIVEP2P ") {
+                    let _ = app_handle.emit("native://event", json!({ "type": "code", "role": role_thread, "code": block.join("\n") }));
+                    in_block = false;
+                    continue;
+                }
+                continue;
+            }
+            let _ = app_handle.emit("native://event", json!({ "type": "line", "role": role_thread, "text": text }));
+        }
+        // 子进程退出：读取结果文件并通知前端，清会话
+        let result: Option<Value> = std::fs::read_to_string(&result_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        {
+            let mut guard = shared_clone.native.lock().unwrap();
+            let is_ours = matches!(&*guard, Some(s) if s.result_path == result_path);
+            if is_ours {
+                if let Some(mut session) = guard.take() {
+                    if let Some(mut child) = session.child.take() {
+                        let _ = child.wait();
+                    }
+                }
+            }
+        }
+        let _ = app_handle.emit("native://event", json!({ "type": "done", "role": role_thread, "result": result }));
+    });
+    Ok(json!({ "started": true, "role": role }))
+}
+
+#[tauri::command]
+async fn native_p2p_manual_submit(shared: State<'_, Shared>, code: String) -> Result<(), String> {
+    let mut stdin = {
+        let mut guard = shared.native.lock().unwrap();
+        let session = guard.as_mut().ok_or_else(|| "当前没有进行中的配对会话".to_string())?;
+        session.stdin.take().ok_or_else(|| "配对会话通道已关闭".to_string())?
+    };
+    let payload = if code.ends_with('\n') { code } else { format!("{code}\n") };
+    let write_result = stdin.write_all(payload.as_bytes()).and_then(|_| stdin.flush());
+    // 写回会话（若会话中途被取消则丢弃）
+    {
+        let mut guard = shared.native.lock().unwrap();
+        if let Some(session) = guard.as_mut() {
+            session.stdin = Some(stdin);
+        }
+    }
+    write_result.map_err(|e| format!("写入配对码失败: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn native_p2p_manual_cancel(shared: State<'_, Shared>) -> Result<(), String> {
+    let shared_clone = shared.inner().clone();
+    tokio::task::spawn_blocking(move || stop_native_session(&shared_clone)).await.ok();
+    Ok(())
+}
+
 /* ─────────────────────────── 窗口初始化 ─────────────────────────── */
 
 fn platform_slug() -> &'static str {
@@ -1336,6 +1546,11 @@ fn main() {
             receive_discard,
             receive_save,
             open_saved,
+            native_p2p_status,
+            native_p2p_stun_test,
+            native_p2p_manual_start,
+            native_p2p_manual_submit,
+            native_p2p_manual_cancel,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -1362,6 +1577,7 @@ fn main() {
                 saved: Arc::new(StdMutex::new(HashSet::new())),
                 incoming: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
                 mapper: Arc::new(PortMapper::default()),
+                native: Arc::new(StdMutex::new(None)),
                 settings_path: app_data.join("connection.json"),
                 diagnostics_path: app_data.join("diagnostics").join("lumen.log"),
                 theme_path: app_data.join("ui-theme.json"),

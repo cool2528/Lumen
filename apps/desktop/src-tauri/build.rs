@@ -20,6 +20,11 @@ fn main() {
             "receive_discard",
             "receive_save",
             "open_saved",
+            "native_p2p_status",
+            "native_p2p_stun_test",
+            "native_p2p_manual_start",
+            "native_p2p_manual_submit",
+            "native_p2p_manual_cancel",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
