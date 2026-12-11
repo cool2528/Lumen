@@ -43,7 +43,16 @@ trap 'rm -rf "$TMP"' EXIT
 URL="https://nodejs.org/dist/v${VERSION}/${PKG}"
 echo "downloading $URL"
 curl -fsSL "$URL" -o "$TMP/pkg"
-tar -xf "$TMP/pkg" -C "$TMP"
+if [ "$OS" = "win" ]; then
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$TMP/pkg" -d "$TMP"
+  else
+    WIN_TMP="$(cygpath -w "$TMP" 2>/dev/null || echo "$TMP")"
+    powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$WIN_TMP\\pkg' -DestinationPath '$WIN_TMP' -Force"
+  fi
+else
+  tar -xf "$TMP/pkg" -C "$TMP"
+fi
 if [ "$OS" = "win" ]; then
   cp "$TMP/node-v${VERSION}-win-x64/node.exe" "$DEST"
 else
