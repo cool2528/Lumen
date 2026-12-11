@@ -66,19 +66,18 @@ jobs:
         include:
           - os: windows-latest
             platform: windows
-            script: pack:win
-            expected: '-setup.exe,-portable.exe'
-            files: release/*.exe
+            expected: '.exe,.msi'
+            files: |
+              release/*.exe
+              release/*.msi
           - os: macos-latest
             platform: macos
-            script: pack:mac
-            expected: '.dmg,.zip'
+            expected: '.dmg'
             files: |
               release/*.dmg
-              release/*.zip
+              release/*.tar.gz
           - os: ubuntu-latest
             platform: linux
-            script: pack:linux
             expected: '.AppImage,.deb'
             files: |
               release/*.AppImage
@@ -93,69 +92,34 @@ jobs:
           cache: npm
       - name: 安装依赖
         run: npm ci
-      - name: 准备 Electron 测试运行时
-        run: node node_modules/electron/install.js
       - name: 构建 Web 和服务端
         run: npm run build
       - name: 验证打包后的服务端
         run: npm run smoke -- --bundled
-      - name: 验证桌面端文件传输（Linux）
-        if: matrix.platform == 'linux'
-        run: xvfb-run -a npm run test:transfers
-      - name: 验证桌面端文件传输（Windows/macOS）
-        if: matrix.platform != 'linux'
-        run: npm run test:transfers
-      - name: 缓存 Linux 打包工具
-        if: matrix.platform == 'linux'
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/electron-builder-cache
-          key: linux-electron-builder-${{ hashFiles('package-lock.json') }}
-          restore-keys: linux-electron-builder-
-      - name: 准备 AppImage 打包工具
-        if: matrix.platform == 'linux'
+      - name: 准备 Node sidecar 与 Rust 工具链
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
+        run: bash scripts/fetch-node-sidecar.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 Linux 构建依赖
+        if: matrix.platform == 'linux'
         run: |
-          set -euo pipefail
-          tool_dir="$ELECTRON_BUILDER_CACHE/appimage/appimage-12.0.1"
-          if [[ ! -d "$tool_dir" ]]; then
-            gh release download appimage-12.0.1 --repo electron-userland/electron-builder-binaries \
-              --pattern appimage-12.0.1.7z --dir "$RUNNER_TEMP" --skip-existing
-            node -e 'const fs=require("fs"),crypto=require("crypto"),p=require("path").join(process.env.RUNNER_TEMP,"appimage-12.0.1.7z");const sum=crypto.createHash("sha512").update(fs.readFileSync(p)).digest("base64");if(sum!=="3el6RUh6XoYJCI/ZOApyb0LLU/gSxDntVZ46R6+JNEANzfSo7/TfrzCRp5KlDo35c24r3ZOP7nnw4RqHwkMRLw==")throw Error("AppImage tool checksum mismatch")'
-            seven_zip="$(node -p "require('7zip-bin').path7za")"
-            chmod +x "$seven_zip"
-            mkdir -p "$tool_dir"
-            "$seven_zip" x -bd "$RUNNER_TEMP/appimage-12.0.1.7z" "-o$tool_dir" > /dev/null
-          fi
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: 设置安装包版本
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
-        run: node -e "const fs=require('fs'),p='apps/desktop/package.json',j=JSON.parse(fs.readFileSync(p));j.version=process.env.APP_VERSION;fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')"
-      - name: 打包 Electron
+        run: node -e "const fs=require('fs');for(const p of ['apps/desktop/package.json','apps/desktop/src-tauri/tauri.conf.json','apps/desktop/src-tauri/Cargo.toml']){const t=fs.readFileSync(p,'utf8');const j=p.endsWith('.toml')?null:JSON.parse(t);if(j){j.version=process.env.APP_VERSION;fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')}else{fs.writeFileSync(p,t.replace(/^version = \".*\"$/m,'version = \"'+process.env.APP_VERSION+'\"'))}}"
+      - name: 打包桌面端 (Tauri)
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
-        run: npm run ${{ matrix.script }} -w @lumen/desktop -- --publish never
-      - name: 验证桌面包内的服务
-        if: matrix.platform == 'linux'
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npm run build -w @lumen/desktop
+      - name: 整理安装包
         shell: bash
         run: |
           set -euo pipefail
-          ELECTRON_RUN_AS_NODE=1 PORT=18992 LUMEN_HOST=127.0.0.1 \
-            LUMEN_WEB_DIST="$PWD/release/linux-unpacked/resources/web" \
-            LUMEN_DATA="$RUNNER_TEMP/lumen-packaged-test" \
-            "$PWD/release/linux-unpacked/lumen" "$PWD/release/linux-unpacked/resources/server/server.mjs" > "$RUNNER_TEMP/lumen-server.log" 2>&1 &
-          packaged_server_pid=$!
-          trap 'kill "$packaged_server_pid" 2>/dev/null || true' EXIT
-          for attempt in {1..20}; do
-            if curl -fsS http://127.0.0.1:18992/api/health; then exit 0; fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/lumen-server.log"
-          exit 1
+          mkdir -p release
+          find apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.tar.gz' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release/ \;
+          ls -lh release/
       - name: 检查安装包
         env:
           EXPECTED: ${{ matrix.expected }}
@@ -244,8 +208,9 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             release/*.exe
+            release/*.msi
             release/*.dmg
-            release/*.zip
+            release/*.tar.gz
             release/*.AppImage
             release/*.deb
             release/*.apk
