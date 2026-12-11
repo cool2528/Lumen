@@ -51,6 +51,9 @@ jobs:
           npm run smoke
           npm run smoke -- --bundled
 
+      - name: 网页端到端测试 (Chrome)
+        run: node scripts/web-e2e.mjs
+
       - name: 检查桌面端 Rust 代码
         working-directory: apps/desktop/src-tauri
         run: cargo check

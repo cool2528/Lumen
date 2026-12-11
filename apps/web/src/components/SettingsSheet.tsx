@@ -28,6 +28,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
   const [loginItem, setLoginItem] = useState<boolean | null>(null);
   const [loginError, setLoginError] = useState('');
   const showLoginItem = IS_DESKTOP_APP && Boolean(window.lumenDesktop?.loginItemSupported);
+  const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
   useEffect(() => {
     if (!showLoginItem) return;
@@ -177,7 +178,11 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                         <span className="field-hint">支持 HTTP、HTTPS 和 SOCKS5，不支持账号密码</span>
                       </label>
                     )}
-                    <span className="field-hint">代理用于云端聊天和文件转发。P2P 直连使用设备的网络。</span>
+                    <span className="field-hint">
+                      {isTauri
+                        ? '代理用于云端聊天和文件转发，P2P 直连不走代理。自定义代理在 Windows 上重启应用后由浏览器层生效，macOS/Linux 跟随系统代理；文件中转下载走应用内代理。'
+                        : '代理用于云端聊天和文件转发。P2P 直连使用设备的网络。'}
+                    </span>
                   </div>
                 </section>
               )}
@@ -204,7 +209,11 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                       />
                       <span>自动请求路由器映射</span>
                     </label>
-                    <span className="field-hint">直连尚未建立时，Lumen 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。</span>
+                    <span className="field-hint">
+                      {isTauri
+                        ? '直连尚未建立时，Lumen 会按候选的实际端口通过 PCP 或 NAT-PMP 请求映射并自动续租。手动填写的端口范围在系统 WebView 下暂不生效。'
+                        : '直连尚未建立时，Lumen 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。'}
+                    </span>
                   </div>
                 </section>
               )}

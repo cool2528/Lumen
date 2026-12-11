@@ -298,11 +298,14 @@ struct Lease {
     method: String,
     address: String,
     port: u16,
+    lifetime: u32,
+    gateway: String,
 }
 
 struct LeaseEntry {
     owners: HashSet<String>,
     lease: Option<Lease>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -370,12 +373,14 @@ fn parse_pcp_response(pkt: &[u8], nonce: &[u8], port: u16) -> Option<Option<Leas
     } else {
         String::new()
     };
-    let _lifetime = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+    let lifetime = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
     Some(Some(Lease {
         local_address: String::new(),
         method: "pcp".into(),
         address,
         port: u16::from_be_bytes([pkt[42], pkt[43]]),
+        lifetime,
+        gateway: String::new(),
     }))
 }
 
@@ -403,11 +408,18 @@ fn parse_pmp_map(pkt: &[u8], port: u16, address: &str) -> Option<Option<Lease>> 
     if pkt.len() < 16 || u16::from_be_bytes([pkt[8], pkt[9]]) != port {
         return None;
     }
+    let lifetime = if pkt.len() >= 16 {
+        u32::from_be_bytes([pkt[12], pkt[13], pkt[14], pkt[15]])
+    } else {
+        MAPPING_LIFETIME
+    };
     Some(Some(Lease {
         local_address: String::new(),
         method: "nat-pmp".into(),
         address: address.to_string(),
         port: u16::from_be_bytes([pkt[10], pkt[11]]),
+        lifetime,
+        gateway: String::new(),
     }))
 }
 
@@ -431,6 +443,7 @@ async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lea
             match parsed {
                 Some(mut lease) => {
                     lease.local_address = local.clone();
+                    lease.gateway = gateway.to_string();
                     method_lease = Some(lease);
                     pcp_unsupported = false;
                 }
@@ -460,6 +473,7 @@ async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lea
         if let Some(pkt) = udp_exchange(&socket, &req).await {
             if let Some(Some(mut lease)) = parse_pmp_map(&pkt, port, &gw_addr) {
                 lease.local_address = local.clone();
+                lease.gateway = gateway.to_string();
                 method_lease = Some(lease);
             }
         }
@@ -468,12 +482,13 @@ async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lea
 }
 
 impl PortMapper {
-    async fn acquire(&self, owner: &str, port: u16, candidate: Option<&str>) -> Option<Value> {
+    async fn acquire(self: &Arc<Self>, owner: &str, port: u16, candidate: Option<&str>) -> Option<Value> {
         {
             let mut entries = self.entries.lock().unwrap();
             let entry = entries.entry(port).or_insert_with(|| LeaseEntry {
                 owners: HashSet::new(),
                 lease: None,
+                task: None,
             });
             entry.owners.insert(owner.to_string());
             if let Some(lease) = &entry.lease {
@@ -496,9 +511,17 @@ impl PortMapper {
         let entry = entries.entry(port).or_insert_with(|| LeaseEntry {
             owners: HashSet::new(),
             lease: None,
+            task: None,
         });
         entry.owners.insert(owner.to_string());
+        let fresh = entry.lease.is_none();
         entry.lease = Some(lease.clone());
+        if fresh && entry.task.is_none() {
+            let mapper = self.clone();
+            entry.task = Some(tokio::spawn(async move {
+                renewal_loop(mapper, port).await;
+            }));
+        }
         Some(json!({ "address": lease.address, "port": lease.port, "method": lease.method }))
     }
 
@@ -506,10 +529,8 @@ impl PortMapper {
         let mut to_delete: Vec<(u16, Lease)> = Vec::new();
         {
             let mut entries = self.entries.lock().unwrap();
-            for (_port, entry) in entries.iter_mut() {
-                if entry.owners.remove(owner) && entry.owners.is_empty() {
-                    entry.owners.clear();
-                }
+            for entry in entries.values_mut() {
+                entry.owners.remove(owner);
             }
             let empties: Vec<u16> = entries
                 .iter()
@@ -517,8 +538,11 @@ impl PortMapper {
                 .map(|(p, _)| *p)
                 .collect();
             for p in empties {
-                if let Some(entry) = entries.remove(&p) {
-                    if let Some(lease) = entry.lease {
+                if let Some(mut entry) = entries.remove(&p) {
+                    if let Some(task) = entry.task.take() {
+                        task.abort();
+                    }
+                    if let Some(lease) = entry.lease.take() {
                         to_delete.push((p, lease));
                     }
                 }
@@ -536,12 +560,70 @@ impl PortMapper {
             let mut entries = self.entries.lock().unwrap();
             entries
                 .drain()
-                .filter_map(|(p, e)| e.lease.map(|l| (p, l)))
+                .filter_map(|(p, mut e)| {
+                    if let Some(task) = e.task.take() {
+                        task.abort();
+                    }
+                    e.lease.take().map(|l| (p, l))
+                })
                 .collect()
         };
         if let Some(gateway) = find_default_gateway() {
             for (port, lease) in drained {
                 let _ = map_exchange(&gateway, port, 0, Some(&lease)).await;
+            }
+        }
+    }
+}
+
+/// 映射续租：按有效期一半的节奏用同一网关/端口续期，连续失败 3 次放弃并删条目。
+async fn renewal_loop(mapper: Arc<PortMapper>, port: u16) {
+    let mut failures: u32 = 0;
+    loop {
+        let snapshot: Option<Lease> = {
+            let entries = mapper.entries.lock().unwrap();
+            match entries.get(&port) {
+                Some(entry) if !entry.owners.is_empty() => entry.lease.clone(),
+                _ => None,
+            }
+        };
+        let Some(current) = snapshot else { break };
+        let wait_secs = if failures > 0 {
+            5
+        } else {
+            (current.lifetime / 2).max(30) as u64
+        };
+        tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+        // 睡醒后复核仍有 owner 且租约未被替换
+        let still = {
+            let entries = mapper.entries.lock().unwrap();
+            match entries.get(&port) {
+                Some(entry) if !entry.owners.is_empty() => entry.lease.clone(),
+                _ => None,
+            }
+        };
+        let Some(current) = still else { break };
+        match map_exchange(&current.gateway, port, MAPPING_LIFETIME, Some(&current)).await {
+            Some(new_lease) if is_public_ipv4(&new_lease.address) && new_lease.port != 0 => {
+                failures = 0;
+                let mut entries = mapper.entries.lock().unwrap();
+                if let Some(entry) = entries.get_mut(&port) {
+                    if !entry.owners.is_empty() {
+                        entry.lease = Some(new_lease);
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            _ => {
+                failures += 1;
+                if failures >= 3 {
+                    let mut entries = mapper.entries.lock().unwrap();
+                    entries.remove(&port);
+                    break;
+                }
             }
         }
     }
@@ -959,9 +1041,15 @@ async fn release_rtc_udp(shared: State<'_, Shared>, owner: String) -> Result<(),
 
 #[tauri::command]
 async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: String, name: String, size: i64) -> Result<Value, String> {
-    let (cloud_url, local_origin, mode) = {
+    let (cloud_url, local_origin, mode, proxy_mode, proxy_url) = {
         let conn = shared.conn.lock().unwrap();
-        (conn.settings.cloud_url.clone(), format!("http://127.0.0.1:{}", conn.port), conn.settings.mode.clone())
+        (
+            conn.settings.cloud_url.clone(),
+            format!("http://127.0.0.1:{}", conn.port),
+            conn.settings.mode.clone(),
+            conn.settings.proxy_mode.clone(),
+            conn.settings.proxy_url.clone(),
+        )
     };
     let expected_origin = if mode == "cloud" { cloud_url } else { local_origin };
     let parsed = url::Url::parse(&url).map_err(|_| "无效的文件下载地址".to_string())?;
@@ -977,8 +1065,17 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
     let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
         return Ok(json!({ "cancelled": true }));
     };
-    // 不设总超时：大文件中转下载的 body 流式读取可能持续数分钟
-    let client = reqwest::Client::builder().build().map_err(|e| e.to_string())?;
+    // 不设总超时：大文件中转下载的 body 流式读取可能持续数分钟。
+    // 代理按设置生效（自定义走 reqwest Proxy，直连强制不走代理，系统默认走环境代理）。
+    let mut client_builder = reqwest::Client::builder();
+    if proxy_mode == "custom" && !proxy_url.trim().is_empty() {
+        if let Ok(proxy) = reqwest::Proxy::all(proxy_url.trim().trim_end_matches('/')) {
+            client_builder = client_builder.proxy(proxy);
+        }
+    } else if proxy_mode == "direct" {
+        client_builder = client_builder.no_proxy();
+    }
+    let client = client_builder.build().map_err(|e| e.to_string())?;
     let resp = client.get(&url).send().await.map_err(|e| format!("下载失败: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("下载失败（{}）", resp.status().as_u16()));
@@ -1273,6 +1370,25 @@ fn main() {
             };
             app.manage(shared.clone());
             let _ = std::fs::create_dir_all(&app_data);
+
+            // Windows：WebView2 在创建环境时读取该环境变量，自定义/直连代理在浏览器层生效（需重启应用切换）
+            #[cfg(windows)]
+            {
+                let (pm, pu) = {
+                    let conn = shared.conn.lock().unwrap();
+                    (conn.settings.proxy_mode.clone(), conn.settings.proxy_url.clone())
+                };
+                let arg = if pm == "custom" && !pu.trim().is_empty() {
+                    Some(format!("--proxy-server={}", pu.trim().trim_end_matches('/')))
+                } else if pm == "direct" {
+                    Some("--proxy-server=direct://".to_string())
+                } else {
+                    None
+                };
+                if let Some(a) = arg {
+                    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", a);
+                }
+            }
 
             // 托盘菜单
             let handle = app.handle().clone();
