@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-receive-finish"
+description = "Enables the receive_finish command without any pre-configured scope."
+commands.allow = ["receive_finish"]
+
+[[permission]]
+identifier = "deny-receive-finish"
+description = "Denies the receive_finish command without any pre-configured scope."
+commands.deny = ["receive_finish"]

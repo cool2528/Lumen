@@ -156,8 +156,12 @@ export async function setDesktopConnection(mode: LumenDesktopMode, cloudUrl: str
     proxyUrl: mode === 'cloud' && proxyMode === 'custom' ? normalizeProxyOrigin(proxyUrl) : proxyUrl,
     forwardedPorts: forwardedPorts?.trim(),
     autoMapPorts,
-  }).catch((error: Error) => {
-    throw new Error(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
+  }).catch((error: unknown) => {
+    // Electron 拒绝值是 Error 对象，Tauri 是字符串——两种都归一成可读消息
+    const message = typeof error === 'string'
+      ? error
+      : error instanceof Error ? error.message : String(error);
+    throw new Error(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
   });
   DESKTOP_CONNECTION = info;
   ORIGIN = info.mode === 'cloud' ? info.cloudUrl : info.localOrigin;

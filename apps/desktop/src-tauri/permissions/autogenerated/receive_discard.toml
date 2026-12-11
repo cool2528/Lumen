@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-receive-discard"
+description = "Enables the receive_discard command without any pre-configured scope."
+commands.allow = ["receive_discard"]
+
+[[permission]]
+identifier = "deny-receive-discard"
+description = "Denies the receive_discard command without any pre-configured scope."
+commands.deny = ["receive_discard"]
