@@ -42,16 +42,16 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 URL="https://nodejs.org/dist/v${VERSION}/${PKG}"
 echo "downloading $URL"
-curl -fsSL "$URL" -o "$TMP/pkg"
+curl -fsSL "$URL" -o "$TMP/pkg.zip"
 if [ "$OS" = "win" ]; then
   if command -v unzip >/dev/null 2>&1; then
-    unzip -q "$TMP/pkg" -d "$TMP"
+    unzip -q "$TMP/pkg.zip" -d "$TMP"
   else
     WIN_TMP="$(cygpath -w "$TMP" 2>/dev/null || echo "$TMP")"
-    powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$WIN_TMP\\pkg' -DestinationPath '$WIN_TMP' -Force"
+    powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$WIN_TMP\\pkg.zip' -DestinationPath '$WIN_TMP' -Force"
   fi
 else
-  tar -xf "$TMP/pkg" -C "$TMP"
+  tar -xf "$TMP/pkg.zip" -C "$TMP"
 fi
 if [ "$OS" = "win" ]; then
   cp "$TMP/node-v${VERSION}-win-x64/node.exe" "$DEST"
