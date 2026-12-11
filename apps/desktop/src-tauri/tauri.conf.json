@@ -17,7 +17,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "appimage", "nsis", "msi", "dmg"],
+    "targets": ["deb", "appimage", "nsis", "dmg"],
     "category": "Utility",
     "shortDescription": "Lumen 流明 · 局域网快传与即时聊天",
     "externalBin": ["binaries/node"],

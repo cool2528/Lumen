@@ -66,10 +66,8 @@ jobs:
         include:
           - os: windows-latest
             platform: windows
-            expected: '.exe,.msi'
-            files: |
-              release/*.exe
-              release/*.msi
+            expected: '.exe'
+            files: release/*.exe
           - os: macos-latest
             platform: macos
             expected: '.dmg'
@@ -126,12 +124,13 @@ jobs:
         run: |
           node -e "const f=require('fs').readdirSync('release');for(const x of process.env.EXPECTED.split(',')){if(!f.some(n=>n.endsWith(x)))throw Error('Missing installer: '+x)}console.log(f.join('\n'))"
       - name: 上传构建产物
+        if: needs.prepare.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: lumen-${{ matrix.platform }}
           path: ${{ matrix.files }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   android:
     name: 打包 Android APK
@@ -177,12 +176,13 @@ jobs:
           mkdir -p release
           cp apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk "release/Lumen-${APP_VERSION}-android-debug.apk"
       - name: 上传构建产物
+        if: needs.prepare.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: lumen-android
           path: release/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   publish:
     name: 发布 GitHub Release
@@ -208,7 +208,6 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             release/*.exe
-            release/*.msi
             release/*.dmg
             release/*.tar.gz
             release/*.AppImage
