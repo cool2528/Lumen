@@ -47,6 +47,10 @@ struct ConnectionSettings {
     proxy_url: String,
     forwarded_ports: String,
     auto_map_ports: bool,
+    #[serde(default)]
+    auto_save: bool,
+    #[serde(default)]
+    download_dir: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -58,19 +62,84 @@ struct ConnectionSettingsInput {
     proxy_url: String,
     forwarded_ports: Option<String>,
     auto_map_ports: Option<bool>,
+    auto_save: Option<bool>,
+    download_dir: Option<String>,
 }
 
-impl ConnectionSettings {
-    fn to_input(&self) -> ConnectionSettingsInput {
-        ConnectionSettingsInput {
-            mode: self.mode.clone(),
-            cloud_url: self.cloud_url.clone(),
-            proxy_mode: self.proxy_mode.clone(),
-            proxy_url: self.proxy_url.clone(),
-            forwarded_ports: Some(self.forwarded_ports.clone()),
-            auto_map_ports: Some(self.auto_map_ports),
+fn sanitize_download_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if "\\/:*?\"<>|\0".contains(c) || c.is_control() { '_' } else { c })
+        .take(180)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 生成目录内不重名的保存路径（foo.pdf -> foo (1).pdf），避免自动保存覆盖已有文件
+fn unique_dest_path(dir: &Path, safe_name: &str) -> PathBuf {
+    let candidate = dir.join(safe_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(safe_name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let ext = path.extension().and_then(|s| s.to_str());
+    for i in 1..=9999 {
+        let name = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({i}).{e}"),
+            _ => format!("{stem} ({i})"),
+        };
+        let next = dir.join(name);
+        if !next.exists() {
+            return next;
         }
     }
+    dir.join(format!("{stem}-{}", random_hex(4)))
+}
+
+fn resolve_auto_save_dest(app: &AppHandle, shared: &Shared, safe_name: &str) -> Result<Option<PathBuf>, String> {
+    let (auto_save, custom_dir) = {
+        let conn = shared.conn.lock().unwrap();
+        (conn.settings.auto_save, conn.settings.download_dir.clone())
+    };
+    if !auto_save {
+        return Ok(None);
+    }
+    let dir = if !custom_dir.trim().is_empty() {
+        PathBuf::from(custom_dir.trim())
+    } else {
+        app.path()
+            .download_dir()
+            .map_err(|_| "无法获取系统下载目录，请手动选择保存位置".to_string())?
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建下载目录: {e}"))?;
+    Ok(Some(unique_dest_path(&dir, safe_name)))
+}
+
+#[cfg(target_os = "windows")]
+fn hide_window_std(cmd: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x08000000)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_window_std(cmd: &mut Command) -> &mut Command {
+    cmd
+}
+
+#[cfg(target_os = "windows")]
+fn hide_window_tokio(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    cmd.creation_flags(0x08000000)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_window_tokio(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    cmd
 }
 
 fn normalize_origin(value: &str) -> Result<String, String> {
@@ -272,13 +341,16 @@ fn find_default_gateway() -> Option<String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let out = Command::new("route.exe").args(["PRINT", "-4"]).output().ok()?;
+        let mut cmd = Command::new("route.exe");
+        hide_window_std(&mut cmd).args(["PRINT", "-4"]);
+        let out = cmd.output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         let mut best: Option<(u32, String)> = None;
         for line in text.lines() {
             let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() >= 6 && f[0] == "0.0.0.0" && f[1] == "0.0.0.0" {
-                let metric: u32 = f[5].parse().unwrap_or(u32::MAX);
+            // Windows `route PRINT -4` 默认路由行格式: 0.0.0.0 0.0.0.0 <Gateway> <Interface> <Metric>
+            if f.len() >= 5 && f[0] == "0.0.0.0" && f[1] == "0.0.0.0" {
+                let metric: u32 = f[4].parse().unwrap_or(u32::MAX);
                 if best.as_ref().map(|(m, _)| metric < *m).unwrap_or(true) {
                     best = Some((metric, f[2].to_string()));
                 }
@@ -499,12 +571,29 @@ impl PortMapper {
                 return Some(json!({ "address": lease.address, "port": lease.port, "method": lease.method }));
             }
         }
-        let gateway = find_default_gateway()?;
+        let rollback_owner = || {
+            let mut entries = self.entries.lock().unwrap();
+            if let Some(entry) = entries.get_mut(&port) {
+                entry.owners.remove(owner);
+                if entry.owners.is_empty() && entry.lease.is_none() {
+                    entries.remove(&port);
+                }
+            }
+        };
+        let Some(gateway) = tokio::task::spawn_blocking(find_default_gateway).await.ok().flatten() else {
+            rollback_owner();
+            return None;
+        };
         if !is_public_ipv4(&gateway) && gateway.parse::<Ipv4Addr>().is_err() {
+            rollback_owner();
             return None;
         }
-        let lease = map_exchange(&gateway, port, MAPPING_LIFETIME, None).await?;
+        let Some(lease) = map_exchange(&gateway, port, MAPPING_LIFETIME, None).await else {
+            rollback_owner();
+            return None;
+        };
         if !is_public_ipv4(&lease.address) || lease.port == 0 {
+            rollback_owner();
             return None;
         }
         let mut entries = self.entries.lock().unwrap();
@@ -548,10 +637,8 @@ impl PortMapper {
                 }
             }
         }
-        if let Some(gateway) = find_default_gateway() {
-            for (port, lease) in to_delete {
-                let _ = map_exchange(&gateway, port, 0, Some(&lease)).await;
-            }
+        for (port, lease) in to_delete {
+            let _ = map_exchange(&lease.gateway, port, 0, Some(&lease)).await;
         }
     }
 
@@ -568,10 +655,8 @@ impl PortMapper {
                 })
                 .collect()
         };
-        if let Some(gateway) = find_default_gateway() {
-            for (port, lease) in drained {
-                let _ = map_exchange(&gateway, port, 0, Some(&lease)).await;
-            }
+        for (port, lease) in drained {
+            let _ = map_exchange(&lease.gateway, port, 0, Some(&lease)).await;
         }
     }
 }
@@ -651,7 +736,6 @@ struct NativeSession {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     result_path: PathBuf,
-    role: String,
 }
 
 #[derive(Clone)]
@@ -677,6 +761,8 @@ fn read_connection(settings_path: &Path) -> ConnectionSettings {
         proxy_url: String::new(),
         forwarded_ports: String::new(),
         auto_map_ports: true,
+        auto_save: false,
+        download_dir: String::new(),
     };
     if let Ok(text) = std::fs::read_to_string(settings_path) {
         if let Ok(saved) = serde_json::from_str::<ConnectionSettings>(&text) {
@@ -703,13 +789,19 @@ fn persist_settings(shared: &Shared, settings: &ConnectionSettings) {
     }
 }
 
-fn connection_info(_app: &AppHandle, shared: &Shared) -> Value {
+fn connection_info(app: &AppHandle, shared: &Shared) -> Value {
     let conn = shared.conn.lock().unwrap();
     let s = &conn.settings;
     let (min, max) = effective_udp_range(s);
     let local_origin = format!("http://127.0.0.1:{}", conn.port);
     let lan_origin = lan_address().filter(|_| conn.port != 0).map(|ip| format!("http://{ip}:{}", conn.port));
     let tailnet_origin = conn.tailnet_host.clone().map(|h| format!("http://{h}:{}", conn.port));
+    let default_download_dir = app
+        .path()
+        .download_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
     json!({
         "mode": s.mode,
         "cloudUrl": s.cloud_url,
@@ -717,6 +809,9 @@ fn connection_info(_app: &AppHandle, shared: &Shared) -> Value {
         "proxyUrl": s.proxy_url,
         "forwardedPorts": s.forwarded_ports,
         "autoMapPorts": s.auto_map_ports,
+        "autoSave": s.auto_save,
+        "downloadDir": s.download_dir,
+        "defaultDownloadDir": default_download_dir,
         "webrtcUdpRange": { "min": min, "max": max },
         "version": env!("CARGO_PKG_VERSION"),
         "localOrigin": local_origin,
@@ -826,17 +921,20 @@ async fn spawn_server(app: &AppHandle, shared: &Shared, tailnet_host: Option<Str
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("relay");
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     let host = if mode == "lan" { "0.0.0.0" } else { "127.0.0.1" };
-    let child = Command::new(node_binary(app))
+    let mut cmd = Command::new(node_binary(app));
+    hide_window_std(&mut cmd)
         .arg(&script)
         .env("PORT", port.to_string())
         .env("LUMEN_HOST", host)
         .env("LUMEN_TAILNET_HOST", tailnet_host.clone().unwrap_or_default())
         .env("LUMEN_WEB_DIST", &web_dist)
         .env("LUMEN_DATA", &data_dir)
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    let child = cmd
         .spawn()
         .map_err(|e| format!("无法启动本地服务: {e}"))?;
-    *shared.child.lock().unwrap() = Some(child);
+    let displaced = shared.child.lock().unwrap().replace(child);
+    kill_child(displaced).await;
     if !wait_health(port).await {
         stop_server(shared).await;
         return Err("本地服务启动超时".into());
@@ -900,6 +998,13 @@ async fn set_connection(app: AppHandle, shared: State<'_, Shared>, settings: Con
         proxy_url: settings.proxy_url.clone(),
         forwarded_ports: settings.forwarded_ports.clone().unwrap_or_default(),
         auto_map_ports: settings.auto_map_ports.unwrap_or(true),
+        auto_save: settings.auto_save.unwrap_or(prev_settings.auto_save),
+        download_dir: settings
+            .download_dir
+            .clone()
+            .unwrap_or_else(|| prev_settings.download_dir.clone())
+            .trim()
+            .to_string(),
     };
     if next.mode == "cloud" {
         next.cloud_url = normalize_origin(&next.cloud_url)?;
@@ -1069,10 +1174,21 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
     if size < 0 {
         return Err("无效的文件信息".into());
     }
-    let safe_name: String = name.chars().map(|c| if "\\/<>\"|?*\0".contains(c) { '_' } else { c }).take(180).collect();
-    let dest = app.dialog().file().set_file_name(safe_name).blocking_save_file();
-    let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
-        return Ok(json!({ "cancelled": true }));
+    let safe_name = sanitize_download_name(&name);
+    let dest = match resolve_auto_save_dest(&app, &shared, &safe_name)? {
+        Some(path) => path,
+        None => {
+            let app_for_dialog = app.clone();
+            let picked = tokio::task::spawn_blocking(move || {
+                app_for_dialog.dialog().file().set_file_name(safe_name).blocking_save_file()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            path
+        }
     };
     // 不设总超时：大文件中转下载的 body 流式读取可能持续数分钟。
     // 代理按设置生效（自定义走 reqwest Proxy，直连强制不走代理，系统默认走环境代理）。
@@ -1089,27 +1205,50 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
     if !resp.status().is_success() {
         return Err(format!("下载失败（{}）", resp.status().as_u16()));
     }
-    let tmp = dest.with_extension("part");
+    let tmp_name = format!(
+        "{}.lumen-{}.part",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("download"),
+        random_hex(4)
+    );
+    let tmp = dest.with_file_name(tmp_name);
     let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
     let mut stream = resp.bytes_stream();
     let mut received: u64 = 0;
     let mut last_emit = Instant::now();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("下载失败: {e}"))?;
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("下载失败: {e}"));
+            }
+        };
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         received += chunk.len() as u64;
         if last_emit.elapsed() >= Duration::from_millis(100) || (size > 0 && received >= size as u64) {
             let _ = app.emit("lumen:download-progress", json!({ "id": id, "received": received, "total": size }));
             last_emit = Instant::now();
         }
     }
-    file.flush().await.map_err(|e| e.to_string())?;
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     drop(file);
     if size > 0 && received != size as u64 {
         let _ = std::fs::remove_file(&tmp);
         return Err("下载数据不完整，请重试".into());
     }
-    tokio::fs::rename(&tmp, &dest).await.map_err(|e| e.to_string())?;
+    if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     shared.saved.lock().unwrap().insert(dest.clone());
     Ok(json!({ "cancelled": false, "path": dest.to_string_lossy() }))
 }
@@ -1134,12 +1273,20 @@ async fn receive_start(shared: State<'_, Shared>, id: String, size: i64) -> Resu
 }
 
 #[tauri::command]
-async fn receive_write(shared: State<'_, Shared>, token: String, data: Vec<u8>) -> Result<(), String> {
+async fn receive_write(shared: State<'_, Shared>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let token = request
+        .headers()
+        .get("x-lumen-token")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "无效的文件分块".to_string())?;
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("无效的文件分块".into());
+    };
     if data.len() > 2 * 1024 * 1024 {
         return Err("无效的文件分块".into());
     }
     let mut map = shared.incoming.lock().await;
-    let entry = map.get_mut(&token).ok_or_else(|| "无效的文件分块".to_string())?;
+    let entry = map.get_mut(token).ok_or_else(|| "无效的文件分块".to_string())?;
     if entry.complete {
         return Err("无效的文件分块".into());
     }
@@ -1147,7 +1294,7 @@ async fn receive_write(shared: State<'_, Shared>, token: String, data: Vec<u8>) 
         return Err("无效的文件分块".into());
     }
     let file = entry.file.as_mut().ok_or_else(|| "无效的文件分块".to_string())?;
-    file.write_all(&data).await.map_err(|e| e.to_string())?;
+    file.write_all(data).await.map_err(|e| e.to_string())?;
     entry.written += data.len() as u64;
     Ok(())
 }
@@ -1188,10 +1335,21 @@ async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, tok
         (entry.temp.clone(), entry.complete)
     };
     let _ = complete;
-    let safe_name: String = name.chars().map(|c| if "\\/<>\"|?*".contains(c) { '_' } else { c }).take(180).collect();
-    let dest = app.dialog().file().set_file_name(safe_name).blocking_save_file();
-    let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
-        return Ok(json!({ "cancelled": true }));
+    let safe_name = sanitize_download_name(&name);
+    let dest = match resolve_auto_save_dest(&app, &shared, &safe_name)? {
+        Some(path) => path,
+        None => {
+            let app_for_dialog = app.clone();
+            let picked = tokio::task::spawn_blocking(move || {
+                app_for_dialog.dialog().file().set_file_name(safe_name).blocking_save_file()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            path
+        }
     };
     // 同盘 rename，跨盘 copy（与 Electron 版一致）
     match std::fs::rename(&temp, &dest) {
@@ -1201,8 +1359,18 @@ async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, tok
             let _ = std::fs::remove_file(&temp);
         }
     }
+    shared.incoming.lock().await.remove(&token);
     shared.saved.lock().unwrap().insert(dest.clone());
     Ok(json!({ "cancelled": false, "path": dest.to_string_lossy() }))
+}
+
+#[tauri::command]
+async fn pick_download_dir(app: AppHandle) -> Result<Option<String>, String> {
+    let app_for_dialog = app.clone();
+    let picked = tokio::task::spawn_blocking(move || app_for_dialog.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
@@ -1270,6 +1438,7 @@ fn stop_native_session(shared: &Shared) {
             let _ = child.kill();
             let _ = child.wait();
         }
+        let _ = std::fs::remove_file(&session.result_path);
     }
 }
 
@@ -1281,9 +1450,9 @@ async fn native_p2p_status() -> Value {
     let version = tokio::task::spawn_blocking({
         let bin = bin.clone();
         move || {
-            Command::new(&bin)
-                .arg("--version")
-                .output()
+            let mut cmd = Command::new(&bin);
+            hide_window_std(&mut cmd).arg("--version");
+            cmd.output()
                 .ok()
                 .map(|o| {
                     let text = String::from_utf8_lossy(&o.stdout).to_string();
@@ -1311,18 +1480,35 @@ async fn native_p2p_stun_test(stun_server: Option<String>) -> Result<Value, Stri
         Some(s) => validate_server_addr(&s)?,
         None => "stun.cloudflare.com:3478".to_string(),
     };
-    let output = tokio::time::timeout(
-        Duration::from_secs(25),
-        tokio::process::Command::new(&bin)
-            .args(["--stun-test", "--stun", &stun, "--timeout", "10", "--result", &result_arg])
-            .output(),
-    )
-    .await
-    .map_err(|_| "NativeP2P STUN 自检超时".to_string())?
-    .map_err(|e| format!("NativeP2P 组件启动失败: {e}"))?;
-    let _ = output;
-    let text = std::fs::read_to_string(&result_path).map_err(|_| "NativeP2P 未返回自检结果".to_string())?;
+    let mut cmd = tokio::process::Command::new(&bin);
+    hide_window_tokio(&mut cmd)
+        .kill_on_drop(true)
+        .args(["--stun-test", "--stun", &stun, "--timeout", "10", "--result", &result_arg]);
+    let output = tokio::time::timeout(Duration::from_secs(25), cmd.output()).await;
+    let output = match output {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => {
+            let _ = std::fs::remove_file(&result_path);
+            return Err(format!("NativeP2P 组件启动失败: {e}"));
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&result_path);
+            return Err("NativeP2P STUN 自检超时".to_string());
+        }
+    };
+    let text = std::fs::read_to_string(&result_path);
     let _ = std::fs::remove_file(&result_path);
+    let text = match text {
+        Ok(t) => t,
+        Err(_) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "NativeP2P 未返回自检结果".to_string()
+            } else {
+                format!("NativeP2P 自检失败: {stderr}")
+            });
+        }
+    };
     serde_json::from_str::<Value>(&text).map_err(|_| "NativeP2P 自检结果解析失败".to_string())
 }
 
@@ -1347,6 +1533,9 @@ struct ManualConfigInput {
 
 fn validate_server_addr(s: &str) -> Result<String, String> {
     let t = s.trim();
+    if t.starts_with('-') || t.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("服务器地址格式不正确（应为 host:port）: {s}"));
+    }
     let (host, port) = t.rsplit_once(':').ok_or_else(|| format!("服务器地址格式不正确（应为 host:port）: {s}"))?;
     if host.is_empty() || port.parse::<u16>().map(|p| p == 0).unwrap_or(true) {
         return Err(format!("服务器地址格式不正确（应为 host:port）: {s}"));
@@ -1407,8 +1596,12 @@ async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role
         }
     }
     if !config.bind.trim().is_empty() {
+        let bind = config.bind.trim();
+        if bind.starts_with('-') || bind.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("本地绑定地址格式不正确".into());
+        }
         args.push("--bind".into());
-        args.push(config.bind.trim().to_string());
+        args.push(bind.to_string());
     }
     let pairing = if config.pairing_timeout == 0 { 600 } else { config.pairing_timeout };
     let gather = if config.gather_timeout == 0 { 30 } else { config.gather_timeout };
@@ -1432,7 +1625,11 @@ async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role
     args.push(result_path.to_string_lossy().to_string());
 
     let mut command = Command::new(&bin);
-    command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    hide_window_std(&mut command)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     if !config.turn_username.trim().is_empty() {
         command.env("P2P_TURN_USER", config.turn_username.trim());
     }
@@ -1444,14 +1641,21 @@ async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role
         .map_err(|e| format!("NativeP2P 组件启动失败: {e}"))?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or_else(|| "无法读取子进程输出".to_string())?;
-    {
+    let displaced = {
         let mut guard = shared.native.lock().unwrap();
-        *guard = Some(NativeSession {
+        guard.replace(NativeSession {
             child: Some(child),
             stdin,
             result_path: result_path.clone(),
-            role: role.clone(),
-        });
+        })
+    };
+    if let Some(mut old) = displaced {
+        drop(old.stdin.take());
+        if let Some(mut old_child) = old.child.take() {
+            let _ = old_child.kill();
+            let _ = old_child.wait();
+        }
+        let _ = std::fs::remove_file(&old.result_path);
     }
     let app_handle = app.clone();
     let shared_clone = shared.inner().clone();
@@ -1478,10 +1682,11 @@ async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role
             }
             let _ = app_handle.emit("native://event", json!({ "type": "line", "role": role_thread, "text": text }));
         }
-        // 子进程退出：读取结果文件并通知前端，清会话
+        // 子进程退出：读取并清理结果文件、通知前端、清会话
         let result: Option<Value> = std::fs::read_to_string(&result_path)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let _ = std::fs::remove_file(&result_path);
         {
             let mut guard = shared_clone.native.lock().unwrap();
             let is_ours = matches!(&*guard, Some(s) if s.result_path == result_path);
@@ -1500,18 +1705,22 @@ async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role
 
 #[tauri::command]
 async fn native_p2p_manual_submit(shared: State<'_, Shared>, code: String) -> Result<(), String> {
-    let mut stdin = {
+    let (mut stdin, session_key) = {
         let mut guard = shared.native.lock().unwrap();
         let session = guard.as_mut().ok_or_else(|| "当前没有进行中的配对会话".to_string())?;
-        session.stdin.take().ok_or_else(|| "配对会话通道已关闭".to_string())?
+        let key = session.result_path.clone();
+        let stdin = session.stdin.take().ok_or_else(|| "配对会话通道已关闭".to_string())?;
+        (stdin, key)
     };
     let payload = if code.ends_with('\n') { code } else { format!("{code}\n") };
     let write_result = stdin.write_all(payload.as_bytes()).and_then(|_| stdin.flush());
-    // 写回会话（若会话中途被取消则丢弃）
+    // 写回会话（仅当仍是同一会话时写回，否则丢弃）
     {
         let mut guard = shared.native.lock().unwrap();
         if let Some(session) = guard.as_mut() {
-            session.stdin = Some(stdin);
+            if session.result_path == session_key {
+                session.stdin = Some(stdin);
+            }
         }
     }
     write_result.map_err(|e| format!("写入配对码失败: {e}"))?;
@@ -1650,6 +1859,7 @@ fn main() {
             receive_finish,
             receive_discard,
             receive_save,
+            pick_download_dir,
             open_saved,
             native_p2p_status,
             native_p2p_stun_test,
@@ -1769,10 +1979,16 @@ fn main() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(shared) = app_handle.try_state::<Shared>() {
+                    stop_native_session(&shared);
                     if let Some(mut child) = shared.child.lock().unwrap().take() {
                         let _ = child.kill();
                         let _ = child.wait();
                     }
+                    let _ = std::fs::remove_dir_all(&shared.incoming_session_dir);
+                    let mapper = shared.mapper.clone();
+                    tauri::async_runtime::spawn(async move {
+                        mapper.clear().await;
+                    });
                 }
             }
         });
