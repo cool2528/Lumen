@@ -108,7 +108,7 @@ jobs:
       - name: 设置安装包版本
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
-        run: node -e "const fs=require('fs');for(const p of ['apps/desktop/package.json','apps/desktop/src-tauri/tauri.conf.json','apps/desktop/src-tauri/Cargo.toml']){const t=fs.readFileSync(p,'utf8');const j=p.endsWith('.toml')?null:JSON.parse(t);if(j){j.version=process.env.APP_VERSION;fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')}else{fs.writeFileSync(p,t.replace(/^version = \".*\"$/m,'version = \"'+process.env.APP_VERSION+'\"'))}}"
+        run: node scripts/set-version.mjs
       - name: 打包桌面端 (Tauri)
         env:
           APPLE_SIGNING_IDENTITY: '-'
