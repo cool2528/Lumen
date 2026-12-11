@@ -28,7 +28,9 @@ import {
   colorFromId,
   formatBytes,
   guessMime,
+  isSafeInlineMime,
   normalizeRoom,
+  parseByteRange,
   type ClientMsg,
   type Peer,
 } from '@lumen/shared';
@@ -63,7 +65,12 @@ const servers = hosts.map(() => http.createServer((req, res) => {
 
 async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  const pathname = decodeURIComponent(url.pathname);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    return json(res, 400, { error: 'bad-path' });
+  }
 
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'content-type, x-lumen-name, x-lumen-mime');
@@ -140,38 +147,36 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
       return json(res, 404, { error: 'gone' });
     }
 
-    const inline = url.searchParams.get('inline') === '1';
+    const inline = url.searchParams.get('inline') === '1' && isSafeInlineMime(meta.mime);
     const disposition = `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(meta.name)}`;
     res.setHeader('content-type', meta.mime || 'application/octet-stream');
     res.setHeader('content-disposition', disposition);
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('content-security-policy', "default-src 'none'; sandbox");
     res.setHeader('accept-ranges', 'bytes');
     res.setHeader('cache-control', 'private, max-age=3600');
 
     // 单区间 Range 支持（视频拖动、断点续传）
     const range = req.headers.range;
     if (range) {
-      const m = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (m) {
-        let start = m[1] ? Number(m[1]) : 0;
-        let end = m[2] ? Number(m[2]) : stat.size - 1;
-        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= stat.size) {
-          res.writeHead(416, { 'content-range': `bytes */${stat.size}` }).end();
-          return;
-        }
-        end = Math.min(end, stat.size - 1);
-        res.writeHead(206, {
-          'content-range': `bytes ${start}-${end}/${stat.size}`,
-          'content-length': String(end - start + 1),
-        });
-        if (req.method === 'HEAD') return void res.end();
-        fs.createReadStream(blob, { start, end }).pipe(res);
+      const parsed = parseByteRange(range, stat.size);
+      if (!parsed) {
+        res.writeHead(416, { 'content-range': `bytes */${stat.size}` }).end();
         return;
       }
+      const { start, end } = parsed;
+      res.writeHead(206, {
+        'content-range': `bytes ${start}-${end}/${stat.size}`,
+        'content-length': String(end - start + 1),
+      });
+      if (req.method === 'HEAD') return void res.end();
+      pipeStream(fs.createReadStream(blob, { start, end }), res);
+      return;
     }
 
     res.writeHead(200, { 'content-length': String(stat.size) });
     if (req.method === 'HEAD') return void res.end();
-    fs.createReadStream(blob).pipe(res);
+    pipeStream(fs.createReadStream(blob), res);
     return;
   }
 
@@ -196,9 +201,10 @@ async function serveStatic(pathname: string, res: http.ServerResponse): Promise<
   const rel = pathname === '/' ? '/index.html' : pathname;
   const target = path.join(WEB_DIST, rel);
 
-  // 防止路径穿越
+  // 防止路径穿越（必须校验目录边界分隔符）
+  const root = path.resolve(WEB_DIST);
   const normalized = path.resolve(target);
-  if (!normalized.startsWith(path.resolve(WEB_DIST))) return false;
+  if (normalized !== root && !normalized.startsWith(root + path.sep)) return false;
 
   let stat: fs.Stats;
   try {
@@ -223,8 +229,24 @@ function pipeFile(file: string, stat: fs.Stats, res: http.ServerResponse, pathna
     'content-length': String(stat.size),
     'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
   });
-  fs.createReadStream(file).pipe(res);
+  pipeStream(fs.createReadStream(file), res);
   return true;
+}
+
+function pipeStream(stream: fs.ReadStream, res: http.ServerResponse): void {
+  const cleanup = () => {
+    if (!stream.destroyed) stream.destroy();
+  };
+  res.once('close', cleanup);
+  stream.once('error', () => {
+    cleanup();
+    if (!res.headersSent) {
+      res.writeHead(500).end();
+    } else if (!res.writableEnded) {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
 }
 
 const STATIC_MIME: Record<string, string> = {
@@ -258,7 +280,7 @@ function json(res: http.ServerResponse, code: number, body: unknown): void {
 
 /* ────────────────────────── WebSocket ────────────────────────── */
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
 
 for (const server of servers) {
   server.on('upgrade', (req, socket, head) => {
@@ -304,7 +326,11 @@ wss.on('connection', (ws: WebSocket) => {
           joinedAt: Date.now(),
           liveFiles: incoming.liveFiles,
         };
-        hub.join(ws, room, peer);
+        const ok = hub.join(ws, room, peer);
+        if (!ok) {
+          clearTimeout(deadline);
+          break;
+        }
         joined = true;
         clearTimeout(deadline);
         console.log(`[lumen] ${peer.name} 加入房间 ${room} (在线 ${hub.stats().peers})`);
@@ -323,6 +349,11 @@ wss.on('connection', (ws: WebSocket) => {
       case 'typing': {
         if (!joined) return;
         hub.typing(ws, msg.on);
+        break;
+      }
+      case 'lock': {
+        if (!joined) return;
+        hub.setLocked(ws, msg.locked);
         break;
       }
       case 'ping': {
@@ -350,6 +381,10 @@ wss.on('connection', (ws: WebSocket) => {
 const heartbeat = setInterval(() => {
   for (const ws of wss.clients) {
     try {
+      if (!hub.checkAndMarkPending(ws)) {
+        ws.terminate();
+        continue;
+      }
       ws.ping();
     } catch {
       /* ignore */
@@ -357,6 +392,14 @@ const heartbeat = setInterval(() => {
   }
 }, 20_000);
 heartbeat.unref?.();
+
+// 定期清理过期中转文件（每小时一次）
+const relaySweeper = setInterval(() => {
+  store.sweep(RELAY_TTL).then((n) => {
+    if (n) console.log(`[lumen] 定时清理过期中转文件 ${n} 个`);
+  }).catch(() => {});
+}, 60 * 60 * 1000);
+relaySweeper.unref?.();
 
 /* ────────────────────────── 启动 ────────────────────────── */
 

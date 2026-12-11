@@ -11,7 +11,11 @@ import {
   MAX_TEXT,
   decodeLiveFrame,
   encodeLiveFrame,
+  isDataUrl,
   isLivePeerId,
+  isSafeRelayUrl,
+  sanitizeChatKind,
+  sanitizeFileName,
   type ChatKind,
   type ChatRecord,
   type FileMeta,
@@ -31,6 +35,7 @@ type Room = {
   peers: Map<string, Conn>;
   history: ChatRecord[];
   seq: number;
+  locked: boolean;
   createdAt: number;
 };
 
@@ -49,13 +54,24 @@ export class RoomHub {
 
   /* ───────────── 生命周期 ───────────── */
 
-  join(ws: WebSocket, roomCode: string, incoming: Peer): void {
+  join(ws: WebSocket, roomCode: string, incoming: Peer): boolean {
     // 同一连接重复 join 时先退出旧房间
     this.leave(ws);
 
     let room = this.rooms.get(roomCode);
+    if (room && room.locked && room.peers.size > 0) {
+      try {
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({ t: 'error', code: 'room-locked', message: '该房间已被锁定，暂不允许新成员加入' } satisfies ServerMsg));
+        }
+        ws.close(4003, 'room-locked');
+      } catch {
+        /* ignore */
+      }
+      return false;
+    }
     if (!room) {
-      room = { code: roomCode, peers: new Map(), history: [], seq: 0, createdAt: Date.now() };
+      room = { code: roomCode, peers: new Map(), history: [], seq: 0, locked: false, createdAt: Date.now() };
       this.rooms.set(roomCode, room);
     }
 
@@ -83,6 +99,7 @@ export class RoomHub {
       peers: [...room.peers.values()].map((c) => c.peer),
       history: room.history.slice(-HISTORY_LIMIT),
       serverTime: Date.now(),
+      locked: room.locked,
       liveFiles: this.tailnet ? true : undefined,
       tailnet: this.tailnet ? true : undefined,
     });
@@ -94,6 +111,7 @@ export class RoomHub {
     }, id);
 
     this.broadcastPeers(roomCode);
+    return true;
   }
 
   leave(ws: WebSocket): void {
@@ -108,7 +126,25 @@ export class RoomHub {
       record: this.makeSystem(room, `${conn.peer.name} 离开了房间`),
     });
     this.broadcastPeers(conn.room);
-    if (room.peers.size === 0) room.history = [];
+    if (room.peers.size === 0) {
+      room.history = [];
+      room.locked = false;
+    }
+  }
+
+  setLocked(ws: WebSocket, locked: boolean): void {
+    const conn = this.byWs.get(ws);
+    if (!conn) return;
+    const room = this.rooms.get(conn.room);
+    if (!room) return;
+    const next = Boolean(locked);
+    if (room.locked === next) return;
+    room.locked = next;
+    this.broadcast(room.code, { t: 'locked', locked: next, by: conn.peer.name });
+    this.broadcast(room.code, {
+      t: 'chat',
+      record: this.makeSystem(room, next ? `${conn.peer.name} 锁定了房间，新成员暂无法加入` : `${conn.peer.name} 解锁了房间`),
+    });
   }
 
   /* ───────────── 消息处理 ───────────── */
@@ -119,18 +155,19 @@ export class RoomHub {
     const room = this.rooms.get(conn.room);
     if (!room) return null;
 
+    const safeKind = sanitizeChatKind(kind);
     let safeFile: FileMeta | undefined;
     if (file && typeof file === 'object') {
       const size = Number(file.size);
       safeFile = {
         id: String(file.id || '').slice(0, 64),
-        name: String(file.name || 'file').slice(0, 180),
+        name: sanitizeFileName(file.name),
         size: Number.isFinite(size) && size >= 0 ? size : 0,
         mime: String(file.mime || 'application/octet-stream').slice(0, 120),
         mode: file.mode === 'inline' || file.mode === 'relay' || (this.tailnet && file.mode === 'live') ? file.mode : 'p2p',
-        dataUrl: typeof file.dataUrl === 'string' && file.dataUrl.length < 8 * 1024 * 1024 ? file.dataUrl : undefined,
-        url: typeof file.url === 'string' ? file.url.slice(0, 512) : undefined,
-        thumb: typeof file.thumb === 'string' && file.thumb.length < 256 * 1024 ? file.thumb : undefined,
+        dataUrl: isDataUrl(file.dataUrl) && file.dataUrl.length < 1024 * 1024 ? file.dataUrl : undefined,
+        url: isSafeRelayUrl(file.url) ? file.url : undefined,
+        thumb: isDataUrl(file.thumb) && file.thumb.length < 256 * 1024 ? file.thumb : undefined,
       };
     }
 
@@ -140,7 +177,7 @@ export class RoomHub {
       from: conn.peer.id,
       name: conn.peer.name,
       color: conn.peer.color,
-      kind,
+      kind: safeKind,
       text: String(text ?? '').slice(0, MAX_TEXT),
       file: safeFile,
       ts: Date.now(),
@@ -190,6 +227,15 @@ export class RoomHub {
     if (conn) conn.alive = true;
   }
 
+  /** 检查并重置存活标记：上次心跳后无响应的返回 false 以便 terminate */
+  checkAndMarkPending(ws: WebSocket): boolean {
+    const conn = this.byWs.get(ws);
+    if (!conn) return true;
+    if (!conn.alive) return false;
+    conn.alive = false;
+    return true;
+  }
+
   get(ws: WebSocket): Conn | undefined {
     return this.byWs.get(ws);
   }
@@ -205,17 +251,18 @@ export class RoomHub {
   private broadcast(roomCode: string, msg: ServerMsg, exceptPeerId?: string): void {
     const room = this.rooms.get(roomCode);
     if (!room) return;
+    const payload = JSON.stringify(msg);
     for (const conn of room.peers.values()) {
       if (conn.peer.id === exceptPeerId) continue;
-      send(conn, msg);
+      sendRaw(conn, payload);
     }
   }
 
   private broadcastPeers(roomCode: string): void {
     const room = this.rooms.get(roomCode);
     if (!room) return;
-    const msg: ServerMsg = { t: 'peers', peers: [...room.peers.values()].map((c) => c.peer) };
-    for (const conn of room.peers.values()) send(conn, msg);
+    const payload = JSON.stringify({ t: 'peers', peers: [...room.peers.values()].map((c) => c.peer) } satisfies ServerMsg);
+    for (const conn of room.peers.values()) sendRaw(conn, payload);
   }
 
   private makeSystem(room: Room, text: string): ChatRecord {
@@ -242,9 +289,13 @@ export class RoomHub {
 }
 
 function send(conn: Conn, msg: ServerMsg | ArrayBuffer): boolean {
+  return sendRaw(conn, msg instanceof ArrayBuffer ? msg : JSON.stringify(msg));
+}
+
+function sendRaw(conn: Conn, payload: string | ArrayBuffer): boolean {
   try {
     if (conn.ws.readyState === 1) {
-      conn.ws.send(msg instanceof ArrayBuffer ? msg : JSON.stringify(msg));
+      conn.ws.send(payload);
       return true;
     }
   } catch {

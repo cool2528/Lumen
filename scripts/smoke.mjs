@@ -148,8 +148,65 @@ async function main() {
   check('聊天广播', got.chatB);
   check('WebRTC 信令定向转发', got.signalB);
 
+  // 6.5 房间锁定：锁定时禁止第三人加入，解锁后允许加入
+  const lockOk = await new Promise((resolve) => {
+    let lockedBroadcast = false;
+    let rejectedCode = 0;
+    let unlockedJoin = false;
+    const onMsgB = (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.t === 'locked' && m.locked === true) {
+        lockedBroadcast = true;
+        const c = new WebSocket(`ws://127.0.0.1:${PORT}/ws?room=SMOKE`);
+        c.on('open', () => c.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '丙' } })));
+        c.on('close', (code) => {
+          rejectedCode = code;
+          a.send(JSON.stringify({ t: 'lock', locked: false }));
+          setTimeout(() => {
+            const d = new WebSocket(`ws://127.0.0.1:${PORT}/ws?room=SMOKE`);
+            d.on('open', () => d.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '丁' } })));
+            d.on('message', (dRaw) => {
+              const dm = JSON.parse(dRaw.toString());
+              if (dm.t === 'welcome') {
+                unlockedJoin = true;
+                d.close();
+                b.off('message', onMsgB);
+                resolve(lockedBroadcast && rejectedCode === 4003 && unlockedJoin);
+              }
+            });
+            d.on('error', () => resolve(false));
+          }, 80);
+        });
+        c.on('error', () => {});
+      }
+    };
+    b.on('message', onMsgB);
+    a.send(JSON.stringify({ t: 'lock', locked: true }));
+    setTimeout(() => resolve(false), 4000);
+  });
+  check('房间锁定与解锁权限控制', lockOk);
+
   a.close();
   b.close();
+
+  // 6.6 安全头与 Range 后缀范围校验
+  const xssUp = await httpReq('POST', '/api/upload?name=evil.html&mime=text/html', Buffer.from('<script>alert(1)</script>'));
+  const xssMeta = JSON.parse(xssUp.body.toString());
+  const xssDl = await httpReq('GET', `${xssMeta.url}?inline=1`);
+  check(
+    'inline=1 阻断 HTML/SVG 同源 XSS',
+    xssDl.status === 200
+      && String(xssDl.headers['content-disposition'] || '').startsWith('attachment;')
+      && xssDl.headers['x-content-type-options'] === 'nosniff'
+      && String(xssDl.headers['content-security-policy'] || '').includes('sandbox'),
+  );
+
+  const suffixRange = await httpReq('GET', xssMeta.url, null, { range: 'bytes=-9' });
+  const badRange = await httpReq('GET', xssMeta.url, null, { range: 'bytes=-' });
+  check(
+    'HTTP Range 后缀与非法范围校验',
+    suffixRange.status === 206 && suffixRange.body.toString() === '</script>' && badRange.status === 416,
+  );
 
   // 7. 静态资源（如果已构建）
   try {

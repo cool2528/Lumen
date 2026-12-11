@@ -15,9 +15,15 @@ import {
   decodeLiveFrame,
   encodeLiveFrame,
   guessMime,
+  isDataUrl,
   isLivePeerId,
+  isSafeInlineMime,
+  isSafeRelayUrl,
   normalizeRoom,
+  parseByteRange,
   randomId,
+  sanitizeChatKind,
+  sanitizeFileName,
   type ChatKind,
   type ChatRecord,
   type ClientMsg,
@@ -75,13 +81,14 @@ export default {
       }
 
       if (path === '/api/info') {
+        const effectiveMaxUpload = Math.min(Number(env.MAX_UPLOAD || MAX_KV_VALUE), MAX_KV_VALUE);
         return json({
           app: 'Lumen',
           version: '1.0.0',
           mode: 'cloud',
           relay: {
             ttl: Number(env.RELAY_TTL || 86400) * 1000,
-            maxUpload: Number(env.MAX_UPLOAD || 100 * 1024 * 1024),
+            maxUpload: effectiveMaxUpload,
           },
           serverTime: Date.now(),
         });
@@ -125,13 +132,14 @@ async function handleUpload(request: Request, url: URL, env: Env): Promise<Respo
   const declared = Number(request.headers.get('content-length') || 0);
   if (declared && declared > limit) return json({ error: 'payload-too-large', limit }, 413);
 
-  const name = url.searchParams.get('name') || `upload-${Date.now()}`;
-  const mime = url.searchParams.get('mime') || guessMime(name);
+  const rawName = url.searchParams.get('name') || request.headers.get('x-lumen-name') || `upload-${Date.now()}`;
+  const name = sanitizeFileName(rawName);
+  const mime = url.searchParams.get('mime') || request.headers.get('x-lumen-mime') || guessMime(name);
   const key = `${Date.now().toString(36)}-${randomId(12)}`;
 
-  // 一次性读入内存（KV 单值上限 25 MB，安全）
-  const buf = await request.arrayBuffer();
-  if (buf.byteLength > limit) return json({ error: 'payload-too-large', limit }, 413);
+  // 流式读入并实时校验上限，防止无 Content-Length 的 chunked 请求打爆内存
+  const buf = await readBodyWithLimit(request, limit);
+  if (!buf) return json({ error: 'payload-too-large', limit }, 413);
 
   const meta: FileMetaKV = {
     id: key,
@@ -163,8 +171,10 @@ async function handleDownload(request: Request, key: string, env: Env): Promise<
 
   const headers = new Headers(cors());
   headers.set('content-type', meta.mime || 'application/octet-stream');
+  headers.set('x-content-type-options', 'nosniff');
+  headers.set('content-security-policy', "default-src 'none'; sandbox");
   headers.set('accept-ranges', 'bytes');
-  const inline = new URL(request.url).searchParams.get('inline') === '1';
+  const inline = new URL(request.url).searchParams.get('inline') === '1' && isSafeInlineMime(meta.mime);
   headers.set(
     'content-disposition',
     `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
@@ -173,20 +183,16 @@ async function handleDownload(request: Request, key: string, env: Env): Promise<
   // KV 无原生 Range，手动切片（视频拖动 / 断点续传）
   const rangeHeader = request.headers.get('range');
   if (rangeHeader) {
-    const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-    if (m) {
-      let start = m[1] ? Number(m[1]) : 0;
-      let end = m[2] ? Number(m[2]) : data.byteLength - 1;
-      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= data.byteLength) {
-        headers.set('content-range', `bytes */${data.byteLength}`);
-        return new Response(null, { status: 416, headers });
-      }
-      end = Math.min(end, data.byteLength - 1);
-      const slice = data.slice(start, end + 1);
-      headers.set('content-range', `bytes ${start}-${end}/${data.byteLength}`);
-      headers.set('content-length', String(slice.byteLength));
-      return new Response(request.method === 'HEAD' ? null : slice, { status: 206, headers });
+    const parsed = parseByteRange(rangeHeader, data.byteLength);
+    if (!parsed) {
+      headers.set('content-range', `bytes */${data.byteLength}`);
+      return new Response(null, { status: 416, headers });
     }
+    const { start, end } = parsed;
+    const slice = data.slice(start, end + 1);
+    headers.set('content-range', `bytes ${start}-${end}/${data.byteLength}`);
+    headers.set('content-length', String(slice.byteLength));
+    return new Response(request.method === 'HEAD' ? null : slice, { status: 206, headers });
   }
 
   headers.set('content-length', String(data.byteLength));
@@ -201,13 +207,18 @@ export class ChatRoom implements DurableObject {
   private readonly state: DurableObjectState;
   private readonly env: Env;
   private seq = 0;
+  private locked = false;
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
     this.env = env;
     this.state.blockConcurrencyWhile(async () => {
-      const meta = await this.state.storage.get<number>('seq');
+      const [meta, locked] = await Promise.all([
+        this.state.storage.get<number>('seq'),
+        this.state.storage.get<boolean>('locked'),
+      ]);
       this.seq = meta || 0;
+      this.locked = Boolean(locked);
     });
   }
 
@@ -278,6 +289,21 @@ export class ChatRoom implements DurableObject {
         break;
       }
 
+      case 'lock': {
+        const me = this.peerOf(ws);
+        if (!me) return;
+        const next = Boolean(msg.locked);
+        if (this.locked === next) return;
+        this.locked = next;
+        await this.state.storage.put('locked', next);
+        this.broadcast({ t: 'locked', locked: next, by: me.name });
+        this.broadcast({
+          t: 'chat',
+          record: this.systemRecord(next ? `${me.name} 锁定了房间，新成员暂无法加入` : `${me.name} 解锁了房间`),
+        });
+        break;
+      }
+
       case 'ping':
         safeSend(ws, { t: 'pong', ts: msg.ts, serverTime: Date.now() });
         break;
@@ -301,6 +327,10 @@ export class ChatRoom implements DurableObject {
     if (!me) return;
     this.broadcast({ t: 'chat', record: this.systemRecord(`${me.name} 离开了房间`) });
     this.broadcastPeers();
+    if (this.peers().length === 0 && this.locked) {
+      this.locked = false;
+      await this.state.storage.put('locked', false);
+    }
   }
 
   webSocketError(ws: WebSocket): void {
@@ -334,7 +364,15 @@ export class ChatRoom implements DurableObject {
   }
 
   private async onJoin(ws: WebSocket, incoming: Peer): Promise<void> {
-    const id = incoming?.id || `p${randomId(8)}`;
+    const activePeers = this.peers();
+    if (this.locked && activePeers.length > 0) {
+      safeSend(ws, { t: 'error', code: 'room-locked', message: '该房间已被锁定，暂不允许新成员加入' });
+      try { ws.close(4003, 'room-locked'); } catch { /* ignore */ }
+      return;
+    }
+    const existingIds = new Set(activePeers.map((p) => p.id));
+    let id = incoming?.id || `p${randomId(8)}`;
+    if (existingIds.has(id)) id = `${id}-${randomId(5)}`;
     const peer: Peer = {
       id,
       name: String(incoming?.name || '匿名').slice(0, 32),
@@ -353,6 +391,7 @@ export class ChatRoom implements DurableObject {
       peers: this.peers(),
       history,
       serverTime: Date.now(),
+      locked: this.locked,
       liveFiles: true,
     };
     safeSend(ws, welcome);
@@ -381,7 +420,7 @@ export class ChatRoom implements DurableObject {
       from: me.id,
       name: me.name,
       color: me.color,
-      kind,
+      kind: sanitizeChatKind(kind),
       text: String(text ?? '').slice(0, MAX_TEXT),
       file: safeFile,
       ts: Date.now(),
@@ -471,14 +510,42 @@ function normalizeFile(file?: FileMeta): FileMeta | undefined {
   const size = Number(file.size);
   return {
     id: String(file.id || '').slice(0, 64),
-    name: String(file.name || 'file').slice(0, 180),
+    name: sanitizeFileName(file.name),
     size: Number.isFinite(size) && size >= 0 ? size : 0,
     mime: String(file.mime || 'application/octet-stream').slice(0, 120),
     mode: file.mode === 'inline' || file.mode === 'relay' || file.mode === 'live' ? file.mode : 'p2p',
-    dataUrl: typeof file.dataUrl === 'string' ? file.dataUrl : undefined,
-    url: typeof file.url === 'string' ? file.url.slice(0, 512) : undefined,
-    thumb: typeof file.thumb === 'string' ? file.thumb : undefined,
+    dataUrl: isDataUrl(file.dataUrl) && file.dataUrl.length < 1024 * 1024 ? file.dataUrl : undefined,
+    url: isSafeRelayUrl(file.url) ? file.url : undefined,
+    thumb: isDataUrl(file.thumb) && file.thumb.length < 256 * 1024 ? file.thumb : undefined,
   };
+}
+
+async function readBodyWithLimit(request: Request, limit: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
 }
 
 /** 历史记录里剥离大体积内嵌内容，只留元信息 */

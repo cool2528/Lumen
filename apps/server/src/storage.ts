@@ -116,15 +116,36 @@ export class FileStore {
     } catch {
       return 0;
     }
+    const knownIds = new Set<string>();
     for (const entry of entries) {
       if (!entry.endsWith('.json')) continue;
       const id = entry.slice(0, -5);
+      if (!FileStore.isValidId(id)) continue;
+      knownIds.add(id);
       const meta = await this.meta(id);
-      if (!meta) continue;
+      if (!meta) {
+        await fs.rm(this.metaPath(id), { force: true }).catch(() => {});
+        await fs.rm(this.blobPath(id), { force: true }).catch(() => {});
+        removed++;
+        continue;
+      }
       if (now - meta.ts > ttlMs) {
         await fs.rm(this.blobPath(id), { force: true }).catch(() => {});
         await fs.rm(this.metaPath(id), { force: true }).catch(() => {});
         removed++;
+      }
+    }
+    // 清理没有对应 .json 元数据且已超过 TTL 的孤立 blob
+    for (const entry of entries) {
+      if (entry.endsWith('.json') || knownIds.has(entry) || !FileStore.isValidId(entry)) continue;
+      try {
+        const st = await fs.stat(this.blobPath(entry));
+        if (now - st.mtimeMs > ttlMs) {
+          await fs.rm(this.blobPath(entry), { force: true }).catch(() => {});
+          removed++;
+        }
+      } catch {
+        /* ignore */
       }
     }
     return removed;

@@ -71,13 +71,15 @@ export type ClientMsg =
   | { t: 'chat'; kind: ChatKind; text: string; file?: FileMeta }
   | { t: 'signal'; to: string; data: unknown }
   | { t: 'typing'; on: boolean }
+  | { t: 'lock'; locked: boolean }
   | { t: 'ping'; ts: number }
   | { t: 'leave' };
 
 /* 服务端 → 客户端 */
 export type ServerMsg =
-  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number; liveFiles?: true; tailnet?: true }
+  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number; locked?: boolean; liveFiles?: true; tailnet?: true }
   | { t: 'peers'; peers: Peer[] }
+  | { t: 'locked'; locked: boolean; by?: string }
   | { t: 'chat'; record: ChatRecord }
   | { t: 'signal'; from: string; data: unknown }
   | { t: 'typing'; from: string; on: boolean }
@@ -164,6 +166,73 @@ export function colorFromId(id: string): string {
 
 export function isDataUrl(v: unknown): v is string {
   return typeof v === 'string' && v.startsWith('data:');
+}
+
+export function isSafeRelayUrl(v: unknown): v is string {
+  return typeof v === 'string' && v.startsWith('/api/file/') && v.length <= 512;
+}
+
+export function sanitizeChatKind(kind: unknown): Exclude<ChatKind, 'system'> {
+  if (kind === 'image' || kind === 'file') return kind;
+  return 'text';
+}
+
+export function sanitizeFileName(name: string): string {
+  const raw = String(name || 'file').replace(/\\/g, '/');
+  const base = raw.split('/').pop() || 'file';
+  const cleaned = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return 'file';
+  return cleaned.slice(0, 180);
+}
+
+const SAFE_INLINE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/ogg',
+  'audio/mp4',
+  'application/pdf',
+  'text/plain',
+]);
+
+/** 仅允许不可执行脚本的 MIME 内联展示，防止存储型 XSS */
+export function isSafeInlineMime(mime: string): boolean {
+  const base = String(mime || '').split(';')[0].trim().toLowerCase();
+  return SAFE_INLINE_MIMES.has(base);
+}
+
+/** 解析单个 HTTP Byte Range（支持 bytes=start-end、bytes=start-、bytes=-suffix） */
+export function parseByteRange(header: string, size: number): { start: number; end: number } | null {
+  if (!Number.isFinite(size) || size <= 0) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return null;
+  const [, rawStart, rawEnd] = m;
+  if (!rawStart && !rawEnd) return null;
+
+  let start: number;
+  let end: number;
+  if (!rawStart) {
+    const suffix = Number(rawEnd);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Math.min(Number(rawEnd), size - 1) : size - 1;
+  }
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= size) {
+    return null;
+  }
+  return { start, end };
 }
 
 /** 图片类消息判定 */
