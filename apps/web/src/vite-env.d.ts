@@ -56,10 +56,10 @@ interface Window {
     mapRtcUdp?: (details: { owner: string; port: number; address?: string }) => Promise<LumenRtcPortMapping | null>;
     releaseRtcUdp?: (owner: string) => void;
     download: (details: { id: string; url: string; name: string; size: number }) => Promise<{ cancelled: boolean; path?: string }>;
-    receiveStart: (details: { id: string; size: number }) => Promise<string>;
+    receiveStart: (details: { id: string; size: number }) => Promise<string | { token: string; offset?: number }>;
     receiveWrite: (token: string, data: ArrayBuffer) => Promise<void>;
     receiveFinish: (token: string) => Promise<void>;
-    receiveDiscard: (token: string) => Promise<void>;
+    receiveDiscard: (token: string, keepPart?: boolean) => Promise<void>;
     receiveSave: (id: string, token: string, name: string) => Promise<{ cancelled: boolean; path?: string }>;
     openSaved?: (path: string, kind: 'file' | 'folder') => Promise<boolean>;
     nativeP2pStatus?: () => Promise<{ available: boolean; path?: string; version?: string }>;

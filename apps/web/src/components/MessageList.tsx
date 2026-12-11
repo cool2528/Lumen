@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
 import type { DownloadState, TransferState } from '../lib/useLumen';
-import { fileUrl, IS_DESKTOP_APP } from '../lib/env';
-import { IconArchive, IconArrowDown, IconCheck, IconCode, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
+import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
+import { IconArchive, IconArrowDown, IconCheck, IconCode, IconCopy, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
 
 type LightboxState = { url: string; video: boolean };
 
@@ -325,6 +325,7 @@ function Row({
   highlightQuery?: string;
   highlightCurrent?: boolean;
 }) {
+  const [copiedText, setCopiedText] = useState(false);
   if (record.kind === 'system') {
     return <div className="sys-row">{record.text}</div>;
   }
@@ -374,7 +375,24 @@ function Row({
         ) : (
           <div className="bubble text">
             <span className="bubble-text">{renderHighlighted(record.text, highlightQuery || '', Boolean(highlightCurrent))}</span>
-            <span className="bubble-time">{formatTime(record.ts)}</span>
+            <span className="bubble-time" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="link-btn"
+                style={{ padding: 0, opacity: copiedText ? 1 : 0.7 }}
+                title={copiedText ? '已复制' : '复制文本'}
+                aria-label="复制消息文本"
+                onClick={() => {
+                  void copyText(record.text).then(() => {
+                    setCopiedText(true);
+                    window.setTimeout(() => setCopiedText(false), 1500);
+                  }).catch(() => {});
+                }}
+              >
+                {copiedText ? <IconCheck width={12} height={12} /> : <IconCopy width={12} height={12} />}
+              </button>
+              {formatTime(record.ts)}
+            </span>
           </div>
         )}
       </div>

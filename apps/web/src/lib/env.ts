@@ -48,7 +48,7 @@ function installTauriShim(): void {
       return invoke<void>('receive_write', bytes, { headers: { 'x-lumen-token': token } });
     },
     receiveFinish: (token: string) => call('receive_finish', { token }),
-    receiveDiscard: (token: string) => call('receive_discard', { token }),
+    receiveDiscard: (token: string, keepPart?: boolean) => call('receive_discard', { token, keepPart }),
     receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
     pickDownloadDir: () => call<string | null>('pick_download_dir'),
     openSaved: (path: string, kind: string) => call('open_saved', { path, kind }),

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Peer } from '@lumen/shared';
 import { copyText } from '../lib/env';
 import { loadNativeConfig, saveNativeConfig, toManualPayload, type NativeConfig } from '../lib/nativeConfig';
 import { IconCheck, IconCopy, IconX } from './icons';
@@ -9,6 +10,10 @@ const PRESET_HINTS: Record<string, string> = {
 };
 
 type Props = {
+  peers?: Peer[];
+  incomingSignal?: { from: string; kind: 'native-offer' | 'native-answer'; code: string; ts: number } | null;
+  onSendSignal?: (to: string, kind: 'native-offer' | 'native-answer', code: string) => boolean;
+  onConsumeSignal?: () => void;
   onClose: () => void;
   /** 配对成功后把原生链路详情回填给侧边栏（result 为 p2p_peer 的结果 JSON） */
   onPaired: (result: any) => void;
@@ -21,9 +26,11 @@ type Phase = 'idle' | 'waiting-code' | 'waiting-paste' | 'waiting-peer' | 'done'
  * 对方导入生成 ANSWER 回发 -> 本机导入后建立原生加密通道并完成回显验证。
  * 配对码是 bearer 邀请（内含临时 PSK 与 ICE 凭据），只能通过可信私下通道交换。
  */
-export default function NativePairSheet({ onClose, onPaired }: Props) {
+export default function NativePairSheet({ peers = [], incomingSignal, onSendSignal, onConsumeSignal, onClose, onPaired }: Props) {
   const [status, setStatus] = useState<{ available: boolean; version?: string; path?: string } | null>(null);
   const [role, setRole] = useState<'offer' | 'answer'>('offer');
+  const [targetPeerId, setTargetPeerId] = useState(() => peers[0]?.id || '');
+  const [sentToPeer, setSentToPeer] = useState('');
   const [phase, setPhase] = useState<Phase>('idle');
   const [codeOut, setCodeOut] = useState('');
   const [paste, setPaste] = useState('');
@@ -34,6 +41,22 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
   const [config, setConfig] = useState<NativeConfig>(() => loadNativeConfig());
   const startedRef = useRef(false);
   const setCfg = (patch: Partial<NativeConfig>) => setConfig((c) => ({ ...c, ...patch }));
+
+  useEffect(() => {
+    if (!targetPeerId && peers.length > 0) setTargetPeerId(peers[0].id);
+  }, [peers, targetPeerId]);
+
+  useEffect(() => {
+    if (!incomingSignal) return;
+    if (incomingSignal.kind === 'native-offer' && role === 'answer') {
+      setPaste(incomingSignal.code);
+      setTargetPeerId(incomingSignal.from);
+      onConsumeSignal?.();
+    } else if (incomingSignal.kind === 'native-answer' && role === 'offer') {
+      setPaste(incomingSignal.code);
+      onConsumeSignal?.();
+    }
+  }, [incomingSignal, role, onConsumeSignal]);
 
   useEffect(() => {
     const api = window.lumenDesktop;
@@ -297,9 +320,42 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
             <section className="set-section">
               <h3>{role === 'offer' ? '你的连接码（发给对方）' : '你的回应码（发回给对方）'}</h3>
               <textarea className="input native-code" readOnly value={codeOut} rows={6} aria-label="配对码" />
-              <button type="button" className="link-btn" onClick={() => void copyCode()}>
-                {copied ? <><IconCheck width={13} height={13} /> 已复制</> : <><IconCopy width={13} height={13} /> 复制配对码</>}
-              </button>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                <button type="button" className="link-btn" onClick={() => void copyCode()}>
+                  {copied ? <><IconCheck width={13} height={13} /> 已复制</> : <><IconCopy width={13} height={13} /> 复制配对码</>}
+                </button>
+                {peers.length > 0 && onSendSignal && (
+                  <>
+                    {peers.length > 1 && (
+                      <select
+                        className="input"
+                        style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+                        value={targetPeerId}
+                        onChange={(e) => setTargetPeerId(e.target.value)}
+                      >
+                        {peers.map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => {
+                        const peer = peers.find((p) => p.id === targetPeerId) || peers[0];
+                        if (!peer) return;
+                        const ok = onSendSignal(peer.id, role === 'offer' ? 'native-offer' : 'native-answer', codeOut);
+                        if (ok) {
+                          setSentToPeer(peer.name);
+                          window.setTimeout(() => setSentToPeer(''), 2500);
+                        }
+                      }}
+                    >
+                      {sentToPeer ? `已发送给 ${sentToPeer}` : `通过房间发送给 ${peers.find((p) => p.id === targetPeerId)?.name || peers[0].name}`}
+                    </button>
+                  </>
+                )}
+              </div>
             </section>
           )}
 

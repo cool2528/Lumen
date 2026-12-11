@@ -77,6 +77,7 @@ export function useLumen() {
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [tailnet, setTailnet] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [nativeSignal, setNativeSignal] = useState<{ from: string; kind: 'native-offer' | 'native-answer'; code: string; ts: number } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const rtcRef = useRef<RtcManager | null>(null);
@@ -192,21 +193,29 @@ export function useLumen() {
       const desktop = window.lumenDesktop;
       const previous = diskTokenById.current.get(meta.id);
       if (previous) {
-        await desktop.receiveDiscard(previous).catch(() => {});
+        // 释放旧文件句柄但保留 .part，便于同一文件重试时从断点续传
+        await desktop.receiveDiscard(previous, true).catch(() => {});
         diskTokens.current.delete(previous);
         diskTokenById.current.delete(meta.id);
       }
-      const token = await desktop.receiveStart({ id: meta.id, size: meta.size });
+      const started = await desktop.receiveStart({ id: meta.id, size: meta.size });
+      const token = typeof started === 'string' ? started : started.token;
+      const resumeOffset = typeof started === 'string' ? 0 : Math.max(0, Number(started.offset) || 0);
       diskTokens.current.add(token);
       diskTokenById.current.set(meta.id, token);
+      if (resumeOffset > 0 && meta.size > 0) {
+        patchTransfer(meta.id, { progress: Math.min(resumeOffset / meta.size, 0.99), status: 'active' });
+      }
       return {
+        resumeOffset,
         write: (data) => desktop.receiveWrite(token, data),
         finish: async () => {
           await desktop.receiveFinish(token);
           return { onDisk: true, diskToken: token };
         },
         abort: async () => {
-          await desktop.receiveDiscard(token);
+          const keepPart = !cancelledIds.current.has(meta.id);
+          await desktop.receiveDiscard(token, keepPart);
           diskTokens.current.delete(token);
           if (diskTokenById.current.get(meta.id) === token) diskTokenById.current.delete(meta.id);
         },
@@ -410,6 +419,11 @@ export function useLumen() {
           }
 
           case 'signal': {
+            const sig = msg.data as SignalData | undefined;
+            if (sig && (sig.kind === 'native-offer' || sig.kind === 'native-answer') && typeof sig.code === 'string') {
+              setNativeSignal({ from: msg.from, kind: sig.kind, code: sig.code, ts: Date.now() });
+              break;
+            }
             if (!tailnetRef.current) void rtcRef.current?.handleSignal(msg.from, msg.data as SignalData);
             break;
           }
@@ -948,6 +962,14 @@ export function useLumen() {
     error,
     tailnet,
     locked,
+    nativeSignal,
+    clearNativeSignal: () => setNativeSignal(null),
+    sendNativeSignal: (to: string, kind: 'native-offer' | 'native-answer', code: string) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== 1) return false;
+      ws.send(JSON.stringify({ t: 'signal', to, data: { kind, code } } satisfies ClientMsg));
+      return true;
+    },
     toggleLock: () => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== 1) return;

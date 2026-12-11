@@ -17,7 +17,9 @@ export type SignalData =
   | { kind: 'reset' }
   | { kind: 'offer'; sdp: string }
   | { kind: 'answer'; sdp: string }
-  | { kind: 'ice'; candidate: RTCIceCandidateInit };
+  | { kind: 'ice'; candidate: RTCIceCandidateInit }
+  | { kind: 'native-offer'; code: string }
+  | { kind: 'native-answer'; code: string };
 
 export type IncomingMeta = { id: string; name: string; size: number; mime: string };
 export type StreamMode = 'p2p' | 'live';
@@ -26,6 +28,8 @@ export type IncomingWriter = {
   write: (data: ArrayBuffer) => Promise<void>;
   finish: () => Promise<{ blob?: Blob; onDisk: boolean; diskToken?: string }>;
   abort: () => Promise<void>;
+  /** 可选断点续传起始字节偏移（已落盘的字节数） */
+  resumeOffset?: number;
 };
 
 /**
@@ -81,6 +85,7 @@ type Outgoing = {
   id: string;
   attempt: string;
   ready: boolean;
+  resumeOffset: number;
   acknowledged: number;
   complete: boolean;
   error?: string;
@@ -445,7 +450,11 @@ export class RtcManager {
       }
       const outgoing = link.outgoing;
       if (outgoing && msg?.id === outgoing.id && msg.attempt === outgoing.attempt) {
-        if (msg.k === 'ready') outgoing.ready = true;
+        if (msg.k === 'ready') {
+          outgoing.ready = true;
+          const off = Number(msg.offset);
+          if (Number.isFinite(off) && off > 0) outgoing.resumeOffset = Math.floor(off);
+        }
         else if (msg.k === 'ack') outgoing.acknowledged = Math.max(outgoing.acknowledged, Number(msg.received) || 0);
         else if (msg.k === 'complete') outgoing.complete = true;
         else if (msg.k === 'abort') outgoing.error = String(msg.reason || '接收方无法接收文件').slice(0, 200);
@@ -474,10 +483,15 @@ export class RtcManager {
         link.recv = recv;
         const fields = { direction: 'in', peer: link.peerId, transfer: meta.id, attempt, mode: link.mode, bytes: meta.size, flow };
         diagnostic('transfer.start', fields);
-        void recv.writer.then(() => {
+        void recv.writer.then((writer) => {
           if (flow && link.recv === recv && link.dc?.readyState === 'open') {
-            link.dc.send(JSON.stringify({ k: 'ready', id: meta.id, attempt }));
-            diagnostic('transfer.ready', fields);
+            const offset = writer.resumeOffset && writer.resumeOffset > 0 && writer.resumeOffset < meta.size ? writer.resumeOffset : 0;
+            if (offset > 0) {
+              recv.received = offset;
+              recv.written = offset;
+            }
+            link.dc.send(JSON.stringify({ k: 'ready', id: meta.id, attempt, ...(offset > 0 ? { offset } : {}) }));
+            diagnostic('transfer.ready', { ...fields, resumeOffset: offset || undefined });
           }
         }).catch((err) => this.failReceive(link, recv, errorText(err, '无法准备接收文件'), 'prepare-writer'));
       } else if (msg?.k === 'done' && link.recv) {
@@ -724,7 +738,7 @@ export class RtcManager {
   private async sendOne(link: FileLink, task: Task): Promise<void> {
     const dc = link.dc;
     if (!dc || dc.readyState !== 'open') throw new Error('link-closed');
-    const outgoing: Outgoing = { id: task.id, attempt: randomId(16), ready: false, acknowledged: 0, complete: false, waiters: new Set() };
+    const outgoing: Outgoing = { id: task.id, attempt: randomId(16), ready: false, resumeOffset: 0, acknowledged: 0, complete: false, waiters: new Set() };
     link.outgoing = outgoing;
     const fields = { direction: 'out', peer: link.peerId, transfer: task.id, attempt: outgoing.attempt, mode: link.mode, bytes: task.file.size };
     let stage = 'metadata';
@@ -746,9 +760,16 @@ export class RtcManager {
         throw new Error('接收方客户端版本过旧，请双方更新后重试大文件');
       }
 
-      let lastAck = 0;
+      const resumeFrom = flow ? Math.min(outgoing.resumeOffset, total) : 0;
+      sent = resumeFrom;
+      let lastAck = resumeFrom;
+      if (resumeFrom > 0) {
+        outgoing.acknowledged = Math.max(outgoing.acknowledged, resumeFrom);
+        task.onProgress?.(sent, total);
+      }
       stage = 'stream';
-      const reader = task.file.stream().getReader();
+      const source = resumeFrom > 0 ? task.file.slice(resumeFrom) : task.file;
+      const reader = source.stream().getReader();
       try {
         while (true) {
           const { done, value } = await reader.read();

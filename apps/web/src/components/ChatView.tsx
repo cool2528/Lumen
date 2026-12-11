@@ -580,6 +580,10 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
 
       {nativePairOpen && (
         <NativePairSheet
+          peers={others}
+          incomingSignal={lumen.nativeSignal}
+          onSendSignal={lumen.sendNativeSignal}
+          onConsumeSignal={lumen.clearNativeSignal}
           onClose={() => setNativePairOpen(false)}
           onPaired={(result: any) => {
             const parseCand = (s: unknown) => {
