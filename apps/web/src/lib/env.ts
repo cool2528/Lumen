@@ -52,8 +52,8 @@ function installTauriShim(): void {
     receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
     openSaved: (path: string, kind: string) => call('open_saved', { path, kind }),
     nativeP2pStatus: () => call('native_p2p_status'),
-    nativeP2pStunTest: () => call('native_p2p_stun_test'),
-    nativeManualStart: (role: string) => call('native_p2p_manual_start', { role }),
+    nativeP2pStunTest: (stunServer?: string) => call('native_p2p_stun_test', { stunServer }),
+    nativeManualStart: (role: string, config?: unknown) => call('native_p2p_manual_start', { role, config }),
     nativeManualSubmit: (code: string) => call('native_p2p_manual_submit', { code }),
     nativeManualCancel: () => call('native_p2p_manual_cancel'),
     onNativeEvent: (callback: (payload: any) => void) => {

@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { loadNativeConfig, saveNativeConfig, toManualPayload, type NativeConfig } from '../lib/nativeConfig';
 import { IconCheck, IconCopy, IconX } from './icons';
+
+const PRESET_HINTS: Record<string, string> = {
+  custom: 'STUN 负责打洞探测与映射，TURN 在直连失败时中继兜底（需先有可达的 TURN 服务端）。',
+  'manual-noserver': 'Cloudflare 单点 STUN、无预测、无中继——与手动码模式的默认行为一致，下方字段已锁定。',
+};
 
 type Props = {
   onClose: () => void;
@@ -24,7 +30,9 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [config, setConfig] = useState<NativeConfig>(() => loadNativeConfig());
   const startedRef = useRef(false);
+  const setCfg = (patch: Partial<NativeConfig>) => setConfig((c) => ({ ...c, ...patch }));
 
   useEffect(() => {
     const api = window.lumenDesktop;
@@ -75,7 +83,9 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
     setLogLines([]);
     setPhase(role === 'offer' ? 'waiting-code' : 'waiting-paste');
     try {
-      await api.nativeManualStart(role);
+      const payload = toManualPayload(config);
+      saveNativeConfig(config);
+      await api.nativeManualStart(role, payload);
       startedRef.current = true;
     } catch (err) {
       startedRef.current = false;
@@ -152,6 +162,121 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
             <p className="field-hint" style={{ marginTop: 8 }}>
               {role === 'offer' ? '先生成连接码私下发给对方，等对方回发回应码后再粘贴回来。' : '把对方发来的完整连接码粘贴到下方，生成回应码再发回去。'}
             </p>
+          </section>
+
+          <section className="set-section">
+            <h3>打洞与中继配置</h3>
+            <label className="field">
+              <span className="field-label">预置方案</span>
+              <select className="input" value={config.preset} disabled={active} onChange={(e) => setCfg({ preset: e.target.value })}>
+                <option value="custom">自定义（手动配置下方参数）</option>
+                <option value="manual-noserver">manual-noserver · 手动码 + Cloudflare STUN</option>
+                <option value="free-direct" disabled>free-direct · 信令模式专用</option>
+                <option value="free-direct-norelay" disabled>free-direct-norelay · 信令模式专用</option>
+                <option value="privacy-own" disabled>privacy-own · 信令模式专用</option>
+                <option value="relay-required" disabled>relay-required · 信令模式专用</option>
+                <option value="aggressive-punch" disabled>aggressive-punch · 信令模式专用</option>
+                <option value="public-beta" disabled>public-beta · 信令模式专用</option>
+                <option value="lan-only" disabled>lan-only · 信令模式专用</option>
+              </select>
+              <span className="field-hint">{PRESET_HINTS[config.preset] || '预置参数由所选方案决定；手动配对包含的方案外，其余预置要在信令模式下使用。'}</span>
+            </label>
+
+            <fieldset className="set-fieldset" disabled={active || config.preset === 'manual-noserver'} style={{ marginTop: 14 }}>
+              <label className="field">
+                <span className="field-label">STUN 服务器（每行一个，最多 8 个）</span>
+                <textarea
+                  className="input native-code"
+                  value={config.stunText}
+                  onChange={(e) => setCfg({ stunText: e.target.value })}
+                  placeholder={'stun.cloudflare.com:3478\nstun.l.google.com:19302'}
+                  rows={3}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+                <span className="field-hint">用于获取公网映射地址（打洞探测）。自检时取第一行。</span>
+              </label>
+
+              <label className="field">
+                <span className="field-label">TURN 中继服务器（可选，每行一个）</span>
+                <textarea
+                  className="input native-code"
+                  value={config.turnText}
+                  onChange={(e) => setCfg({ turnText: e.target.value })}
+                  placeholder="turn.example.com:3478"
+                  rows={2}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+                <span className="field-hint">直连打不通时改走中继，前提是 TURN 服务端对双方可达。打开强制中继后只用中继候选。</span>
+              </label>
+
+              <div className="native-grid">
+                <label className="field">
+                  <span className="field-label">TURN 用户名</span>
+                  <input className="input" value={config.turnUser} onChange={(e) => setCfg({ turnUser: e.target.value })} placeholder="可选" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+                </label>
+                <label className="field">
+                  <span className="field-label">TURN 密码</span>
+                  <input className="input" type="password" value={config.turnPass} onChange={(e) => setCfg({ turnPass: e.target.value })} placeholder="可选" autoComplete="off" />
+                </label>
+              </div>
+
+              <label className="set-switch-row">
+                <span>强制中继（relay-only）<small>只允许中继候选配对，禁用直连与预测</small></span>
+                <span className="switch">
+                  <input type="checkbox" checked={config.relayOnly} onChange={(e) => setCfg({ relayOnly: e.target.checked })} />
+                </span>
+              </label>
+
+              <label className="field">
+                <span className="field-label">ICE 模式</span>
+                <span className="seg-control" role="group" aria-label="ICE 模式">
+                  <button type="button" className={config.mode === 'lite' ? 'active' : ''} onClick={() => setCfg({ mode: 'lite' })} aria-pressed={config.mode === 'lite'}>lite（普通 ICE）</button>
+                  <button type="button" className={config.mode === 'full' ? 'active' : ''} onClick={() => setCfg({ mode: 'full' })} aria-pressed={config.mode === 'full'}>full（采样 + 预测）</button>
+                </span>
+                <span className="field-hint">full 会用同 socket 向多个 STUN 采样并做受限端口预测，至少需要 3 个 STUN 端点；手动配对通常用 lite。</span>
+              </label>
+
+              {config.mode === 'full' && (
+                <div className="native-grid">
+                  <label className="field">
+                    <span className="field-label">线性预测预算（1-50）</span>
+                    <input className="input" type="number" min={1} max={50} value={config.linearBudget} onChange={(e) => setCfg({ linearBudget: e.target.value })} placeholder="默认" />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">随机预测预算（1-100）</span>
+                    <input className="input" type="number" min={1} max={100} value={config.randomBudget} onChange={(e) => setCfg({ randomBudget: e.target.value })} placeholder="默认" />
+                  </label>
+                </div>
+              )}
+
+              <label className="field">
+                <span className="field-label">绑定地址（可选）</span>
+                <input className="input" value={config.bind} onChange={(e) => setCfg({ bind: e.target.value })} placeholder="留空自动（0.0.0.0）；双栈填 ::" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+              </label>
+
+              <div className="native-grid">
+                <label className="field">
+                  <span className="field-label">配对等待（秒）</span>
+                  <input className="input" type="number" min={15} max={1800} value={config.pairingTimeout} onChange={(e) => setCfg({ pairingTimeout: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span className="field-label">候选收集（秒）</span>
+                  <input className="input" type="number" min={1} max={60} value={config.gatherTimeout} onChange={(e) => setCfg({ gatherTimeout: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span className="field-label">连接窗口（秒）</span>
+                  <input className="input" type="number" min={3} max={300} value={config.timeout} onChange={(e) => setCfg({ timeout: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span className="field-label">加密回显轮数（仅发起方）</span>
+                  <input className="input" type="number" min={1} max={1000} value={config.rounds} onChange={(e) => setCfg({ rounds: e.target.value })} />
+                </label>
+              </div>
+            </fieldset>
           </section>
 
           {!active && phase !== 'done' && (

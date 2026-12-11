@@ -1,5 +1,6 @@
 /** 一键网络自检：服务器延迟 + ICE 收集到的映射端点与候选构成，结果供链路面板展示。 */
 import { ORIGIN } from './env';
+import { loadNativeConfig, parseServers } from './nativeConfig';
 
 export type SelfTestResult = {
   /** 到当前 Lumen 服务的 /api/health 往返毫秒数，失败为 null */
@@ -99,9 +100,15 @@ export async function runNetworkSelfTest(): Promise<SelfTestResult> {
 export async function nativeSelfTest(): Promise<SelfTestResult | null> {
   const api = window.lumenDesktop;
   if (!api?.nativeP2pStunTest) return null;
+  let stunServer: string | undefined;
+  try {
+    stunServer = parseServers(loadNativeConfig().stunText, 'STUN')[0];
+  } catch {
+    stunServer = undefined;
+  }
   const [latencyMs, native] = await Promise.all([
     measureLatency(),
-    api.nativeP2pStunTest().catch(() => null),
+    api.nativeP2pStunTest(stunServer).catch(() => null),
   ]);
   if (!native || native.status !== 'PASS') return null;
   const mappings: any[] = Array.isArray(native.mappings) ? native.mappings : [];

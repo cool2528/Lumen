@@ -1303,14 +1303,18 @@ async fn native_p2p_status() -> Value {
 }
 
 #[tauri::command]
-async fn native_p2p_stun_test() -> Result<Value, String> {
+async fn native_p2p_stun_test(stun_server: Option<String>) -> Result<Value, String> {
     let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 LUMEN_NATIVE_P2P_BIN）".to_string())?;
     let result_path = std::env::temp_dir().join(format!("lumen-native-stun-{}.json", random_hex(6)));
     let result_arg = result_path.to_string_lossy().to_string();
+    let stun = match stun_server.filter(|s| !s.trim().is_empty()) {
+        Some(s) => validate_server_addr(&s)?,
+        None => "stun.cloudflare.com:3478".to_string(),
+    };
     let output = tokio::time::timeout(
         Duration::from_secs(25),
         tokio::process::Command::new(&bin)
-            .args(["--stun-test", "--stun", "stun.cloudflare.com:3478", "--timeout", "10", "--result", &result_arg])
+            .args(["--stun-test", "--stun", &stun, "--timeout", "10", "--result", &result_arg])
             .output(),
     )
     .await
@@ -1322,19 +1326,120 @@ async fn native_p2p_stun_test() -> Result<Value, String> {
     serde_json::from_str::<Value>(&text).map_err(|_| "NativeP2P 自检结果解析失败".to_string())
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ManualConfigInput {
+    preset: String,
+    stun_servers: Vec<String>,
+    turn_servers: Vec<String>,
+    turn_username: String,
+    turn_password: String,
+    relay_only: bool,
+    mode: String,
+    linear_budget: Option<u32>,
+    random_budget: Option<u32>,
+    bind: String,
+    pairing_timeout: u32,
+    gather_timeout: u32,
+    timeout: u32,
+    rounds: u32,
+}
+
+fn validate_server_addr(s: &str) -> Result<String, String> {
+    let t = s.trim();
+    let (host, port) = t.rsplit_once(':').ok_or_else(|| format!("服务器地址格式不正确（应为 host:port）: {s}"))?;
+    if host.is_empty() || port.parse::<u16>().map(|p| p == 0).unwrap_or(true) {
+        return Err(format!("服务器地址格式不正确（应为 host:port）: {s}"));
+    }
+    Ok(t.to_string())
+}
+
 #[tauri::command]
-async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role: String) -> Result<Value, String> {
+async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role: String, config: ManualConfigInput) -> Result<Value, String> {
     if role != "offer" && role != "answer" {
         return Err("无效的配对角色".into());
     }
     let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 LUMEN_NATIVE_P2P_BIN）".to_string())?;
     stop_native_session(&shared);
     let result_path = std::env::temp_dir().join(format!("lumen-native-manual-{}-{}.json", role, random_hex(6)));
-    let mut child = Command::new(&bin)
-        .args(["--manual", "--role", &role, "--stun", "stun.cloudflare.com:3478", "--result", &result_path.to_string_lossy()])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+
+    let mut args: Vec<String> = vec!["--manual".into(), "--role".into(), role.clone()];
+    // p2p_peer 手动模式拒绝 --preset（信令模式专用），manual-noserver 预置在手动模式下
+    // 等价于单 Cloudflare STUN + lite + 无 TURN/中继/预测，这里直接展开为等价参数。
+    let use_preset = config.preset == "manual-noserver";
+    if use_preset {
+        args.push("--stun".into());
+        args.push("stun.cloudflare.com:3478".into());
+    } else {
+        if config.stun_servers.len() > 8 {
+            return Err("STUN 服务器最多填写 8 个".into());
+        }
+        for s in &config.stun_servers {
+            args.push("--stun".into());
+            args.push(validate_server_addr(s)?);
+        }
+        for s in &config.turn_servers {
+            args.push("--turn".into());
+            args.push(validate_server_addr(s)?);
+        }
+        if !config.turn_servers.is_empty() && (config.turn_username.trim().is_empty() || config.turn_password.is_empty()) {
+            return Err("已填写 TURN 服务器时必须同时填写 TURN 用户名和密码".into());
+        }
+        if config.relay_only && config.turn_servers.is_empty() {
+            return Err("强制中继（relay-only）必须至少填写一个 TURN 服务器".into());
+        }
+        if config.relay_only {
+            args.push("--relay-only".into());
+        }
+        if config.mode == "full" {
+            args.push("--mode".into());
+            args.push("full".into());
+            if let Some(n) = config.linear_budget {
+                if !(1..=50).contains(&n) { return Err("线性预测预算应在 1..50".into()); }
+                args.push("--linear-budget".into());
+                args.push(n.to_string());
+            }
+            if let Some(n) = config.random_budget {
+                if !(1..=100).contains(&n) { return Err("随机预测预算应在 1..100".into()); }
+                args.push("--random-budget".into());
+                args.push(n.to_string());
+            }
+        }
+    }
+    if !config.bind.trim().is_empty() {
+        args.push("--bind".into());
+        args.push(config.bind.trim().to_string());
+    }
+    let pairing = if config.pairing_timeout == 0 { 600 } else { config.pairing_timeout };
+    let gather = if config.gather_timeout == 0 { 30 } else { config.gather_timeout };
+    let timeout = if config.timeout == 0 { 60 } else { config.timeout };
+    if !(15..=1800).contains(&pairing) { return Err("配对等待时间应在 15..1800 秒".into()); }
+    if !(1..=60).contains(&gather) { return Err("收集候选时间应在 1..60 秒".into()); }
+    if !(3..=300).contains(&timeout) { return Err("连接/数据窗口应在 3..300 秒".into()); }
+    args.push("--pairing-timeout".into());
+    args.push(pairing.to_string());
+    args.push("--gather-timeout".into());
+    args.push(gather.to_string());
+    args.push("--timeout".into());
+    args.push(timeout.to_string());
+    if role == "offer" {
+        let rounds = if config.rounds == 0 { 5 } else { config.rounds };
+        if !(1..=1000).contains(&rounds) { return Err("回显轮数应在 1..1000".into()); }
+        args.push("--rounds".into());
+        args.push(rounds.to_string());
+    }
+    args.push("--result".into());
+    args.push(result_path.to_string_lossy().to_string());
+
+    let mut command = Command::new(&bin);
+    command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if !config.turn_username.trim().is_empty() {
+        command.env("P2P_TURN_USER", config.turn_username.trim());
+    }
+    if !config.turn_password.is_empty() {
+        command.env("P2P_TURN_PASS", &config.turn_password);
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("NativeP2P 组件启动失败: {e}"))?;
     let stdin = child.stdin.take();

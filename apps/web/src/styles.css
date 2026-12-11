@@ -1843,6 +1843,8 @@ button.link-row-main:hover .link-name { color: var(--accent); }
   word-break: break-all;
 }
 
+.native-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
 .mobile-only { display: none; }
 
 /* ══════════════ 大屏适配 ══════════════ */
