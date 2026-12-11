@@ -1254,22 +1254,43 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
 }
 
 #[tauri::command]
-async fn receive_start(shared: State<'_, Shared>, id: String, size: i64) -> Result<String, String> {
+async fn receive_start(shared: State<'_, Shared>, id: String, size: i64) -> Result<Value, String> {
     if size < 0 || id.is_empty() {
         return Err("无效的接收文件信息".into());
     }
     std::fs::create_dir_all(&shared.incoming_session_dir).map_err(|e| e.to_string())?;
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
     let token = random_hex(16);
-    let temp = shared.incoming_session_dir.join(format!("{token}.part"));
-    let file = tokio::fs::File::create(&temp).await.map_err(|e| e.to_string())?;
+    let temp = if safe_id.is_empty() {
+        shared.incoming_session_dir.join(format!("{token}.part"))
+    } else {
+        shared.incoming_session_dir.join(format!("resume-{safe_id}.part"))
+    };
+    let target_size = size as u64;
+    let existing_len = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
+    let (file, written) = if !safe_id.is_empty() && existing_len > 0 && existing_len < target_size {
+        let f = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&temp)
+            .await
+            .map_err(|e| e.to_string())?;
+        (f, existing_len)
+    } else {
+        let f = tokio::fs::File::create(&temp).await.map_err(|e| e.to_string())?;
+        (f, 0)
+    };
     shared.incoming.lock().await.insert(token.clone(), Incoming {
         file: Some(file),
         temp,
-        size: size as u64,
-        written: 0,
+        size: target_size,
+        written,
         complete: false,
     });
-    Ok(token)
+    Ok(json!({ "token": token, "offset": written }))
 }
 
 #[tauri::command]
@@ -1315,10 +1336,12 @@ async fn receive_finish(shared: State<'_, Shared>, token: String) -> Result<(), 
 }
 
 #[tauri::command]
-async fn receive_discard(shared: State<'_, Shared>, token: String) -> Result<(), String> {
+async fn receive_discard(shared: State<'_, Shared>, token: String, keep_part: Option<bool>) -> Result<(), String> {
     if let Some(entry) = shared.incoming.lock().await.remove(&token) {
         drop(entry.file);
-        let _ = std::fs::remove_file(&entry.temp);
+        if !keep_part.unwrap_or(false) {
+            let _ = std::fs::remove_file(&entry.temp);
+        }
     }
     Ok(())
 }
@@ -1952,7 +1975,14 @@ fn main() {
                     }
                 });
             if let Some(icon) = icon {
-                tray = tray.icon(icon);
+                #[cfg(target_os = "macos")]
+                {
+                    tray = tray.icon_templated(icon);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    tray = tray.icon(icon);
+                }
             }
             tray.build(app)?;
 
