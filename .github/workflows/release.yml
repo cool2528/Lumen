@@ -71,9 +71,7 @@ jobs:
           - os: macos-latest
             platform: macos
             expected: '.dmg'
-            files: |
-              release/*.dmg
-              release/*.tar.gz
+            files: release/*.dmg
           - os: ubuntu-latest
             platform: linux
             expected: '.AppImage,.deb'
@@ -209,7 +207,6 @@ jobs:
           files: |
             release/*.exe
             release/*.dmg
-            release/*.tar.gz
             release/*.AppImage
             release/*.deb
             release/*.apk
