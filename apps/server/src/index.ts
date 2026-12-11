@@ -106,6 +106,12 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
 
   // 上传（中转）
   if (pathname === '/api/upload' && req.method === 'POST') {
+    const clientIp = req.socket.remoteAddress || 'unknown';
+    const retryAfter = checkUploadRateLimit(clientIp);
+    if (retryAfter > 0) {
+      res.setHeader('retry-after', String(retryAfter));
+      return json(res, 429, { error: 'rate-limited', retryAfter });
+    }
     const rawName =
       url.searchParams.get('name') ||
       (req.headers['x-lumen-name'] as string) ||
@@ -392,6 +398,28 @@ const heartbeat = setInterval(() => {
   }
 }, 20_000);
 heartbeat.unref?.();
+
+const UPLOAD_RATE_WINDOW_MS = 60_000;
+const UPLOAD_RATE_MAX = 30;
+const uploadRateMap = new Map<string, number[]>();
+
+function checkUploadRateLimit(ip: string): number {
+  const now = Date.now();
+  const cutoff = now - UPLOAD_RATE_WINDOW_MS;
+  const list = (uploadRateMap.get(ip) || []).filter((ts) => ts > cutoff);
+  if (list.length >= UPLOAD_RATE_MAX) {
+    uploadRateMap.set(ip, list);
+    return Math.max(1, Math.ceil((list[0] + UPLOAD_RATE_WINDOW_MS - now) / 1000));
+  }
+  list.push(now);
+  uploadRateMap.set(ip, list);
+  if (uploadRateMap.size > 1000) {
+    for (const [k, v] of uploadRateMap) {
+      if (!v.some((ts) => ts > cutoff)) uploadRateMap.delete(k);
+    }
+  }
+  return 0;
+}
 
 // 定期清理过期中转文件（每小时一次）
 const relaySweeper = setInterval(() => {
