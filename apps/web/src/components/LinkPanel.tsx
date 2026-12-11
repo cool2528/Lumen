@@ -136,7 +136,7 @@ export default function LinkPanel({ me, peers, links, linkDetails, modeLabel, on
 
       <footer className="engine-row" title="当前传输引擎">
         <IconShield width={15} height={15} />
-        <span>{nativeDetail?.engine === 'native' ? 'NativeP2P 已连接' : '浏览器 WebRTC'}</span>
+        <span>{nativeDetail?.engine === 'native' ? 'NativeP2P 连通性已验证' : '浏览器 WebRTC'}</span>
         <span className="engine-mode">{online ? modeLabel : '连接中…'}</span>
       </footer>
     </section>

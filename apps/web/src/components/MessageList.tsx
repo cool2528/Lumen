@@ -82,6 +82,7 @@ type Props = {
   onCopyInvite?: () => void;
   onOpenQr?: () => void;
   onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
+  onBlobSaved?: (fileId: string) => void;
   /** 搜索关键词与当前命中的消息 id（由 ChatView 搜索条驱动） */
   highlightQuery?: string;
   highlightId?: string;
@@ -103,6 +104,7 @@ export default function MessageList({
   onCopyInvite,
   onOpenQr,
   onOpenSaved,
+  onBlobSaved,
   highlightQuery = '',
   highlightId,
   room,
@@ -121,7 +123,18 @@ export default function MessageList({
     const el = scroller.current;
     if (!el) return;
     if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages, transfers]);
+  }, [messages.length]);
+
+  const showDayAt = useMemo(() => {
+    let lastRealDay = '';
+    return messages.map((m) => {
+      if (m.kind === 'system') return false;
+      const day = new Date(m.ts).toDateString();
+      const show = day !== lastRealDay;
+      lastRealDay = day;
+      return show;
+    });
+  }, [messages]);
 
   // 搜索跳转：定位到当前命中消息
   useEffect(() => {
@@ -197,12 +210,10 @@ export default function MessageList({
           {messages.map((m, i) => {
             const prev = messages[i - 1];
             const showMeta = !prev || prev.from !== m.from || m.ts - prev.ts > 3 * 60 * 1000;
-            // 日期行按真实消息计：系统行不参与判定，否则首条消息会被同日的系统行吞掉日期行
-            const prevReal = messages.slice(0, i).reverse().find((x) => x.kind !== 'system');
-            const showDay = !prevReal || new Date(prevReal.ts).toDateString() !== new Date(m.ts).toDateString();
+            const showDay = showDayAt[i];
             return (
               <div className="msg-group" key={m.id}>
-                {showDay && m.kind !== 'system' && <div className="day-row">{dayLabel(m.ts)}</div>}
+                {showDay && <div className="day-row">{dayLabel(m.ts)}</div>}
                 <Row
                   record={m}
                   mine={!!me && m.from === me.id}
@@ -218,6 +229,7 @@ export default function MessageList({
                   onDownload={onDownload}
                   onCancel={onCancelTransfer}
                   onOpenSaved={onOpenSaved}
+                  onBlobSaved={onBlobSaved}
                   highlightQuery={highlightQuery}
                   highlightCurrent={m.id === highlightId}
                 />
@@ -291,6 +303,7 @@ function Row({
   onDownload,
   onCancel,
   onOpenSaved,
+  onBlobSaved,
   highlightQuery,
   highlightCurrent,
 }: {
@@ -308,6 +321,7 @@ function Row({
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   onCancel?: (id: string) => void;
   onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
+  onBlobSaved?: (fileId: string) => void;
   highlightQuery?: string;
   highlightCurrent?: boolean;
 }) {
@@ -353,6 +367,7 @@ function Row({
             onOpenVideo={onOpenVideo}
             onCancel={onCancel}
             onOpenSaved={onOpenSaved}
+            onBlobSaved={onBlobSaved}
             highlightQuery={highlightQuery}
             highlightCurrent={highlightCurrent}
           />
@@ -383,6 +398,7 @@ function FileCard({
   onOpenVideo,
   onCancel,
   onOpenSaved,
+  onBlobSaved,
   highlightQuery,
   highlightCurrent,
 }: {
@@ -399,9 +415,11 @@ function FileCard({
   onOpenVideo: (url: string) => void;
   onCancel?: (id: string) => void;
   onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
+  onBlobSaved?: (fileId: string) => void;
   highlightQuery?: string;
   highlightCurrent?: boolean;
 }) {
+  const [blobSaved, setBlobSaved] = useState(false);
   const kind = fileKindOf(file.name, file.mime || '');
   const KindIcon = FILE_KIND_ICON[kind];
   const status = transfer?.status || (file.mode === 'relay' ? 'done' : 'pending');
@@ -448,8 +466,19 @@ function FileCard({
         <div className="filecard-meta">
           <span>{formatBytes(file.size)}</span>
           <span className="dot-sep">·</span>
-          <span className="mode-tag">
-            {mode === 'p2p' ? 'P2P 直连' : mode === 'live' ? liveLabel : mode === 'relay' ? '中转' : '内嵌'}
+          <span
+            className="mode-tag"
+            title={
+              mode === 'p2p'
+                ? '端到端直连传输，文件不经过服务器'
+                : mode === 'relay'
+                  ? '经服务端临时中转，24 小时后自动销毁'
+                  : mode === 'live'
+                    ? '双方在线实时转发，不落盘云端'
+                    : '小文件直接内嵌在消息中'
+            }
+          >
+            {mode === 'p2p' ? 'P2P 直连' : mode === 'live' ? liveLabel : mode === 'relay' ? '中转 · 24h销毁' : '内嵌'}
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
@@ -475,10 +504,10 @@ function FileCard({
         )}
 
         {download?.status === 'starting' && <div className="filecard-wait">请选择保存位置…</div>}
-        {download?.status === 'done' && (
+        {(download?.status === 'done' || blobSaved) && (
           <div className="filecard-saved">
             {IS_DESKTOP_APP ? '已保存' : '已开始保存'}
-            {download.path && onOpenSaved && (
+            {download?.path && onOpenSaved && (
               <>
                 <button type="button" className="link-btn" onClick={() => onOpenSaved(download.path!, 'file')}>打开文件</button>
                 <button type="button" className="link-btn" onClick={() => onOpenSaved(download.path!, 'folder')}>打开文件夹</button>
@@ -487,7 +516,7 @@ function FileCard({
           </div>
         )}
         {download?.status === 'failed' && <div className="filecard-err">下载失败：{download.error}</div>}
-        {status === 'done' && !mine && (transfer?.diskToken || transfer?.blobUrl) && !download && (
+        {status === 'done' && !mine && (transfer?.diskToken || transfer?.blobUrl) && !download && !blobSaved && (
           <div className="filecard-wait">已接收，请点击保存</div>
         )}
 
@@ -522,7 +551,17 @@ function FileCard({
       {downloadActive ? (
         <div className="filecard-btn" title="正在下载"><IconSpinner width={18} height={18} /></div>
       ) : canDownload && transfer?.blobUrl ? (
-        <a className="filecard-btn" href={transfer.blobUrl} download={file.name} title="保存文件" aria-label={`保存 ${file.name}`}>
+        <a
+          className="filecard-btn"
+          href={transfer.blobUrl}
+          download={file.name}
+          title="保存文件"
+          aria-label={`保存 ${file.name}`}
+          onClick={() => {
+            setBlobSaved(true);
+            onBlobSaved?.(file.id);
+          }}
+        >
           <IconDownload width={18} height={18} />
         </a>
       ) : canDownload ? (

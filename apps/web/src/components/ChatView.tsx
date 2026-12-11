@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatBytes } from '@lumen/shared';
 import type { useLumen } from '../lib/useLumen';
 import type { SharedPayload } from '../App';
 import type { Theme } from '../lib/theme';
 import { IS_DESKTOP_APP, PLATFORM_LABEL, inviteUrl } from '../lib/env';
 import { fetchInfo } from '../lib/relay';
+import { extractDroppedFiles } from '../lib/dropFiles';
 import MessageList from './MessageList';
 import Composer from './Composer';
 import QrSheet from './QrSheet';
@@ -15,7 +16,7 @@ import { nativeSelfTest, runNetworkSelfTest, type SelfTestResult } from '../lib/
 import type { LinkDetailInfo } from '../lib/useLumen';
 import NativePairSheet from './NativePairSheet';
 import SettingsSheet from './SettingsSheet';
-import { IconArrowLeft, IconBolt, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconQr, IconSearch, IconSettings, IconSpinner, IconUsers, IconX, PlatformIcon } from './icons';
+import { IconArrowLeft, IconBolt, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconQr, IconSearch, IconSettings, IconShield, IconSpinner, IconUsers, IconX, PlatformIcon } from './icons';
 
 type Lumen = ReturnType<typeof useLumen>;
 
@@ -41,6 +42,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   const [nativeDetail, setNativeDetail] = useState<LinkDetailInfo | null>(null);
   const roomSettings = useConnectionSettings();
   const [membersOpen, setMembersOpen] = useState(false);
+  const [linkDrawerOpen, setLinkDrawerOpen] = useState(false);
+  const [savedBlobIds, setSavedBlobIds] = useState<Set<string>>(() => new Set());
   const [dragOver, setDragOver] = useState(false);
   const [dragFiles, setDragFiles] = useState<Array<{ name: string; size: number }> | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
@@ -50,7 +53,9 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
     void fetchInfo().then((i) => setServiceMode(i?.mode === 'cloud' ? 'cloud' : i?.mode === 'lan' ? 'lan' : 'unknown'));
   }, []);
 
-  /* 桌面端拖拽上传 */
+  /* 桌面端拖拽上传：仅依赖稳定的 sendFiles，避免每 100ms 进度更新重绑监听导致遮罩闪烁 */
+  const sendFilesRef = useRef(lumen.sendFiles);
+  sendFilesRef.current = lumen.sendFiles;
   useEffect(() => {
     let depth = 0;
     const onEnter = (e: DragEvent) => {
@@ -74,9 +79,11 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       depth = 0;
       setDragOver(false);
       setDragFiles(null);
-      if (!e.dataTransfer?.files?.length) return;
+      if (!e.dataTransfer?.types?.includes('Files')) return;
       e.preventDefault();
-      void lumen.sendFiles(e.dataTransfer.files);
+      void extractDroppedFiles(e.dataTransfer).then((files) => {
+        if (files.length) void sendFilesRef.current(files);
+      });
     };
     window.addEventListener('dragenter', onEnter);
     window.addEventListener('dragleave', onLeave);
@@ -88,9 +95,42 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       window.removeEventListener('dragover', onOver);
       window.removeEventListener('drop', onDrop);
     };
-  }, [lumen]);
+  }, []);
 
   const others = useMemo(() => lumen.peers.filter((p) => p.id !== lumen.me?.id), [lumen.peers, lumen.me]);
+  const unsavedBlobCount = useMemo(() => {
+    if (IS_DESKTOP_APP) return 0;
+    return Object.values(lumen.transfers).filter(
+      (t) => t.dir === 'in' && t.status === 'done' && !!t.blobUrl && !savedBlobIds.has(t.id) && !lumen.downloads[t.id],
+    ).length;
+  }, [lumen.transfers, lumen.downloads, savedBlobIds]);
+
+  useEffect(() => {
+    if (unsavedBlobCount <= 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [unsavedBlobCount]);
+
+  const handleLeave = () => {
+    if (unsavedBlobCount > 0) {
+      const ok = window.confirm(`还有 ${unsavedBlobCount} 个已接收文件尚未保存，离开房间后将丢失，确定离开吗？`);
+      if (!ok) return;
+    }
+    lumen.disconnect();
+  };
+
+  const markBlobSaved = (fileId: string) => {
+    setSavedBlobIds((prev) => {
+      if (prev.has(fileId)) return prev;
+      const next = new Set(prev);
+      next.add(fileId);
+      return next;
+    });
+  };
   const typing = useMemo(
     () => lumen.typingPeers.map((id) => lumen.peers.find((p) => p.id === id)).filter(Boolean) as any[],
     [lumen.typingPeers, lumen.peers],
@@ -256,7 +296,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
 
       <div className="chat-main">
         <header className="top">
-          <button className="round-btn top-leave" onClick={lumen.disconnect} aria-label="离开房间" title="离开房间">
+          <button className="round-btn top-leave" onClick={handleLeave} aria-label="离开房间" title="离开房间">
             <IconArrowLeft />
           </button>
 
@@ -286,7 +326,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                     <span className="status-pill">服务端通道</span>
                   )}
                   {IS_DESKTOP_APP ? (
-                    <button className={`status-pill ${mode}`} onClick={lumen.disconnect} title="离开房间并切换连接方式" aria-label={`当前${modeLabel}，切换连接方式`}>
+                    <button className={`status-pill ${mode}`} onClick={handleLeave} title="离开房间并切换连接方式" aria-label={`当前${modeLabel}，切换连接方式`}>
                       {modeLabel} ▾
                     </button>
                   ) : (
@@ -301,6 +341,16 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
               )}
             </div>
           </div>
+
+          <button
+            className={`round-btn top-members${linkDrawerOpen ? ' active' : ''}`}
+            onClick={() => setLinkDrawerOpen((v) => !v)}
+            aria-label="链路与传输"
+            title="链路与传输"
+            aria-expanded={linkDrawerOpen}
+          >
+            <IconBolt width={18} height={18} />
+          </button>
 
           <button
             className="round-btn top-members"
@@ -326,6 +376,17 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
             aria-expanded={searchOpen}
           >
             <IconSearch />
+          </button>
+
+          <button
+            className={`round-btn${lumen.locked ? ' active' : ''}`}
+            onClick={lumen.toggleLock}
+            disabled={!online}
+            aria-label={lumen.locked ? '解锁房间' : '锁定房间'}
+            title={lumen.locked ? '房间已锁定（点击解锁）' : '锁定房间，禁止新成员加入'}
+            aria-pressed={lumen.locked}
+          >
+            <IconShield width={18} height={18} />
           </button>
 
           <button className="round-btn top-qr" onClick={() => setQrOpen(true)} aria-label="二维码" title="邀请二维码">
@@ -422,6 +483,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           onCopyInvite={() => void copyInvite()}
           onOpenQr={() => setQrOpen(true)}
           onOpenSaved={(path, kind) => void openSaved(path, kind)}
+          onBlobSaved={markBlobSaved}
           highlightQuery={searchOpen ? query : ''}
           highlightId={currentMatchId}
           room={lumen.room}
@@ -454,6 +516,67 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       </div>
 
       <QrSheet open={qrOpen} room={lumen.room} tailnet={lumen.tailnet} onClose={() => setQrOpen(false)} />
+
+      {linkDrawerOpen && (
+        <div className="sheet-mask" onClick={() => setLinkDrawerOpen(false)}>
+          <div className="sheet settings-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="链路与传输">
+            <div className="sheet-grab" />
+            <button className="sheet-close" onClick={() => setLinkDrawerOpen(false)} aria-label="关闭">
+              <IconX />
+            </button>
+            <h2>链路与传输</h2>
+            <div className="set-body">
+              <LinkPanel
+                me={lumen.me}
+                peers={lumen.peers}
+                links={lumen.links}
+                linkDetails={lumen.linkDetails}
+                nativeDetail={nativeDetail}
+                online={online}
+                modeLabel={modeLabel}
+                selfTestBusy={selfTestBusy}
+                selfTestResult={selfTestResult}
+                onSelfTest={() => void runSelfTest()}
+                onOpenNativePair={IS_DESKTOP_APP ? () => { setLinkDrawerOpen(false); setNativePairOpen(true); } : undefined}
+              />
+              {activeTransfers.length > 0 && (
+                <section className="side-transfers" aria-label="进行中的传输" style={{ marginTop: 12 }}>
+                  <h2>传输中 · {activeTransfers.length}</h2>
+                  <ul>
+                    {activeTransfers.slice(0, 8).map((t) => (
+                      <li key={t.id}>
+                        <button
+                          type="button"
+                          className="transfer-jump"
+                          onClick={() => {
+                            setLinkDrawerOpen(false);
+                            document.getElementById(`filecard-${t.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }}
+                        >
+                          <span className="transfer-name" title={t.name}>{t.name}</span>
+                          <span className="transfer-meta">
+                            {t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
+                            {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="round-btn transfer-cancel"
+                          onClick={() => lumen.cancelTransfer(t.id)}
+                          aria-label={`取消 ${t.name}`}
+                          title="取消传输"
+                        >
+                          <IconX width={14} height={14} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {nativePairOpen && (
         <NativePairSheet

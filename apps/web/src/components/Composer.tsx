@@ -67,12 +67,14 @@ export default function Composer({
 
   useEffect(resize, [text]);
 
-  /* 草稿按房间存：进入房间恢复、输入即存、发送后清空（见 submit） */
+  /* 草稿按房间存：进入房间恢复、输入即存、发送后清空（避免切换房间时旧文本覆盖新房间草稿） */
+  const loadedRoomRef = useRef(room);
   useEffect(() => {
+    loadedRoomRef.current = room;
     setText(getDraft(room));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room]);
   useEffect(() => {
+    if (loadedRoomRef.current !== room) return;
     setDraft(room, text);
   }, [room, text]);
 
@@ -213,8 +215,8 @@ export default function Composer({
         <button
           className="round-btn"
           onClick={() => fileRef.current?.click()}
-          disabled={!online || busy}
-          title="发送文件"
+          disabled={!online}
+          title={busy ? '文件发送中，可继续选择文件' : '发送文件'}
           aria-label="发送文件"
         >
           {busy ? <IconSpinner width={20} height={20} /> : <IconClip />}
@@ -223,7 +225,7 @@ export default function Composer({
         <button
           className="round-btn mobile-only"
           onClick={() => camRef.current?.click()}
-          disabled={!online || busy}
+          disabled={!online}
           title="拍照发送"
           aria-label="拍照发送"
         >
@@ -235,7 +237,7 @@ export default function Composer({
             type="button"
             className={`round-btn${emojiOpen ? ' active' : ''}`}
             onClick={() => setEmojiOpen((v) => !v)}
-            disabled={!online || busy}
+            disabled={!online}
             title="表情"
             aria-label="表情"
             aria-expanded={emojiOpen}
@@ -287,7 +289,7 @@ export default function Composer({
         <button
           className={`send-btn ${text.trim() || staged.length ? 'active' : ''}`}
           onClick={submit}
-          disabled={!online || busy || (!text.trim() && !staged.length)}
+          disabled={!online || (!text.trim() && !staged.length)}
           title="发送"
           aria-label="发送"
         >

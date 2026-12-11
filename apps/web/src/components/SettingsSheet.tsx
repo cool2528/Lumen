@@ -59,13 +59,30 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
   const save = async () => {
     setBusy(true);
     setError('');
+    const prev = DESKTOP_CONNECTION;
+    const connectionChanged = !prev
+      || prev.mode !== s.connectionMode
+      || prev.cloudUrl !== s.serverUrl.trim()
+      || prev.proxyMode !== s.proxyMode
+      || prev.proxyUrl !== s.proxyUrl.trim()
+      || (prev.forwardedPorts || '') !== s.forwardedPorts.trim()
+      || (prev.autoMapPorts ?? true) !== s.autoMapPorts;
     try {
       await s.apply();
-      onApplied?.();
+      if (connectionChanged) onApplied?.();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : '无法保存设置');
       setBusy(false);
+    }
+  };
+
+  const pickDownloadDir = async () => {
+    try {
+      const picked = await window.lumenDesktop?.pickDownloadDir?.();
+      if (picked) s.setDownloadDir(picked);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '无法选择下载目录');
     }
   };
 
@@ -78,7 +95,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
         </button>
 
         <h2>设置</h2>
-        <p className="sheet-sub">{inRoom ? '外观与提示音即时生效；连接设置保存后将返回入场页重新连接' : '连接服务器、代理与外观偏好'}</p>
+        <p className="sheet-sub">{inRoom ? '外观、提示音与自动保存即时生效；仅在修改服务器或代理时需要重连' : '连接服务器、代理、下载与外观偏好'}</p>
 
         <div className="set-body">
           <section className="set-section">
@@ -218,6 +235,41 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                 </section>
               )}
             </fieldset>
+          )}
+
+          {IS_DESKTOP_APP && (
+            <section className="set-section">
+              <h3>文件保存</h3>
+              <label className="set-switch-row">
+                <span>自动保存到下载目录<small>点击保存时不再反复弹系统窗口，重名自动编号</small></span>
+                <span className="switch">
+                  <input
+                    type="checkbox"
+                    checked={s.autoSave}
+                    onChange={(e) => s.setAutoSave(e.target.checked)}
+                  />
+                </span>
+              </label>
+              {s.autoSave && (
+                <div className="proxy-fields set-proxy-fields" style={{ marginTop: 10 }}>
+                  <label className="field">
+                    <span className="field-label">保存目录</span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="input"
+                        value={s.downloadDir}
+                        placeholder={DESKTOP_CONNECTION?.defaultDownloadDir || '默认系统下载目录'}
+                        onChange={(e) => s.setDownloadDir(e.target.value)}
+                      />
+                      <button type="button" className="btn ghost" onClick={() => void pickDownloadDir()} disabled={busy}>
+                        选择
+                      </button>
+                    </div>
+                    <span className="field-hint">留空则使用系统默认下载目录；已有同名文件时自动添加 (1)、(2) 编号，不会覆盖原文件。</span>
+                  </label>
+                </div>
+              )}
+            </section>
           )}
 
           {error && <div className="notice danger">{error}</div>}

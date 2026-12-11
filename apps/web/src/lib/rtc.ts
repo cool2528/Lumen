@@ -780,6 +780,7 @@ export class RtcManager {
           }
         }
       } finally {
+        if (sent < total) await reader.cancel?.().catch(() => {});
         reader.releaseLock?.();
       }
 

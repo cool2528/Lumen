@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { copyText } from '../lib/env';
 import { loadNativeConfig, saveNativeConfig, toManualPayload, type NativeConfig } from '../lib/nativeConfig';
 import { IconCheck, IconCopy, IconX } from './icons';
 
@@ -85,8 +86,8 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
     try {
       const payload = toManualPayload(config);
       saveNativeConfig(config);
-      await api.nativeManualStart(role, payload);
       startedRef.current = true;
+      await api.nativeManualStart(role, payload);
     } catch (err) {
       startedRef.current = false;
       setPhase('failed');
@@ -120,10 +121,12 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
 
   const copyCode = async () => {
     try {
-      await navigator.clipboard.writeText(codeOut);
+      await copyText(codeOut);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
-    } catch { /* ignore */ }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '复制失败，请手动全选复制');
+    }
   };
 
   return (
@@ -182,7 +185,11 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
               <span className="field-hint">{PRESET_HINTS[config.preset] || '预置参数由所选方案决定；手动配对包含的方案外，其余预置要在信令模式下使用。'}</span>
             </label>
 
-            <fieldset className="set-fieldset" disabled={active || config.preset === 'manual-noserver'} style={{ marginTop: 14 }}>
+            <details style={{ marginTop: 12 }}>
+              <summary className="field-label" style={{ cursor: 'pointer', userSelect: 'none' }}>
+                高级打洞配置（STUN / TURN / 预测与超时）
+              </summary>
+              <fieldset className="set-fieldset" disabled={active || config.preset === 'manual-noserver'} style={{ marginTop: 12 }}>
               <label className="field">
                 <span className="field-label">STUN 服务器（每行一个，最多 8 个）</span>
                 <textarea
@@ -276,7 +283,8 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
                   <input className="input" type="number" min={1} max={1000} value={config.rounds} onChange={(e) => setCfg({ rounds: e.target.value })} />
                 </label>
               </div>
-            </fieldset>
+              </fieldset>
+            </details>
           </section>
 
           {!active && phase !== 'done' && (
@@ -316,7 +324,13 @@ export default function NativePairSheet({ onClose, onPaired }: Props) {
           )}
 
           {phase === 'waiting-code' && <p className="field-hint">正在收集 ICE 候选，连接码生成后会显示在这里…</p>}
-          {phase === 'waiting-peer' && <p className="field-hint">已提交，正在等待对方上线并完成加密握手（双方程序都需保持运行）…</p>}
+          {phase === 'waiting-peer' && (
+            <p className="field-hint">
+              {role === 'answer' && codeOut
+                ? '已生成你的回应码：请先复制上方回应码发回给发起方，再保持窗口打开等待完成加密握手…'
+                : '已提交，正在等待对方上线并完成加密握手（双方程序都需保持运行）…'}
+            </p>
+          )}
 
           {phase === 'done' && result && (
             <section className="set-section">

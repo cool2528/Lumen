@@ -45,11 +45,12 @@ function installTauriShim(): void {
     receiveStart: (details: unknown) => call('receive_start', details as Record<string, unknown>),
     receiveWrite: (token: string, data: ArrayBuffer) => {
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as unknown as ArrayLike<number>);
-      return call('receive_write', { token, data: Array.from(bytes) });
+      return invoke<void>('receive_write', bytes, { headers: { 'x-lumen-token': token } });
     },
     receiveFinish: (token: string) => call('receive_finish', { token }),
     receiveDiscard: (token: string) => call('receive_discard', { token }),
     receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
+    pickDownloadDir: () => call<string | null>('pick_download_dir'),
     openSaved: (path: string, kind: string) => call('open_saved', { path, kind }),
     nativeP2pStatus: () => call('native_p2p_status'),
     nativeP2pStunTest: (stunServer?: string) => call('native_p2p_stun_test', { stunServer }),
@@ -57,14 +58,32 @@ function installTauriShim(): void {
     nativeManualSubmit: (code: string) => call('native_p2p_manual_submit', { code }),
     nativeManualCancel: () => call('native_p2p_manual_cancel'),
     onNativeEvent: (callback: (payload: any) => void) => {
+      let active = true;
       let unlisten: (() => void) | undefined;
-      void listen('native://event', (event) => callback(event.payload)).then((u) => { unlisten = u; }).catch(() => undefined);
-      return () => unlisten?.();
+      void listen('native://event', (event) => {
+        if (active) callback(event.payload);
+      }).then((u) => {
+        if (active) unlisten = u;
+        else u();
+      }).catch(() => undefined);
+      return () => {
+        active = false;
+        unlisten?.();
+      };
     },
     onDownloadProgress: (callback: (progress: unknown) => void) => {
+      let active = true;
       let unlisten: (() => void) | undefined;
-      void listen('lumen:download-progress', (event) => callback(event.payload)).then((u) => { unlisten = u; }).catch(() => undefined);
-      return () => unlisten?.();
+      void listen('lumen:download-progress', (event) => {
+        if (active) callback(event.payload);
+      }).then((u) => {
+        if (active) unlisten = u;
+        else u();
+      }).catch(() => undefined);
+      return () => {
+        active = false;
+        unlisten?.();
+      };
     },
     setThemePreference: (theme: string) => {
       void call('set_theme_pref', { theme }).catch(() => undefined);
@@ -88,16 +107,24 @@ function installTauriShim(): void {
       close: () => { void getCurrentWindow().close().catch(() => undefined); },
       isMaximized: () => getCurrentWindow().isMaximized(),
       onMaximizedChange: (callback: (maximized: boolean) => void) => {
+        let active = true;
         let unlisten: (() => void) | undefined;
         const win = getCurrentWindow();
         void win.onResized(async () => {
+          if (!active) return;
           try {
             callback(await win.isMaximized());
           } catch {
             /* ignore */
           }
-        }).then((u) => { unlisten = u; }).catch(() => undefined);
-        return () => unlisten?.();
+        }).then((u) => {
+          if (active) unlisten = u;
+          else u();
+        }).catch(() => undefined);
+        return () => {
+          active = false;
+          unlisten?.();
+        };
       },
     },
   };
@@ -157,7 +184,16 @@ function normalizeProxyOrigin(value: string): string {
   return `${url.protocol}//${url.host}`;
 }
 
-export async function setDesktopConnection(mode: LumenDesktopMode, cloudUrl: string, proxyMode: 'system' | 'direct' | 'custom', proxyUrl: string, forwardedPorts?: string, autoMapPorts?: boolean): Promise<void> {
+export async function setDesktopConnection(
+  mode: LumenDesktopMode,
+  cloudUrl: string,
+  proxyMode: 'system' | 'direct' | 'custom',
+  proxyUrl: string,
+  forwardedPorts?: string,
+  autoMapPorts?: boolean,
+  autoSave?: boolean,
+  downloadDir?: string,
+): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
   const info = await window.lumenDesktop.setConnection({
     mode,
@@ -166,6 +202,8 @@ export async function setDesktopConnection(mode: LumenDesktopMode, cloudUrl: str
     proxyUrl: mode === 'cloud' && proxyMode === 'custom' ? normalizeProxyOrigin(proxyUrl) : proxyUrl,
     forwardedPorts: forwardedPorts?.trim(),
     autoMapPorts,
+    autoSave,
+    downloadDir: downloadDir?.trim(),
   }).catch((error: unknown) => {
     // Electron 拒绝值是 Error 对象，Tauri 是字符串——两种都归一成可读消息
     const message = typeof error === 'string'
@@ -219,3 +257,25 @@ export const PLATFORM_LABEL: Record<string, string> = {
 export const IS_TOUCH =
   typeof window !== 'undefined' &&
   (('ontouchstart' in window) || navigator.maxTouchPoints > 0);
+
+/** 复制文本到剪贴板，非安全上下文（HTTP 局域网）自动降级为 execCommand */
+export async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      /* 降级 */
+    }
+  }
+  const el = document.createElement('textarea');
+  el.value = text;
+  el.setAttribute('readonly', '');
+  el.style.position = 'fixed';
+  el.style.opacity = '0';
+  document.body.appendChild(el);
+  el.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(el);
+  if (!ok) throw new Error('无法写入剪贴板，请手动复制');
+}

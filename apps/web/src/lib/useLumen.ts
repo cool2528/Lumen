@@ -76,6 +76,7 @@ export function useLumen() {
   const [reconnectIn, setReconnectIn] = useState(0);
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [tailnet, setTailnet] = useState(false);
+  const [locked, setLocked] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const rtcRef = useRef<RtcManager | null>(null);
@@ -299,6 +300,7 @@ export function useLumen() {
             diagnostic('room.welcome', { self: msg.you?.id ?? peer.id, peers: msg.peers?.length, liveFiles: msg.liveFiles === true });
             setStatus('online');
             setError(null);
+            setLocked(Boolean(msg.locked));
             liveEnabledRef.current = msg.liveFiles === true;
             setLiveEnabled(liveEnabledRef.current);
             tailnetRef.current = msg.tailnet === true;
@@ -437,6 +439,11 @@ export function useLumen() {
           case 'pong':
             break;
 
+          case 'locked': {
+            setLocked(Boolean(msg.locked));
+            break;
+          }
+
           case 'live-unavailable':
             diagnostic('transfer.unavailable', { mode: 'live', peer: msg.peerId, stage: 'forward', reason: 'peer-unavailable' });
             rtcRef.current?.closeLivePeer(msg.peerId, '对方无法接收文件，请确认双方在线并使用新版');
@@ -465,6 +472,11 @@ export function useLumen() {
           setError('加入房间超时，请重试');
           return;
         }
+        if (ev.code === 4003) {
+          setStatus('idle');
+          setError('该房间已被锁定，暂不允许新成员加入');
+          return;
+        }
         setStatus('connecting');
         setError('无法连接服务器，正在重试。请检查网络或返回修改连接方式。');
         scheduleReconnect(peer, roomCode);
@@ -481,17 +493,32 @@ export function useLumen() {
     linksRef.current = links;
   }, [links]);
 
+  const reconnectTickTimer = useRef<number | null>(null);
   const scheduleReconnect = useCallback((peer: Peer, roomCode: string) => {
     if (closedByUserRef.current) return;
     const attempt = Math.min(retryRef.current + 1, 8);
     retryRef.current = attempt;
     const delay = Math.min(1000 * Math.pow(1.7, attempt - 1), 15000);
     diagnostic('socket.reconnect', { retry: attempt, delayMs: delay });
+    const deadline = Date.now() + delay;
     setReconnectIn(Math.max(1, Math.ceil(delay / 1000)));
+    if (reconnectTickTimer.current) window.clearInterval(reconnectTickTimer.current);
+    reconnectTickTimer.current = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setReconnectIn(left);
+      if (left <= 0 && reconnectTickTimer.current) {
+        window.clearInterval(reconnectTickTimer.current);
+        reconnectTickTimer.current = null;
+      }
+    }, 500);
     if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
     reconnectTimer.current = window.setTimeout(() => {
+      if (reconnectTickTimer.current) {
+        window.clearInterval(reconnectTickTimer.current);
+        reconnectTickTimer.current = null;
+      }
       setReconnectIn(0);
-      openSocket(peer, roomCode);
+      openSocket(meRef.current || peer, roomCode);
     }, delay);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -894,8 +921,10 @@ export function useLumen() {
       activeUploads.current.clear();
       closedByUserRef.current = true;
       if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
+      if (reconnectTickTimer.current) window.clearInterval(reconnectTickTimer.current);
       if (heartbeatTimer.current) window.clearInterval(heartbeatTimer.current);
       wsRef.current?.close();
+      rtcRef.current?.dispose();
       rtcRef.current?.destroyAll();
       for (const url of blobUrls.current) URL.revokeObjectURL(url);
       blobUrls.current.clear();
@@ -918,6 +947,12 @@ export function useLumen() {
     linkDetails,
     error,
     tailnet,
+    locked,
+    toggleLock: () => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== 1) return;
+      ws.send(JSON.stringify({ t: 'lock', locked: !locked } satisfies ClientMsg));
+    },
     liveAvailable: !tailnet && status === 'online' && liveEnabled && peers.some((p) => p.id !== me?.id)
       && peers.every((p) => p.id === me?.id || p.liveFiles),
     reconnectIn,

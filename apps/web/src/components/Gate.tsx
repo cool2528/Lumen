@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeRoom, randomRoomCode } from '@lumen/shared';
 import { fetchInfo } from '../lib/relay';
-import { IS_DESKTOP_APP, inviteUrl } from '../lib/env';
+import { IS_DESKTOP_APP, copyText, inviteUrl } from '../lib/env';
 import { getName, getRooms, setName } from '../lib/session';
 import { useConnectionSettings } from '../lib/useConnectionSettings';
 import type { SharedPayload } from '../App';
 import type { Theme } from '../lib/theme';
-import { IconBolt, IconCloud, IconCopy, IconSettings, IconWifi } from './icons';
+import { IconBolt, IconCheck, IconCloud, IconCopy, IconSettings, IconWifi } from './icons';
 import ThemeToggle from './ThemeToggle';
 import SettingsSheet from './SettingsSheet';
 
@@ -25,6 +25,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
   const [room, setRoom] = useState(() => normalizeRoom(new URLSearchParams(location.search).get('room') || '') || getRooms()[0]?.room || randomRoomCode());
   const [info, setInfo] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [serverError, setServerError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
@@ -75,8 +76,10 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
       await settings.apply();
       const url = inviteUrl(normalizeRoom(room));
       if (!url) throw new Error('未找到可用的局域网地址，请检查网络连接');
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       setServerError('');
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
     } catch (err) {
       setServerError(err instanceof Error ? err.message : '无法复制邀请链接');
     } finally {
@@ -163,8 +166,8 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
                 spellCheck={false}
                 enterKeyHint="go"
               />
-              <button type="button" className="icon-btn" onClick={copyLink} title="复制邀请链接" disabled={busy}>
-                <IconCopy />
+              <button type="button" className="icon-btn" onClick={copyLink} title={copied ? '已复制邀请链接' : '复制邀请链接'} disabled={busy}>
+                {copied ? <IconCheck /> : <IconCopy />}
               </button>
             </div>
             <span className="field-hint">同一房间号的设备可以互传文件、聊天</span>

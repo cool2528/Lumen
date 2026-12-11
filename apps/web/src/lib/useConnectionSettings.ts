@@ -13,6 +13,8 @@ export function useConnectionSettings() {
   const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
   const [forwardedPorts, setForwardedPorts] = useState(DESKTOP_CONNECTION?.forwardedPorts || '');
   const [autoMapPorts, setAutoMapPorts] = useState(DESKTOP_CONNECTION?.autoMapPorts ?? true);
+  const [autoSave, setAutoSave] = useState(DESKTOP_CONNECTION?.autoSave ?? false);
+  const [downloadDir, setDownloadDir] = useState(DESKTOP_CONNECTION?.downloadDir || '');
 
   useEffect(() => {
     const checkTailnet = window.lumenDesktop?.checkTailnet;
@@ -33,7 +35,7 @@ export function useConnectionSettings() {
 
   const apply = async () => {
     if (IS_DESKTOP_APP) {
-      await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts);
+      await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts, autoSave, downloadDir);
     } else if (IS_NATIVE_APP) {
       setServerOrigin(serverUrl);
     }
@@ -47,6 +49,8 @@ export function useConnectionSettings() {
     proxyUrl, setProxyUrl,
     forwardedPorts, setForwardedPorts,
     autoMapPorts, setAutoMapPorts,
+    autoSave, setAutoSave,
+    downloadDir, setDownloadDir,
     apply,
   };
 }

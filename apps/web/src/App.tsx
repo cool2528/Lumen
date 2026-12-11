@@ -34,7 +34,8 @@ export default function App() {
     void (async () => {
       try {
         const cache = await caches.open('lumen-share-v1');
-        const metaRes = await cache.match(`/__lumen_share/${key}/meta.json`);
+        const metaPath = `/__lumen_share/${key}/meta.json`;
+        const metaRes = await cache.match(metaPath);
         if (!metaRes) return;
         const meta = await metaRes.json();
         const files: File[] = [];
@@ -43,7 +44,9 @@ export default function App() {
           if (!res) continue;
           const blob = await res.blob();
           files.push(new File([blob], f.name, { type: f.type || blob.type }));
+          await cache.delete(f.path).catch(() => {});
         }
+        await cache.delete(metaPath).catch(() => {});
         setPendingShare({
           key,
           title: meta.title || '',
