@@ -487,6 +487,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           onRetry={(id) => void lumen.retryFile(id)}
           fallback={{
             live: lumen.liveAvailable ? id => void lumen.retryFile(id, 'live') : undefined,
+            managed: lumen.turnAvailable && lumen.managedTurn ? id => void lumen.retryFile(id, 'turn', 'managed') : undefined,
             turn: lumen.turnAvailable ? setTurnFileId : undefined,
             store: online && !lumen.tailnet ? id => void lumen.retryFile(id, 'relay') : undefined,
           }}

@@ -231,6 +231,63 @@ try {
   const log = fs.readFileSync(await logFile.path(), 'utf8');
   check('网页日志含中继结果，排除账号、密码、文件名和 SDP', log.includes('transfer.complete') &&
     !/test-user|test-value|turn\.txt|a=ice-pwd|a=candidate:|free\.expressturn/.test(log));
+
+  // 本地房间不提供项目凭据。只给这个发送方模拟 Worker 的按需签发响应。
+  const managed = await mk();
+  await managed.addInitScript(setupRelay);
+  let grants = 0, lateReply;
+  await managed.routeWebSocket('**/ws?*', socket => {
+    const room = socket.connectToServer();
+    room.onMessage(raw => {
+      const msg = JSON.parse(raw);
+      if (msg.t === 'welcome') msg.managedTurn = 'rstream';
+      socket.send(JSON.stringify(msg));
+    });
+    socket.onMessage(raw => {
+      const msg = JSON.parse(raw);
+      if (msg.t !== 'turn-request') return room.send(raw);
+      grants++;
+      const result = grants === 1 ? { error: 'quota' } : {
+        server: { urls: ['turn:example.com:3478'], username: 'test-user', credential: 'test-value' }, ttl: 600,
+      };
+      const reply = () => socket.send(JSON.stringify({ t: 'turn-result', requestId: msg.requestId, result }));
+      if (grants === 3) lateReply = reply;
+      else reply();
+    });
+  });
+  const cloud = await enter(managed, 'E2E免费发送', 'E2E004');
+  const recv = await enter(other, 'E2E免费接收', 'E2E004');
+  await cloud.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('2 人'));
+  cloud.on('request', r => { if (r.url().includes('/api/upload')) uploads++; });
+  const offerFile = async name => {
+    await cloud.locator('input[type="file"][multiple]').setInputFiles({
+      name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(65537, 17),
+    });
+    await cloud.locator('.attach-send').click();
+    await cloud.getByText('免费 TURN 中继', { exact: true }).waitFor({ timeout: 10000 });
+  };
+  await offerFile('managed.bin');
+  const free = cloud.getByText('免费 TURN 中继', { exact: true });
+  check('直连失败后不自动申请免费中继', grants === 0);
+  await free.click();
+  await cloud.getByText(/免费中继剩余额度不足/).waitFor();
+  check('共享额度不足保留自定义入口，不自动转发或上传', grants === 1 && uploads === 1 &&
+    await cloud.getByText('自定义 TURN', { exact: true }).isVisible() && await recv.locator('.filecard').count() === 0);
+  await cloud.evaluate(() => { window.simulateRelay = true; });
+  await recv.evaluate(() => { window.simulateRelay = true; });
+  await free.click();
+  await cloud.waitForSelector('.filecard.done', { timeout: 15000 });
+  check('单击免费中继完成发送，无需接收方配置，凭据不持久化', grants === 2 && uploads === 1 &&
+    await cloud.evaluate(() => window.relayAttempts === 1 && !JSON.stringify([localStorage, sessionStorage]).includes('test-value')) &&
+    await recv.evaluate(() => window.acks.at(-1) === 65537 && window.relayAttempts === 0));
+  await cloud.evaluate(() => { window.simulateRelay = false; });
+  await offerFile('cancel.bin');
+  await free.click();
+  await cloud.getByText('正在申请免费中继…', { exact: true }).waitFor();
+  await cloud.getByLabel('取消传输 cancel.bin').click();
+  lateReply();
+  await cloud.waitForTimeout(200);
+  check('申请中取消后忽略迟到的凭据', grants === 3 && await cloud.evaluate(() => window.relayAttempts === 1));
 } catch (err) {
   console.error('E2E crashed:', err);
   failures.push('crash');

@@ -70,6 +70,7 @@ const FILE_KIND_ICON: Record<FileKind, typeof IconFile> = {
 
 type FallbackActions = {
   live?: (id: string) => void;
+  managed?: (id: string) => void;
   turn?: (id: string) => void;
   store?: (id: string) => void;
 };
@@ -510,7 +511,8 @@ function FileCard({
                     : '小文件直接内嵌在消息中'
             }
           >
-            {mode === 'p2p' ? 'P2P 直连' : mode === 'turn' ? 'TURN 中继' : mode === 'live' ? liveLabel : mode === 'relay' ? '中转 · 24h销毁' : '内嵌'}
+            {mode === 'p2p' ? 'P2P 直连' : mode === 'turn' ? transfer?.managedTurn ? 'rstream 中继' : 'TURN 中继'
+              : mode === 'live' ? liveLabel : mode === 'relay' ? '中转 · 24h销毁' : '内嵌'}
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
@@ -565,13 +567,17 @@ function FileCard({
 
         {status === 'failed' && mine && transfer?.retryable !== false && (
           <div className="filecard-live">
+            {fallback.managed && <button className="link-btn free-turn" onClick={() => fallback.managed?.(file.id)}>
+              免费 TURN 中继
+            </button>}
             {fallback.turn && <button className="link-btn" onClick={() => fallback.turn?.(file.id)}>
-              {mode === 'turn' ? '重试 TURN 中继' : '使用 TURN 中继'}
+              {fallback.managed ? '自定义 TURN' : mode === 'turn' ? '重试 TURN 中继' : '使用 TURN 中继'}
             </button>}
             {fallback.live && <button className="link-btn" onClick={() => fallback.live?.(file.id)}>
-              {mode === 'live' ? '重试实时转发' : '改用实时转发'}
+              {mode === 'live' ? '重试实时转发' : fallback.managed ? '实时转发' : '改用实时转发'}
             </button>}
-            {(fallback.turn || fallback.live) && <span>双方需在线。TURN 使用自选服务器，实时转发走房间服务。</span>}
+            {fallback.managed ? <span>免费中继使用 rstream 共享额度。双方需在线，文件不暂存。</span>
+              : (fallback.turn || fallback.live) && <span>双方需在线。TURN 使用自选服务器，实时转发走房间服务。</span>}
             {fallback.store && file.size <= MAX_STORAGE_RELAY && <button className="link-btn" onClick={() => fallback.store?.(file.id)}>
               上传到服务器暂存 24 小时
             </button>}
@@ -581,7 +587,7 @@ function FileCard({
         {status === 'pending' && (
           <div className="filecard-wait">
             <IconSpinner width={14} height={14} />
-            {mode === 'turn' ? '正在连接 TURN 中继…' : mode === 'live' ? `准备${liveLabel}…`
+            {transfer?.requestingTurn ? '正在申请免费中继…' : mode === 'turn' ? '正在连接 TURN 中继…' : mode === 'live' ? `准备${liveLabel}…`
               : transfer?.retryingDirect ? '直连未成功，正在自动重试…' : mine ? '正在建立点对点连接…' : '等待点对点传输…'}
           </div>
         )}

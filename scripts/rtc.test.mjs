@@ -4,6 +4,54 @@ import assert from 'node:assert/strict';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
 import { turnServer } from '../apps/web/src/lib/turn.ts';
+import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
+
+test('免费 TURN 只使用项目 API，按需签发并过滤返回字段与上游错误', async t => {
+  const env = { RSTREAM_PROJECT_ID: 'project', RSTREAM_API_TOKEN: 'test-only' };
+  assert.equal(turnProvider({}), null);
+  assert.equal(turnProvider({ ...env, TURN_MONTHLY_BYTES: '0' }), null);
+  assert.equal(turnProvider({ ...env, RSTREAM_PROJECT_ID: '../bad' }), null);
+  const provider = turnProvider(env);
+  const url = 'turn:relay.example.com:3478?transport=udp';
+  const mock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    username: 'test', credential: 'temporary', urls: ['stun:example.com', url, 'https://example.com'], ttl: 600,
+    extra: 'private upstream data',
+  }));
+  assert.deepEqual(await provider.issue(), {
+    server: { urls: [url], username: 'test', credential: 'temporary' }, ttl: 600,
+  });
+  const [endpoint, init] = mock.mock.calls[0].arguments;
+  assert.equal(endpoint, 'https://rstream.io/api/projects/tunnels/project/turn-server/credentials');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.headers.Authorization, 'Bearer test-only');
+  assert.deepEqual(JSON.parse(init.body), { ttlSeconds: 600 });
+  for (const [status, error] of [[401, 'config'], [429, 'rate'], [503, 'unavailable'], [200, 'unavailable']]) {
+    mock.mock.mockImplementation(async () => new Response('private upstream data', { status }));
+    assert.deepEqual(await provider.issue(), { error });
+  }
+});
+
+test('免费 TURN 按接收人数预留额度，签发失败退还预算，跨月恢复', async () => {
+  const state = new Map();
+  const storage = { transaction: fn => fn({ get: k => state.get(k), put: (k,v) => state.set(k,v) }) };
+  const grant = { server: { urls: ['turn:example.com'], username: 'test', credential: 'temporary' }, ttl: 600 };
+  const provider = { budget: 4 * 1024 * 1024, issue: async () => grant };
+  const request = { bytes: 1024 * 1024, recipients: 2, client: 'one' };
+  const issue = (changes = {}, now = 0) => issueManagedTurn(storage, provider, { ...request, ...changes }, now);
+  assert.deepEqual(await issue({ recipients: 0 }), { error: 'offline' });
+  assert.deepEqual(await issue({ bytes: -1 }), { error: 'offline' });
+  assert.deepEqual(await issue({ bytes: request.bytes + 1 }), { error: 'quota' });
+  assert.deepEqual(await issueManagedTurn(storage, { ...provider, issue: async () => ({ error: 'config' }) }, request, 0), { error: 'config' });
+  assert.deepEqual(await issue(), grant);
+  assert.deepEqual(await issue({ client: 'two' }), { error: 'quota' });
+  assert.doesNotMatch(JSON.stringify([...state.values()]), /temporary|username|credential/);
+  const month = Date.UTC(1970, 1, 1);
+  provider.budget = 5_000_000_000;
+  for (let i = 0; i < 6; i++) assert.deepEqual(await issue({}, month), grant);
+  assert.deepEqual(await issue({}, month), { error: 'rate' });
+  assert.deepEqual(await issue({ client: 'two' }, month), grant);
+  assert.deepEqual(await issue({}, month + 60_000), grant);
+});
 
 test('TURN 控制台地址自动尝试 UDP 和 TCP，保留指定传输协议', () => {
   const config = { username: 'test-user', password: 'test-value' };

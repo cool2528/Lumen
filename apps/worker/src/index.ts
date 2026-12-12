@@ -30,9 +30,11 @@ import {
   type FileMeta,
   type Peer,
   type ServerMsg,
+  type TurnResult,
 } from '@lumen/shared';
+import { issueManagedTurn, turnProvider, type TurnEnv } from './managedTurn';
 
-export interface Env {
+export interface Env extends TurnEnv {
   ROOMS: DurableObjectNamespace;
   /** KV 命名空间，替代 R2。免费层单值 25 MB，做中转兜底足够。 */
   FILES: KVNamespace;
@@ -53,6 +55,8 @@ type FileMetaKV = {
 const HISTORY_LIMIT = 120;
 /** 超过该长度的内嵌资源不写入历史，避免撑爆 DO 存储 */
 const HISTORY_PAYLOAD_LIMIT = 64 * 1024;
+// 普通房间号被归一化为大写字母与数字，不能选中内部额度对象。
+const TURN_BROKER = 'internal:turn';
 
 /* ══════════════════════════ Worker 入口 ══════════════════════════ */
 
@@ -225,6 +229,14 @@ export class ChatRoom implements DurableObject {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
+    if (url.pathname === '/internal/turn' && request.method === 'POST' &&
+        this.state.id.equals(this.env.ROOMS.idFromName(TURN_BROKER))) {
+      const provider = turnProvider(this.env);
+      if (!provider) return json({ error: 'unavailable' });
+      const result = await issueManagedTurn(this.state.storage, provider, await request.json());
+      return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
     if (url.pathname === '/ws') {
       if (request.headers.get('Upgrade') !== 'websocket') {
         return json({ error: 'expected-websocket' }, 400);
@@ -232,7 +244,14 @@ export class ChatRoom implements DurableObject {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       // Hibernation API：休眠时不计费，连接保持
-      this.state.acceptWebSocket(server);
+      // Hibernation 标签不随成员信息广播。仅在提供托管 TURN 时标记来源，供跨房间限频。
+      const tags: string[] = [];
+      if (turnProvider(this.env)) {
+        const source = request.headers.get('CF-Connecting-IP') || 'unknown';
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+        tags.push(Array.from(new Uint8Array(digest, 0, 12), b => b.toString(16).padStart(2, '0')).join(''));
+      }
+      this.state.acceptWebSocket(server, tags);
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -279,6 +298,33 @@ export class ChatRoom implements DurableObject {
         if (!me || !msg.to) return;
         const payload: ServerMsg = { t: 'signal', from: me.id, data: msg.data };
         this.sendTo(msg.to, payload, ws);
+        break;
+      }
+
+      case 'turn-request': {
+        const me = this.peerOf(ws);
+        if (!me || typeof msg.requestId !== 'string' || !/^[a-z0-9]{16}$/.test(msg.requestId)) return;
+        const recipients = this.peers().filter(p => p.id !== me.id).length;
+        let result: TurnResult = { error: 'unavailable' };
+        if (!recipients) {
+          result = { error: 'offline' };
+        } else if (turnProvider(this.env) && Number.isSafeInteger(msg.bytes) && msg.bytes >= 0) {
+          try {
+            const broker = this.env.ROOMS.get(this.env.ROOMS.idFromName(TURN_BROKER));
+            const response = await broker.fetch('https://lumen.internal/internal/turn', {
+              method: 'POST', body: JSON.stringify({
+                client: this.state.getTags(ws)[0] || 'unknown', bytes: msg.bytes, recipients,
+              }),
+            });
+            if (response.ok) result = await response.json<TurnResult>();
+          } catch {
+            // 不输出可能携带凭据的请求、响应或异常。
+            console.warn('[lumen] TURN broker unavailable');
+          }
+        }
+        if (ws.readyState === WebSocket.OPEN && this.peerOf(ws)?.id === me.id) {
+          safeSend(ws, { t: 'turn-result', requestId: msg.requestId, result });
+        }
         break;
       }
 
@@ -393,6 +439,7 @@ export class ChatRoom implements DurableObject {
       serverTime: Date.now(),
       locked: this.locked,
       liveFiles: true,
+      managedTurn: turnProvider(this.env)?.name,
     };
     safeSend(ws, welcome);
     // The new client must receive its capabilities before other peers can send it file frames.

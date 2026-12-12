@@ -65,11 +65,17 @@ export type Peer = {
 
 export type ChatKind = 'text' | 'image' | 'file' | 'system';
 
+/** 只在发起请求的房间连接上返回，不能作为聊天记录或信令广播。 */
+export type TurnResult =
+  | { server: { urls: string[]; username: string; credential: string }; ttl: number }
+  | { error: 'offline' | 'rate' | 'quota' | 'unavailable' | 'config' };
+
 /* 客户端 → 服务端 */
 export type ClientMsg =
   | { t: 'join'; room: string; peer: Peer }
   | { t: 'chat'; kind: ChatKind; text: string; file?: FileMeta }
   | { t: 'signal'; to: string; data: unknown }
+  | { t: 'turn-request'; requestId: string; bytes: number }
   | { t: 'typing'; on: boolean }
   | { t: 'lock'; locked: boolean }
   | { t: 'ping'; ts: number }
@@ -77,7 +83,8 @@ export type ClientMsg =
 
 /* 服务端 → 客户端 */
 export type ServerMsg =
-  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number; locked?: boolean; liveFiles?: true; tailnet?: true }
+  | { t: 'welcome'; room: string; you: Peer; peers: Peer[]; history: ChatRecord[]; serverTime: number; locked?: boolean; liveFiles?: true; tailnet?: true; managedTurn?: 'rstream' }
+  | { t: 'turn-result'; requestId: string; result: TurnResult }
   | { t: 'peers'; peers: Peer[] }
   | { t: 'locked'; locked: boolean; by?: string }
   | { t: 'chat'; record: ChatRecord }

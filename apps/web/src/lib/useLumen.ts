@@ -19,6 +19,7 @@ import {
   type ClientMsg,
   type Peer,
   type ServerMsg,
+  type TurnResult,
 } from '@lumen/shared';
 import { detectPlatform, fileUrl, IS_DESKTOP_APP, wsUrl } from './env';
 import { diagnostic, failureKind } from './diagnostics';
@@ -40,6 +41,8 @@ export type TransferState = {
   diskToken?: string;
   retryable?: boolean;
   retryingDirect?: boolean;
+  managedTurn?: boolean;
+  requestingTurn?: boolean;
   error?: string;
   /** 平滑后的传输速度（bytes/s），由 patchTransfer 按进度采样计算 */
   speedBps?: number;
@@ -61,6 +64,13 @@ export type DownloadState = {
 
 const P2P_WAIT = P2P_TIMEOUT;
 export const MAX_STORAGE_RELAY = 25 * 1024 * 1024;
+const turnErrors = {
+  offline: '接收方已离线，请在双方在线时重试',
+  rate: '申请免费中继过于频繁，请稍后重试',
+  quota: '本月免费中继剩余额度不足，请选择其他方式',
+  config: '免费中继授权不可用，请联系房间服务管理员',
+  unavailable: '免费中继暂不可用，请稍后重试或选择其他方式',
+};
 
 export function useLumen() {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'online' | 'error'>('idle');
@@ -77,6 +87,7 @@ export function useLumen() {
   const [error, setError] = useState<string | null>(null);
   const [reconnectIn, setReconnectIn] = useState(0);
   const [liveEnabled, setLiveEnabled] = useState(false);
+  const [managedTurn, setManagedTurn] = useState(false);
   const [tailnet, setTailnet] = useState(false);
   const [locked, setLocked] = useState(false);
   const [nativeSignal, setNativeSignal] = useState<{ from: string; kind: 'native-offer' | 'native-answer'; code: string; ts: number } | null>(null);
@@ -100,6 +111,7 @@ export function useLumen() {
   const pendingFiles = useRef<Map<string, File>>(new Map());
   const announcedFiles = useRef<Set<string>>(new Set());
   const activeUploads = useRef<Map<string, AbortController>>(new Map());
+  const turnRequests = useRef(new Map<string, { requestId: string; finish: (result: TurnResult) => void }>());
   const generation = useRef(0);
   const blobUrls = useRef<Set<string>>(new Set());
   const diskTokens = useRef<Set<string>>(new Set());
@@ -270,6 +282,7 @@ export function useLumen() {
   /** 用户主动取消一笔传输：发送端中止队列/上传，接收端走既有 abort 通道丢弃半成品并通知对方。 */
   const cancelTransfer = useCallback((fileId: string) => {
     cancelledIds.current.add(fileId);
+    turnRequests.current.get(fileId)?.finish({ error: 'unavailable' });
     activeUploads.current.get(fileId)?.abort();
     rtcRef.current?.cancelFile(fileId);
     rtcRef.current?.cancelIncoming(fileId);
@@ -314,6 +327,7 @@ export function useLumen() {
             setLocked(Boolean(msg.locked));
             liveEnabledRef.current = msg.liveFiles === true;
             setLiveEnabled(liveEnabledRef.current);
+            setManagedTurn(msg.managedTurn === 'rstream');
             tailnetRef.current = msg.tailnet === true;
             setTailnet(tailnetRef.current);
             if (msg.you?.id && msg.you.id !== meRef.current?.id) {
@@ -454,6 +468,16 @@ export function useLumen() {
             break;
           }
 
+          case 'turn-result': {
+            for (const pending of turnRequests.current.values()) {
+              if (pending.requestId === msg.requestId) {
+                pending.finish(msg.result);
+                break;
+              }
+            }
+            break;
+          }
+
           case 'pong':
             break;
 
@@ -478,6 +502,8 @@ export function useLumen() {
       ws.onclose = (ev) => {
         if (wsRef.current !== ws) return;
         diagnostic('socket.close', { code: ev.code, clean: ev.wasClean });
+        setManagedTurn(false);
+        for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
         rtcRef.current?.closeLivePeers();
         liveEnabledRef.current = false;
         setLiveEnabled(false);
@@ -543,6 +569,8 @@ export function useLumen() {
 
   const openSocket = useCallback(
     (peer: Peer, roomCode: string) => {
+      setManagedTurn(false);
+      for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
       wsRef.current?.close(1000, 'replace');
       diagnostic('socket.connect', { self: peer.id, retry: retryRef.current, supported: rtcSupported });
       const ws = new WebSocket(wsUrl(roomCode));
@@ -636,6 +664,7 @@ export function useLumen() {
   const disconnect = useCallback(() => {
     diagnostic('room.leave');
     generation.current++;
+    for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
     for (const controller of activeUploads.current.values()) controller.abort();
     activeUploads.current.clear();
     closedByUserRef.current = true;
@@ -684,7 +713,7 @@ export function useLumen() {
 
   /** 默认内嵌或直连，其他方式只由用户主动选择。 */
   const sendOneFile = useCallback(
-    async (file: File, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p', server?: RTCIceServer) => {
+    async (file: File, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p', server?: RTCIceServer | 'managed') => {
       const mode = tailnetRef.current ? 'live' : requestedMode;
       const currentGeneration = generation.current;
       if (!Number.isSafeInteger(file.size) || file.size < 0) {
@@ -692,6 +721,7 @@ export function useLumen() {
         return;
       }
       const fileId = retryId || randomId(12);
+      if (turnRequests.current.has(fileId)) return;
       cancelledIds.current.delete(fileId);
       const mime = file.type || 'application/octet-stream';
       pendingFiles.current.set(fileId, file);
@@ -724,13 +754,12 @@ export function useLumen() {
       const thumb = (isImageMime(mime) || mime.startsWith('video/'))
         ? await makeThumbnail(file).catch(() => undefined)
         : undefined;
-      if (generation.current !== currentGeneration || cancelledIds.current.has(fileId)) return;
-
       /* 2. Tailnet 房间直接使用私有连接。普通房间优先尝试 WebRTC。 */
-      if (generation.current !== currentGeneration) return;
+      if (generation.current !== currentGeneration || cancelledIds.current.has(fileId) || turnRequests.current.has(fileId)) return;
       addTransfer({
         id: fileId, name: file.name, size: file.size, mime,
         dir: 'out', progress: 0, status: 'pending', mode, ts: Date.now(),
+        managedTurn: server === 'managed', requestingTurn: server === 'managed',
       });
       const targets = peersRef.current.filter((p) => p.id !== meRef.current?.id);
       let reachable: string[] = [];
@@ -744,7 +773,37 @@ export function useLumen() {
         reachable = targets.filter((p) => rtcRef.current?.openLivePeer(p.id, socket)).map((p) => p.id);
       } else if (mode === 'turn' && rtcSupported && rtcRef.current && server) {
         const rtc = rtcRef.current;
-        const results = await Promise.all(targets.map(p => rtc.waitTurnOpen(p.id, fileId, server)));
+        if (server === 'managed') {
+          const requestId = randomId(16);
+          const result = await new Promise<TurnResult>(resolve => {
+            const finish = (response: TurnResult) => {
+              window.clearTimeout(timer);
+              turnRequests.current.delete(fileId);
+              resolve(response);
+            };
+            const timer = window.setTimeout(() => finish({ error: 'unavailable' }), 12_000);
+            turnRequests.current.set(fileId, { requestId, finish });
+            if (!targets.length) finish({ error: 'offline' });
+            else if (!sendRaw({ t: 'turn-request', requestId, bytes: file.size })) finish({ error: 'unavailable' });
+          });
+          if (generation.current !== currentGeneration || cancelledIds.current.has(fileId)) return;
+          if (!result || typeof result !== 'object' || !('server' in result) || !result.server?.urls?.length) {
+            const reason = result && typeof result === 'object' && 'error' in result &&
+              Object.prototype.hasOwnProperty.call(turnErrors, result.error) ? result.error : 'unavailable';
+            diagnostic('transfer.turn-grant', { transfer: fileId, provider: 'rstream', outcome: reason });
+            patchTransfer(fileId, { status: 'failed', requestingTurn: false, error: turnErrors[reason] });
+            return;
+          }
+          diagnostic('transfer.turn-grant', { transfer: fileId, provider: 'rstream', outcome: 'issued' });
+          if (targets.some(p => !peersRef.current.some(q => q.id === p.id))) {
+            patchTransfer(fileId, { status: 'failed', requestingTurn: false, error: turnErrors.offline });
+            return;
+          }
+          patchTransfer(fileId, { requestingTurn: false });
+          server = result.server;
+        }
+        const iceServer = server;
+        const results = await Promise.all(targets.map(p => rtc.waitTurnOpen(p.id, fileId, iceServer)));
         if (generation.current !== currentGeneration || cancelledIds.current.has(fileId)) return;
         reachable = targets.filter((_, i) => results[i]).map(p => p.id);
       } else if (mode === 'p2p' && rtcSupported && rtcRef.current && targets.length > 0) {
@@ -908,7 +967,7 @@ export function useLumen() {
 
   /** 手动重试，TURN 配置仅交给本次传输。 */
   const retryFile = useCallback(
-    async (fileId: string, mode: StreamMode | 'relay' = 'p2p', server?: RTCIceServer) => {
+    async (fileId: string, mode: StreamMode | 'relay' = 'p2p', server?: RTCIceServer | 'managed') => {
       const file = pendingFiles.current.get(fileId);
       if (!file) {
         setError('原始文件已不在内存中，请重新选择文件发送');
@@ -959,6 +1018,7 @@ export function useLumen() {
   useEffect(() => {
     return () => {
       generation.current++;
+      for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
       for (const controller of activeUploads.current.values()) controller.abort();
       activeUploads.current.clear();
       closedByUserRef.current = true;
@@ -1004,6 +1064,7 @@ export function useLumen() {
       ws.send(JSON.stringify({ t: 'lock', locked: !locked } satisfies ClientMsg));
     },
     turnPeers: Object.values(turnSessions),
+    managedTurn,
     turnAvailable: !tailnet && status === 'online' && rtcSupported && peers.some(p => p.id !== me?.id),
     liveAvailable: !tailnet && status === 'online' && liveEnabled && peers.some((p) => p.id !== me?.id)
       && peers.every((p) => p.id === me?.id || p.liveFiles),

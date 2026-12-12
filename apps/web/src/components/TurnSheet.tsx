@@ -34,6 +34,8 @@ export default function TurnSheet({ file, initial, onClose, onSend }: Props) {
             <strong>没有可用的 TURN 服务器？</strong>
             <p>已填好 ExpressTURN 免费地址。注册后从 Dashboard 复制 Username 和 Password，无需 Secret Key。免费档每月 1,000 GB，以官网为准。</p>
             <ServiceLink url="https://www.expressturn.com/" label="ExpressTURN 官网" />
+            <p>临时测试可用 rstream 免登录生成的凭据，有效期一小时。将 TURN 地址、用户名和密码填入下方。</p>
+            <ServiceLink url="https://rstream.io/tools/turn-server" label="rstream 临时测试工具" />
           </div>
           <label className="field">
             <span className="field-label">TURN 地址</span>

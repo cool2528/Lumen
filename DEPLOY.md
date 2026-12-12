@@ -17,6 +17,21 @@
 > `CLOUDFLARE_KV_NAMESPACE_ID` 是**可选** Secret——deploy workflow 会自动创建名为 `LUMEN_FILES` 的命名空间并注入配置，无需手动填。
 > `GITHUB_TOKEN` 是 GitHub 自动提供的，桌面端 Release workflow 不需要手动配置。
 
+### 免费 TURN 中继（可选）
+
+在 [rstream](https://rstream.io/) 创建 Basic 项目，为该项目创建仅有 `turn.credentials.create` 权限的令牌。将项目 ID 和令牌分别保存为 Cloudflare 的 `lumen` Worker 的两个加密变量。可以在控制台添加，也可以在 `apps/worker` 下用 Wrangler 交互式配置。
+
+```bash
+npx wrangler secret put RSTREAM_PROJECT_ID
+npx wrangler secret put RSTREAM_API_TOKEN
+```
+
+重新入房后，直连失败的文件卡片显示「免费 TURN 中继」。未配置时保留原有的自定义 TURN 和实时转发。只有用户点击免费中继且有其他在线成员时才会向[项目 API](https://rstream.io/docs/integrations/stun-turn) 申请 600 秒的临时凭据，仅返回给发送方。长期令牌只保存在 Worker，不能写到前端、仓库或日志。
+
+所有房间共用一个 Durable Object 计数，不新增 KV 文件。默认按 [Basic 每月 5 GB](https://rstream.io/pricing) 预留预算，可在 `wrangler.toml` 的 `[vars]` 中设置 `TURN_MONTHLY_BYTES`（十进制字节数，设为 `"0"` 可关闭）。每个 UTC 自然月重新计数。每次按声明文件大小（至少 1 MiB）乘以接收人数，再乘以 2 估算双向流量。签发失败退回预留，签发成功后取消、失败或重试仍占用当次预留。同一来源每分钟最多申请 6 次，全局每分钟 30 次。
+
+预留只控制 Lumen 的签发请求，无法限制已签发凭据的实际流量。用量和重置时间以 rstream 控制台为准。建议使用独立免费项目并监控用量。权限或额度异常时不会自动使用其他中继。
+
 ## 二、KV 命名空间（首次部署自动创建）
 
 deploy workflow 会通过 Cloudflare API 自动查询/创建 `LUMEN_FILES` 命名空间，并把 ID 注入 `wrangler.toml`。你无需手动操作。

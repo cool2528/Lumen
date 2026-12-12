@@ -1117,6 +1117,7 @@ button.status-pill:hover { filter: brightness(1.15); }
 }
 .msg.mine .filecard-live { color: inherit; opacity: 0.8; }
 .filecard-live button { padding: 2px 0; }
+.filecard-live .free-turn { font-weight: 700; }
 .filecard-live button:hover { text-decoration: underline; }
 .filecard-saved { margin-top: 5px; font-size: 10px; color: var(--mint); }
 .filecard-wait {
