@@ -25,7 +25,7 @@ export function failureKind(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
 }
 
-function addressScope(address?: string | null): string {
+export function addressScope(address?: string | null): string {
   if (!address) return 'hidden';
   // Chromium exposes IPv6 in brackets on RTCIceCandidate, and without them in RTCStats.
   if (address.startsWith('[') && address.endsWith(']')) address = address.slice(1, -1);
@@ -39,10 +39,15 @@ function addressScope(address?: string | null): string {
   if (!/^\d+\.\d+\.\d+\.\d+$/.test(address)) return 'hostname';
   if (/^127\./.test(address)) return 'loopback-v4';
   if (/^169\.254\./.test(address)) return 'link-local-v4';
-  const [first, second] = address.split('.').map(Number);
+  const [first, second, third] = address.split('.').map(Number);
   if (first === 100 && second >= 64 && second <= 127) return 'shared-v4';
   if (first === 10 || (first === 192 && second === 168) || (first === 172 && second >= 16 && second <= 31)) return 'private-v4';
-  return address === '0.0.0.0' ? 'hidden' : 'public-v4';
+  if (first === 0) return 'hidden';
+  if (first >= 224 || (first === 198 && (second === 18 || second === 19)) ||
+      (first === 192 && second === 0 && (third === 0 || third === 2)) ||
+      (first === 198 && second === 51 && third === 100) ||
+      (first === 203 && second === 0 && third === 113)) return 'reserved-v4';
+  return 'public-v4';
 }
 
 function candidateFields(candidate: RTCIceCandidate): Fields {
@@ -51,6 +56,7 @@ function candidateFields(candidate: RTCIceCandidate): Fields {
     scope: addressScope(candidate.address), port: candidate.port ?? undefined,
     relatedScope: addressScope(candidate.relatedAddress), relatedPort: candidate.relatedPort ?? undefined,
     tcpType: candidate.tcpType ?? undefined,
+    predicted: candidate.foundation === 'LumenNext' || undefined,
   };
 }
 
@@ -67,8 +73,11 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
   const link = 'l' + randomId(12);
   const started = performance.now();
   const reportedMappings = new Set<string>();
+  let offerId: string | undefined;
+  let outgoingIce = 0, incomingIce = 0, unsent = 0;
+  let lastChecks: Fields | undefined;
   const log = (event: string, fields: Fields = {}) => diagnostic(event, {
-    link, peer, elapsedMs: Math.round(performance.now() - started), ...fields,
+    link, peer, offerId, elapsedMs: Math.round(performance.now() - started), ...fields,
   });
   const states = (): Fields => ({
     signaling: pc.signalingState, ice: pc.iceConnectionState, gathering: pc.iceGatheringState,
@@ -88,8 +97,18 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
       }
       const selectedId = entries.find(row => row.type === 'transport' && row.selectedCandidatePairId)?.selectedCandidatePairId;
       const pairs: RTCIceCandidatePairStats[] = entries.filter(row => row.type === 'candidate-pair');
+      const count = (key: 'requestsSent' | 'requestsReceived' | 'responsesReceived' | 'responsesSent') =>
+        pairs.length && pairs.every(p => typeof p[key] === 'number')
+          ? pairs.reduce((sum, p) => sum + p[key]!, 0) : undefined;
+      const checks = {
+        pairCount: pairs.length, selected: Boolean(selectedId),
+        requestsSent: count('requestsSent'), requestsReceived: count('requestsReceived'),
+        responsesReceived: count('responsesReceived'), responsesSent: count('responsesSent'),
+      };
+      // WebView 进入 failed 时通常已清空候选对，保留最后一次非空采样。
+      if (pairs.length) lastChecks = { ...checks, sampledAtMs: Math.round(performance.now() - started) };
       log('rtc.stats', {
-        trigger, ...state, pairCount: pairs.length, selected: Boolean(selectedId),
+        trigger, ...state, ...checks, outgoingIce, incomingIce, unsent,
         localCount: entries.filter(row => row.type === 'local-candidate').length,
         remoteCount: entries.filter(row => row.type === 'remote-candidate').length,
       });
@@ -102,6 +121,7 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
           trigger, pair: pair.id, selected: pair.id === selectedId, nominated: pair.nominated, state: pair.state,
           localType: local?.candidateType, localProtocol: local?.protocol, localScope: addressScope(local?.address), localPort: local?.port,
           remoteType: remote?.candidateType, remoteProtocol: remote?.protocol, remoteScope: addressScope(remote?.address), remotePort: remote?.port,
+          remotePredicted: remote?.foundation === 'LumenNext' || undefined,
           requestsSent: pair.requestsSent, responsesReceived: pair.responsesReceived,
           requestsReceived: pair.requestsReceived, responsesSent: pair.responsesSent,
           rttMs: pair.currentRoundTripTime === undefined ? undefined : Math.round(pair.currentRoundTripTime * 1000),
@@ -114,9 +134,9 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
 
   log('rtc.created', { self, role: self < peer ? 'offerer' : 'answerer', policy: pc.getConfiguration().iceTransportPolicy });
   // Chromium can remove failed pairs by the time it fires the terminal state.
-  const timer = window.setTimeout(() => {
+  const timers = [2000, 5000, 10000, 14000].map(delay => window.setTimeout(() => {
     if (pc.connectionState !== 'connected' && pc.connectionState !== 'closed') void snapshot('checking');
-  }, 4000);
+  }, delay));
   for (const name of ['signalingstatechange', 'icegatheringstatechange', 'iceconnectionstatechange', 'connectionstatechange'] as const) {
     pc.addEventListener(name, () => {
       log('rtc.state', { trigger: name, ...states() });
@@ -127,6 +147,7 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
   }
   pc.addEventListener('icecandidate', ({ candidate }) => {
     if (candidate) log('rtc.candidate', candidateFields(candidate));
+    else log('rtc.gathered', { outgoingIce, incomingIce, ...states() });
   });
   pc.addEventListener('icecandidateerror', event => {
     log('rtc.candidate-error', {
@@ -137,13 +158,28 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
 
   function signal(direction: 'in' | 'out', data: SignalData, sent?: boolean) {
     const fields: Fields = { direction, kind: data.kind, sent };
-    if ('sdp' in data) fields.descriptionId = /^o=\S+ (\d+) /m.exec(data.sdp)?.[1];
-    if (data.kind === 'ice' && direction === 'in') {
+    if ('sdp' in data) {
+      const descriptionId = /^o=\S+ (\d{1,20}) /m.exec(data.sdp)?.[1];
+      if (data.kind === 'offer') offerId = descriptionId;
+      fields.descriptionId = descriptionId;
+    }
+    if (sent === false) unsent++;
+    if (data.kind === 'ice') {
+      fields.index = direction === 'in' ? ++incomingIce : ++outgoingIce;
       try { Object.assign(fields, candidateFields(new RTCIceCandidate(data.candidate))); }
       catch { fields.reason = 'invalid-candidate'; }
     }
     log('rtc.signal', fields);
   }
 
-  return { log, signal, snapshot, stop: () => window.clearTimeout(timer) };
+  function stop() {
+    timers.forEach(timer => window.clearTimeout(timer));
+    const stage = pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed' ? 'data-channel'
+      : !pc.remoteDescription || !pc.localDescription ? 'signaling'
+      : !incomingIce || !outgoingIce ? 'candidate-exchange'
+      : lastChecks?.requestsSent && lastChecks.responsesReceived === 0 && lastChecks.requestsReceived === 0
+        ? 'ice-no-reply' : 'ice-checks';
+    log('rtc.summary', { ...states(), ...lastChecks, outgoingIce, incomingIce, unsent, stage });
+  }
+  return { id: link, log, signal, snapshot, stop };
 }

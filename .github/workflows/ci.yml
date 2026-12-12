@@ -53,6 +53,7 @@ jobs:
 
       - name: 端到端冒烟测试
         run: |
+          node --import tsx --test scripts/rtc.test.mjs
           npm run smoke
           npm run smoke -- --bundled
 

@@ -1,5 +1,6 @@
 /** 一键网络自检：服务器延迟 + ICE 收集到的映射端点与候选构成，结果供链路面板展示。 */
 import { ORIGIN } from './env';
+import { addressScope, diagnostic, failureKind } from './diagnostics';
 import { loadNativeConfig, parseServers } from './nativeConfig';
 
 export type SelfTestResult = {
@@ -16,12 +17,19 @@ export type SelfTestResult = {
   elapsedMs?: number;
 };
 
-function natHintFor(srflx: Array<{ address: string; port: number }>): string {
-  const ports = new Set(srflx.map((s) => s.port));
-  if (srflx.length === 0) return '未获取到公网映射，跨网直连可能较难、将依赖中继';
-  return ports.size > 1
-    ? '映射端口不稳定，疑似对称 NAT（P2P 可能需中继兜底）'
-    : 'STUN 映射稳定，P2P 直连条件较好';
+function selfTestResult(result: Omit<SelfTestResult, 'natHint'>): SelfTestResult {
+  const { srflx, source, latencyMs, elapsedMs, hostCount, relayCount } = result;
+  const ipv4 = srflx.filter(s => addressScope(s.address) === 'public-v4');
+  const v4Ports = new Set(ipv4.map(s => s.port)).size;
+  const globalV6 = srflx.filter(s => addressScope(s.address) === 'global-v6').length;
+  diagnostic('network.self-test', {
+    source, latencyMs: latencyMs ?? undefined, elapsedMs, hostCount, relayCount,
+    mappings: srflx.length, v4Ports, globalV6, peerTested: false,
+  });
+  const natHint = !srflx.length ? '未获取到 STUN 映射，请查看成员的实际链路状态。'
+    : v4Ports > 1 ? '检测到多个 IPv4 映射端口，跨网直连可能受限。请查看成员的实际链路状态。'
+    : '本机可访问 STUN。自检未测试对端，直连状态以成员列表为准。';
+  return { ...result, natHint };
 }
 
 async function measureLatency(): Promise<number | null> {
@@ -93,7 +101,7 @@ function gatherIce(): Promise<{ srflx: SelfTestResult['srflx']; hostCount: numbe
 
 export async function runNetworkSelfTest(): Promise<SelfTestResult> {
   const [latencyMs, ice] = await Promise.all([measureLatency(), gatherIce()]);
-  return { latencyMs, srflx: ice.srflx, hostCount: ice.hostCount, relayCount: ice.relayCount, natHint: natHintFor(ice.srflx), source: 'browser' };
+  return selfTestResult({ latencyMs, ...ice, source: 'browser' });
 }
 
 /** 优先用桌面端打包的 NativeP2P 组件做 STUN 探测（真实 ICE socket），不可用时返回 null 由浏览器路径兜底。 */
@@ -108,21 +116,26 @@ export async function nativeSelfTest(): Promise<SelfTestResult | null> {
   }
   const [latencyMs, native] = await Promise.all([
     measureLatency(),
-    api.nativeP2pStunTest(stunServer).catch(() => null),
+    api.nativeP2pStunTest(stunServer).catch(error => {
+      diagnostic('network.stun-error', { source: 'native', error: failureKind(error) });
+      return null;
+    }),
   ]);
-  if (!native || native.status !== 'PASS') return null;
+  if (!native) return null;
   const mappings: any[] = Array.isArray(native.mappings) ? native.mappings : [];
   const srflx = mappings
     .filter((m) => m?.mapped_ip && m?.mapped_port)
     .map((m) => ({ address: String(m.mapped_ip), port: Number(m.mapped_port) }));
-  if (!srflx.length) return null;
-  return {
+  if (native.status !== 'PASS' || !srflx.length) {
+    diagnostic('network.stun-error', { source: 'native', error: 'no-mapping' });
+    return null;
+  }
+  return selfTestResult({
     latencyMs,
     srflx,
     hostCount: 0,
     relayCount: 0,
-    natHint: natHintFor(srflx),
     source: 'native',
     elapsedMs: typeof native.elapsed_ms === 'number' ? native.elapsed_ms : undefined,
-  };
+  });
 }

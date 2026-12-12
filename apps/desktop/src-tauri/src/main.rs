@@ -7,7 +7,7 @@
 //   · 诊断日志、设备登录项、全窗口快捷键、托盘
 // 已知降级（与 Electron 版的差异）：
 //   · 无 setWebRTCUDPPortRange 等价 API：手动转发端口范围不再生效，
-//     自动 PCP/NAT-PMP 映射仍按候选实际端口工作（无续租定时器，有效期 1800s）
+//     自动 PCP/NAT-PMP 映射仍按候选实际端口申请和续租
 //   · 无会话级代理：proxy 设置仅持久化，实际流量跟随系统代理
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -22,8 +22,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{
-    image::Image, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    image::Image, menu::{Menu, MenuItem}, tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
@@ -393,16 +395,30 @@ fn write_ipv4_mapped(buf: &mut [u8], offset: usize, addr: &str) {
     }
 }
 
-async fn udp_exchange(socket: &tokio::net::UdpSocket, request: &[u8]) -> Option<Vec<u8>> {
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MappingTrace {
+    stage: &'static str,
+    pcp: Option<&'static str>,
+    pcp_code: Option<u8>,
+    pmp: Option<&'static str>,
+    pmp_code: Option<u16>,
+}
+
+async fn udp_exchange(socket: &tokio::net::UdpSocket, request: &[u8], outcome: &mut Option<&'static str>) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 2048];
     for _ in 0..2 {
+        *outcome = Some("send-error");
         socket.send(request).await.ok()?;
         match tokio::time::timeout(Duration::from_millis(450), socket.recv_from(&mut buf)).await {
             Ok(Ok((n, _))) => {
+                *outcome = Some("invalid-reply");
                 buf.truncate(n);
                 return Some(buf);
             }
-            _ => continue,
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => *outcome = Some("refused"),
+            Ok(Err(_)) => *outcome = Some("receive-error"),
+            Err(_) => *outcome = Some("timeout"),
         }
     }
     None
@@ -495,8 +511,10 @@ fn parse_pmp_map(pkt: &[u8], port: u16, address: &str) -> Option<Option<Lease>> 
     }))
 }
 
-async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lease>) -> Option<Lease> {
+async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lease>, trace: &mut MappingTrace) -> Option<Lease> {
+    trace.stage = "bind";
     let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    trace.stage = "gateway-connect";
     socket.connect((gateway, 5351)).await.ok()?;
     let local = socket.local_addr().ok()?.ip().to_string();
     if let Some(p) = prev {
@@ -509,31 +527,24 @@ async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lea
     // PCP 优先
     let req = pcp_request(&local, port, &nonce, lifetime, prev);
     let mut method_lease: Option<Lease> = None;
-    let mut pcp_unsupported = true;
-    if let Some(pkt) = udp_exchange(&socket, &req).await {
+    trace.stage = "pcp-map";
+    if let Some(pkt) = udp_exchange(&socket, &req, &mut trace.pcp).await {
         if let Some(parsed) = parse_pcp_response(&pkt, &nonce, port) {
-            match parsed {
-                Some(mut lease) => {
-                    lease.local_address = local.clone();
-                    lease.gateway = gateway.to_string();
-                    method_lease = Some(lease);
-                    pcp_unsupported = false;
-                }
-                None => {}
-            }
+            trace.pcp_code = Some(pkt[3]);
+            trace.pcp = Some(if parsed.is_some() { "ok" } else { "rejected" });
+            method_lease = parsed;
         }
     }
-    if method_lease.is_none() && pcp_unsupported {
+    if method_lease.is_none() {
         // NAT-PMP：先取网关公网地址再映射
-        let addr_req = vec![0u8; 2];
-        let mut pmp_addr: Option<String> = None;
-        if let Some(pkt) = udp_exchange(&socket, &addr_req).await {
-            if let Some(parsed) = parse_pmp_address(&pkt) {
-                pmp_addr = parsed;
-            }
-        }
-        let gw_addr = pmp_addr?;
+        trace.stage = "nat-pmp-address";
+        let pkt = udp_exchange(&socket, &[0, 0], &mut trace.pmp).await?;
+        let addr = parse_pmp_address(&pkt)?;
+        trace.pmp_code = Some(u16::from_be_bytes([pkt[2], pkt[3]]));
+        trace.pmp = Some(if addr.is_some() { "ok" } else { "rejected" });
+        let gw_addr = addr?;
         if !is_public_ipv4(&gw_addr) {
+            trace.stage = "non-public-address";
             return None;
         }
         let mut req = vec![0u8; 12];
@@ -542,19 +553,21 @@ async fn map_exchange(gateway: &str, port: u16, lifetime: u32, prev: Option<&Lea
         let ext = if lifetime == 0 { 0 } else { prev.map(|p| p.port).unwrap_or(port) };
         req[6..8].copy_from_slice(&ext.to_be_bytes());
         req[8..12].copy_from_slice(&lifetime.to_be_bytes());
-        if let Some(pkt) = udp_exchange(&socket, &req).await {
-            if let Some(Some(mut lease)) = parse_pmp_map(&pkt, port, &gw_addr) {
-                lease.local_address = local.clone();
-                lease.gateway = gateway.to_string();
-                method_lease = Some(lease);
-            }
-        }
+        trace.stage = "nat-pmp-map";
+        trace.pmp_code = None;
+        let pkt = udp_exchange(&socket, &req, &mut trace.pmp).await?;
+        method_lease = parse_pmp_map(&pkt, port, &gw_addr)?;
+        trace.pmp_code = Some(u16::from_be_bytes([pkt[2], pkt[3]]));
+        trace.pmp = Some(if method_lease.is_some() { "ok" } else { "rejected" });
     }
-    method_lease
+    let mut lease = method_lease?;
+    lease.local_address = local;
+    lease.gateway = gateway.to_string();
+    Some(lease)
 }
 
 impl PortMapper {
-    async fn acquire(self: &Arc<Self>, owner: &str, port: u16, candidate: Option<&str>) -> Option<Value> {
+    async fn acquire(self: &Arc<Self>, owner: &str, port: u16, candidate: Option<&str>, trace: &mut MappingTrace) -> Option<Value> {
         {
             let mut entries = self.entries.lock().unwrap();
             let entry = entries.entry(port).or_insert_with(|| LeaseEntry {
@@ -565,9 +578,11 @@ impl PortMapper {
             entry.owners.insert(owner.to_string());
             if let Some(lease) = &entry.lease {
                 if candidate.map(|c| c != lease.local_address).unwrap_or(false) || !is_public_ipv4(&lease.address) {
+                    trace.stage = "cached-lease-mismatch";
                     entry.owners.remove(owner);
                     return None;
                 }
+                trace.stage = "cached";
                 return Some(json!({ "address": lease.address, "port": lease.port, "method": lease.method }));
             }
         }
@@ -580,22 +595,26 @@ impl PortMapper {
                 }
             }
         };
+        trace.stage = "gateway-lookup";
         let Some(gateway) = tokio::task::spawn_blocking(find_default_gateway).await.ok().flatten() else {
             rollback_owner();
             return None;
         };
-        if !is_public_ipv4(&gateway) && gateway.parse::<Ipv4Addr>().is_err() {
+        if gateway.parse::<Ipv4Addr>().is_err() {
+            trace.stage = "invalid-gateway";
             rollback_owner();
             return None;
         }
-        let Some(lease) = map_exchange(&gateway, port, MAPPING_LIFETIME, None).await else {
+        let Some(lease) = map_exchange(&gateway, port, MAPPING_LIFETIME, None, trace).await else {
             rollback_owner();
             return None;
         };
         if !is_public_ipv4(&lease.address) || lease.port == 0 {
+            trace.stage = if lease.port == 0 { "invalid-port" } else { "non-public-address" };
             rollback_owner();
             return None;
         }
+        trace.stage = "mapped";
         let mut entries = self.entries.lock().unwrap();
         let entry = entries.entry(port).or_insert_with(|| LeaseEntry {
             owners: HashSet::new(),
@@ -638,7 +657,7 @@ impl PortMapper {
             }
         }
         for (port, lease) in to_delete {
-            let _ = map_exchange(&lease.gateway, port, 0, Some(&lease)).await;
+            let _ = map_exchange(&lease.gateway, port, 0, Some(&lease), &mut MappingTrace::default()).await;
         }
     }
 
@@ -656,7 +675,7 @@ impl PortMapper {
                 .collect()
         };
         for (port, lease) in drained {
-            let _ = map_exchange(&lease.gateway, port, 0, Some(&lease)).await;
+            let _ = map_exchange(&lease.gateway, port, 0, Some(&lease), &mut MappingTrace::default()).await;
         }
     }
 }
@@ -688,7 +707,7 @@ async fn renewal_loop(mapper: Arc<PortMapper>, port: u16) {
             }
         };
         let Some(current) = still else { break };
-        match map_exchange(&current.gateway, port, MAPPING_LIFETIME, Some(&current)).await {
+        match map_exchange(&current.gateway, port, MAPPING_LIFETIME, Some(&current), &mut MappingTrace::default()).await {
             Some(new_lease) if is_public_ipv4(&new_lease.address) && new_lease.port != 0 => {
                 failures = 0;
                 let mut entries = mapper.entries.lock().unwrap();
@@ -821,13 +840,78 @@ fn connection_info(app: &AppHandle, shared: &Shared) -> Value {
     })
 }
 
-fn record_diagnostic(shared: &Shared, event: &str, fields: Value) {
-    let line = json!({ "ts": now_ms(), "event": event, "fields": fields }).to_string();
-    if let Some(parent) = shared.diagnostics_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+// 多个映射任务可同时完成。整条 JSON 和换行一起写，导出也使用同一把锁。
+static DIAGNOSTIC_IO: StdMutex<()> = StdMutex::new(());
+
+fn append_diagnostic(path: &Path, event: &str, fields: Value) -> std::io::Result<()> {
+    let _guard = DIAGNOSTIC_IO.lock().unwrap();
+    let mut line = json!({ "ts": now_ms(), "event": event, "fields": fields }).to_string();
+    line.push('\n');
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&shared.diagnostics_path) {
-        let _ = writeln!(f, "{line}");
+    std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(line.as_bytes())
+}
+
+fn record_diagnostic(shared: &Shared, event: &str, fields: Value) {
+    if let Err(e) = append_diagnostic(&shared.diagnostics_path, event, fields) {
+        eprintln!("诊断日志写入失败: {e}");
+    }
+}
+
+fn diagnostic_snapshot(path: &Path) -> Result<String, String> {
+    let content = {
+        let _guard = DIAGNOSTIC_IO.lock().unwrap();
+        std::fs::read_to_string(path).map_err(|e| format!("读取诊断日志失败: {e}"))?
+    };
+    // 旧版可能把两个并发事件写在同一行。只修复导出副本，保留原日志。
+    if !content.contains("}{") {
+        return Ok(content);
+    }
+    let mut output = String::with_capacity(content.len());
+    for line in content.lines().filter(|s| !s.trim().is_empty()) {
+        if line.contains("}{") {
+            let records = serde_json::Deserializer::from_str(line).into_iter::<Value>();
+            if let Ok(events) = records.collect::<Result<Vec<_>, _>>() {
+                for event in events {
+                    output.push_str(&event.to_string());
+                    output.push('\n');
+                }
+                continue;
+            }
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_export_one_record_per_line() {
+        let path = std::env::temp_dir().join(format!("lumen-log-{}.log", random_hex(8)));
+        let old = r#"{"event":"old-a"}{"event":"old-b"}"#;
+        std::fs::write(&path, format!("{old}\n\n")).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for i in 0..25 {
+                        append_diagnostic(&path, "rtc.router-map", json!({ "index": i })).unwrap();
+                    }
+                });
+            }
+        });
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let snapshot = diagnostic_snapshot(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(raw.starts_with(old));
+        assert_eq!(raw.lines().skip(2).filter(|s| serde_json::from_str::<Value>(s).is_ok()).count(), 100);
+        let events: Vec<Value> = snapshot.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(events.len(), 102);
+        assert_eq!(events[1]["event"], "old-b");
     }
 }
 
@@ -876,21 +960,28 @@ fn node_binary(app: &AppHandle) -> PathBuf {
     }
 }
 
-async fn wait_health(port: u16) -> bool {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build();
-    let client = match client {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
+async fn wait_health(shared: &Shared, port: u16) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| format!("无法初始化本地服务检查: {e}"))?;
     for _ in 0..60 {
+        let status = shared.child.lock().unwrap().as_mut()
+            .ok_or("本地服务已停止")?
+            .try_wait()
+            .map_err(|e| format!("无法检查本地服务进程: {e}"))?;
+        if let Some(status) = status {
+            return Err(format!("内置 Node 服务在启动时退出（{status}）"));
+        }
         if let Ok(resp) = client.get(format!("http://127.0.0.1:{port}/api/health")).send().await {
             if resp.status().is_success() {
-                return true;
+                return Ok(());
             }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    false
+    Err("本地服务启动超时".into())
 }
 
 async fn kill_child(child: Option<Child>) {
@@ -935,9 +1026,9 @@ async fn spawn_server(app: &AppHandle, shared: &Shared, tailnet_host: Option<Str
         .map_err(|e| format!("无法启动本地服务: {e}"))?;
     let displaced = shared.child.lock().unwrap().replace(child);
     kill_child(displaced).await;
-    if !wait_health(port).await {
+    if let Err(e) = wait_health(shared, port).await {
         stop_server(shared).await;
-        return Err("本地服务启动超时".into());
+        return Err(e);
     }
     {
         let mut conn = shared.conn.lock().unwrap();
@@ -1078,7 +1169,7 @@ async fn export_diagnostics_inner(app: &AppHandle, shared: &Shared) -> Result<bo
     let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
         return Ok(false);
     };
-    let content = std::fs::read_to_string(&shared.diagnostics_path).unwrap_or_default();
+    let content = diagnostic_snapshot(&shared.diagnostics_path)?;
     std::fs::write(&dest, content).map_err(|e| format!("导出诊断日志失败: {e}"))?;
     Ok(true)
 }
@@ -1142,8 +1233,14 @@ fn set_login_item(enabled: bool) -> Result<bool, String> {
 
 #[tauri::command]
 async fn map_rtc_udp(shared: State<'_, Shared>, owner: String, port: u16, address: Option<String>) -> Result<Option<Value>, String> {
-    let result = shared.mapper.acquire(&owner, port, address.as_deref()).await;
-    record_diagnostic(&shared, "rtc.router-map", json!({ "ok": result.is_some(), "port": result.as_ref().and_then(|v| v.get("port")), "method": result.as_ref().and_then(|v| v.get("method")) }));
+    let started = Instant::now();
+    let mut trace = MappingTrace::default();
+    let result = shared.mapper.acquire(&owner, port, address.as_deref(), &mut trace).await;
+    record_diagnostic(&shared, "rtc.router-map", json!({
+        "link": owner, "localPort": port, "durationMs": started.elapsed().as_millis(),
+        "ok": result.is_some(), "port": result.as_ref().and_then(|v| v.get("port")),
+        "method": result.as_ref().and_then(|v| v.get("method")), "probe": trace,
+    }));
     Ok(result)
 }
 
@@ -1767,7 +1864,7 @@ fn platform_slug() -> &'static str {
     }
 }
 
-async fn init_and_show(app: AppHandle) {
+async fn init_and_show(app: &AppHandle) -> Result<(), String> {
     let shared = app.state::<Shared>().inner().clone();
     cleanup_old_incoming(&shared.incoming_root, &shared.incoming_session_dir);
 
@@ -1783,28 +1880,20 @@ async fn init_and_show(app: AppHandle) {
         let conn = shared.conn.lock().unwrap();
         (conn.settings.mode.clone(), if conn.settings.mode == "tailnet" { detected_tailnet.clone() } else { None })
     };
-    let started = spawn_server(&app, &shared, tailnet_host.clone()).await;
-    if started.is_err() && mode == "tailnet" {
+    let started = spawn_server(app, &shared, tailnet_host).await;
+    let local_origin = if started.is_err() && mode == "tailnet" {
         {
             let mut conn = shared.conn.lock().unwrap();
             conn.settings.mode = "cloud".into();
         }
         record_diagnostic(&shared, "socket.tailnet-unavailable", json!({ "reason": "listen-failed" }));
-        if let Err(e) = spawn_server(&app, &shared, None).await {
-            eprintln!("Lumen 启动失败: {e}");
-            return;
-        }
-    } else if let Err(e) = started {
-        eprintln!("Lumen 启动失败: {e}");
-        return;
-    }
-
-    let info = connection_info(&app, &shared);
-    let local_origin = info.get("localOrigin").and_then(|v| v.as_str()).unwrap_or("http://127.0.0.1:8787").to_string();
-    let url: url::Url = match local_origin.parse() {
-        Ok(u) => u,
-        Err(_) => return,
+        spawn_server(app, &shared, None).await?
+    } else {
+        started?
     };
+
+    let info = connection_info(app, &shared);
+    let url = local_origin.parse().map_err(|e| format!("本地服务地址无效: {e}"))?;
     let init_script = format!(
         "window.__LUMEN_CONNECTION__ = {}; window.__LUMEN_PLATFORM__ = {};",
         serde_json::to_string(&info).unwrap_or_else(|_| "null".into()),
@@ -1820,16 +1909,27 @@ async fn init_and_show(app: AppHandle) {
     } else {
         tauri::window::Color(7, 11, 20, 255)
     };
-    let builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url))
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("Lumen 流明")
         .inner_size(1180.0, 780.0)
         .min_inner_size(660.0, 520.0)
         .decorations(false)
         .background_color(bg)
-        .initialization_script(&init_script);
-    match builder.build() {
-        Ok(_) => record_diagnostic(&shared, "app.start", json!({ "mode": mode })),
-        Err(e) => eprintln!("窗口创建失败: {e}"),
+        .initialization_script(&init_script)
+        .build()
+        .map_err(|e| format!("窗口创建失败: {e}"))?;
+    record_diagnostic(&shared, "app.start", json!({
+        "mode": info["mode"], "platform": std::env::consts::OS, "arch": std::env::consts::ARCH,
+        "version": env!("CARGO_PKG_VERSION"), "proxyMode": info["proxyMode"], "autoMapPorts": info["autoMapPorts"],
+    }));
+    Ok(())
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
     }
 }
 
@@ -1840,9 +1940,7 @@ fn toggle_main_window(app: &AppHandle) {
         if visible && focused {
             let _ = window.hide();
         } else {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+            show_main_window(app);
         }
     }
 }
@@ -1851,15 +1949,7 @@ fn main() {
     let session_dir_name = format!("{}-{}", std::process::id(), random_hex(8));
 
     let builder = tauri::Builder::default()
-        .plugin(
-            tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }),
-        )
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main_window(app)))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -1953,37 +2043,35 @@ fn main() {
             tray_menu.append(&open_item)?;
             tray_menu.append(&export_item)?;
             tray_menu.append(&quit_item)?;
-            let icon = Image::from_bytes(include_bytes!("../icons/icon.png")).ok();
-            let mut tray = TrayIconBuilder::new()
+            let tray = TrayIconBuilder::new()
                 .menu(&tray_menu)
                 .tooltip("Lumen 流明")
                 .on_menu_event(move |app, event| match event.id().as_ref() {
-                    "open" => toggle_main_window(app),
+                    "open" => show_main_window(app),
                     "export-diagnostics" => {
                         let app_clone = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let shared = app_clone.state::<Shared>().inner().clone();
-                            let _ = export_diagnostics_inner(&app_clone, &shared).await;
+                            if let Err(e) = export_diagnostics_inner(&app_clone, &shared).await {
+                                app_clone.dialog().message(e).title("导出诊断日志失败")
+                                    .kind(tauri_plugin_dialog::MessageDialogKind::Error).show(|_| {});
+                            }
                         });
                     }
                     "quit" => app.exit(0),
                     _ => {}
-                })
+                });
+            // macOS 点击图标只弹出菜单，避免选中「打开」后又切换窗口可见性。
+            #[cfg(target_os = "macos")]
+            let tray = tray.icon_templated(Image::from_bytes(include_bytes!("../icons/tray-template.png"))?);
+            #[cfg(not(target_os = "macos"))]
+            let tray = tray
+                .icon(Image::from_bytes(include_bytes!("../icons/icon.png"))?)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                         toggle_main_window(tray.app_handle());
                     }
                 });
-            if let Some(icon) = icon {
-                #[cfg(target_os = "macos")]
-                {
-                    tray = tray.icon_templated(icon);
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    tray = tray.icon(icon);
-                }
-            }
             tray.build(app)?;
 
             // 全局快捷键：显示/隐藏主窗口
@@ -1998,7 +2086,13 @@ fn main() {
 
             let init_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                init_and_show(init_handle).await;
+                if let Err(e) = init_and_show(&init_handle).await {
+                    eprintln!("Lumen 启动失败: {e}");
+                    init_handle.dialog().message(e)
+                        .title("Lumen 启动失败")
+                        .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                        .show(move |_| init_handle.exit(1));
+                }
             });
             Ok(())
         });
@@ -2007,6 +2101,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main_window(app_handle);
+            }
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(shared) = app_handle.try_state::<Shared>() {
                     stop_native_session(&shared);

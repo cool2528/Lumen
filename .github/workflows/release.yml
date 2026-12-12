@@ -114,6 +114,18 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: '-'
         run: npm run build -w @lumen/desktop
+      - name: 用签名后的 macOS 内置 Node 验证服务启动
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$volume" apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          trap 'hdiutil detach "$volume"' EXIT
+          app="$volume/Lumen 流明.app"
+          codesign --verify --deep --strict "$app"
+          cmp apps/server/dist/index.mjs "$app/Contents/Resources/server/server.mjs"
+          "$app/Contents/MacOS/node" scripts/smoke.mjs --bundled
       - name: 整理安装包
         shell: bash
         run: |
