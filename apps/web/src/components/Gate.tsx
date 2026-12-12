@@ -9,6 +9,7 @@ import type { Theme } from '../lib/theme';
 import { IconBolt, IconCheck, IconCloud, IconCopy, IconSettings, IconWifi } from './icons';
 import ThemeToggle from './ThemeToggle';
 import SettingsSheet from './SettingsSheet';
+import ServiceLink from './ServiceLink';
 
 type Props = {
   onEnter: (room: string, name: string) => void;
@@ -31,6 +32,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
   const nameRef = useRef<HTMLInputElement>(null);
   const settings = useConnectionSettings();
   const { connectionMode, setConnectionMode, tailnetAvailable } = settings;
+  const needsTailnet = IS_DESKTOP_APP && connectionMode === 'tailnet' && !tailnetAvailable;
 
   useEffect(() => {
     void fetchInfo().then((data) => setInfo(data));
@@ -49,6 +51,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy || needsTailnet) return;
     onClearError();
     setBusy(true);
     try {
@@ -118,15 +121,25 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
                   <IconWifi />
                   <span><b>局域网</b><small>同一 Wi-Fi</small></span>
                 </label>
-                {(tailnetAvailable || connectionMode === 'tailnet') && <label className={`connection-option ${connectionMode === 'tailnet' ? 'selected' : ''}`}>
+                <label className={`connection-option ${connectionMode === 'tailnet' ? 'selected' : ''}`}>
                   <input type="radio" name="connection" value="tailnet" checked={connectionMode === 'tailnet'} onChange={() => { setConnectionMode('tailnet'); setServerError(''); }} />
                   <IconBolt />
-                  <span><b>Tailscale</b><small>跨网私有连接</small></span>
-                </label>}
+                  <span><b>Tailscale</b><small>{settings.checkingTailnet ? '检测中…' : tailnetAvailable ? '跨网 · 已就绪' : settings.tailnetError ? '检测失败' : '跨网 · 未就绪'}</small></span>
+                </label>
               </div>
-              <span className="field-hint">{connectionMode === 'cloud' ? '两端输入同一房间号即可，Lumen 会自动尝试直连'
-                : connectionMode === 'tailnet' ? '在这台电脑托管房间，其他设备连接同一个 Tailnet 后打开邀请链接'
-                : '在这台电脑创建房间，其他设备需连接同一网络'}</span>
+              {connectionMode === 'tailnet' ? (
+                <div className="tailnet-guide" aria-live="polite">
+                  {needsTailnet
+                    ? <span>{settings.tailnetError ? '检测失败。' : '尚未检测到本机 Tailscale 地址。'}请在两台设备上安装并登录 Tailscale，加入同一个 Tailnet 后重新检测。</span>
+                    : <span>已检测到本机 Tailscale 地址。在这台电脑建房，另一台设备连接同一个 Tailnet 后，用浏览器打开邀请链接。</span>}
+                  <div>
+                    {needsTailnet && <ServiceLink url="https://tailscale.com/download" label="官方下载" />}
+                    <button type="button" className="link-btn" disabled={settings.checkingTailnet}
+                      onClick={() => { setServerError(''); void settings.refreshTailnet(); }}>重新检测</button>
+                  </div>
+                </div>
+              ) : <span className="field-hint">{connectionMode === 'cloud' ? '两端输入同一房间号即可，Lumen 会自动尝试直连'
+                : '在这台电脑创建房间，其他设备需连接同一网络'}</span>}
             </fieldset>
           )}
           <label className="field">
@@ -166,11 +179,11 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
                 spellCheck={false}
                 enterKeyHint="go"
               />
-              <button type="button" className="icon-btn" onClick={copyLink} title={copied ? '已复制邀请链接' : '复制邀请链接'} disabled={busy}>
+              <button type="button" className="icon-btn" onClick={copyLink} title={copied ? '已复制邀请链接' : '复制邀请链接'} disabled={busy || needsTailnet}>
                 {copied ? <IconCheck /> : <IconCopy />}
               </button>
             </div>
-            <span className="field-hint">同一房间号的设备可以互传文件、聊天</span>
+            <span className="field-hint">{connectionMode === 'tailnet' ? '只需一台电脑建房，其他设备通过邀请链接加入' : '同一房间号的设备可以互传文件、聊天'}</span>
           </label>
 
           <button
@@ -188,9 +201,9 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
             <span className="settings-entry-arrow" aria-hidden>›</span>
           </button>
 
-          <button className="btn primary" type="submit" disabled={busy}>
+          <button className="btn primary" type="submit" disabled={busy || needsTailnet}>
             <IconBolt width={18} height={18} />
-            进入房间
+            {needsTailnet ? '等待 Tailscale 连接' : '进入房间'}
           </button>
 
           {shared && (
@@ -241,7 +254,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
             <IconCloud />
             <div>
               <b>跨网中转</b>
-              <span>P2P 不通自动兜底</span>
+              <span>直连失败手动选择</span>
             </div>
           </div>
           <div className="feat">

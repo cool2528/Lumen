@@ -62,13 +62,14 @@ function candidateFields(candidate: RTCIceCandidate): Fields {
 
 function iceServer(url?: string) {
   if (!url) return undefined;
+  if (/^turns?:/i.test(url)) return 'turn';
   if (/^stuns?:stun\.cloudflare\.com:/i.test(url)) return 'cloudflare';
   const google = /^stuns?:stun(\d*)\.l\.google\.com:/i.exec(url);
   return google ? 'google' + google[1] : 'other';
 }
 
 /** Passive observers for a desktop connection. Both ends can match the offer's de-identified SDP session ID. */
-export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
+export function observeRtc(pc: RTCPeerConnection, self: string, peer: string, isOfferer = self < peer) {
   if (!window.lumenDesktop?.recordDiagnostic) return;
   const link = 'l' + randomId(12);
   const started = performance.now();
@@ -132,7 +133,7 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string) {
     }
   }
 
-  log('rtc.created', { self, role: self < peer ? 'offerer' : 'answerer', policy: pc.getConfiguration().iceTransportPolicy });
+  log('rtc.created', { self, role: isOfferer ? 'offerer' : 'answerer', policy: pc.getConfiguration().iceTransportPolicy });
   // Chromium can remove failed pairs by the time it fires the terminal state.
   const timers = [2000, 5000, 10000, 14000].map(delay => window.setTimeout(() => {
     if (pc.connectionState !== 'connected' && pc.connectionState !== 'closed') void snapshot('checking');

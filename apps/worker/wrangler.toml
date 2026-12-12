@@ -7,7 +7,7 @@
 #   3) npm run build && npm run deploy:worker
 #
 # 免费额度足够个人/小团队：
-#   Workers 10 万请求/天 · Durable Objects 1 万请求/天 · KV 1 GB/月 + 1000 次写/天
+#   Workers 10 万请求/天 · Durable Objects 10 万请求/天 · KV 1 GB 存储 + 1000 次写/天
 
 name = "lumen"
 main = "src/index.ts"

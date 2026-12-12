@@ -127,6 +127,17 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
             </label>
           </section>
 
+          {inRoom && IS_DESKTOP_APP && (
+            <section className="set-section">
+              <h3>Tailscale 跨网传输</h3>
+              <div className="tailnet-guide">
+                <span>{s.checkingTailnet ? '正在检测本机地址…' : s.tailnetAvailable ? '已检测到本机 Tailscale 地址。' : '尚未检测到本机 Tailscale 地址。'}
+                  {s.connectionMode === 'tailnet' ? '同一 Tailnet 的设备可通过邀请链接加入。' : '点房间顶部的模式按钮返回入房页，即可选择 Tailscale 并查看安装指引。'}</span>
+                <div><button type="button" className="link-btn" disabled={s.checkingTailnet} onClick={() => void s.refreshTailnet()}>重新检测</button></div>
+              </div>
+            </section>
+          )}
+
           {showLoginItem && (
             <section className="set-section">
               <h3>开机自启</h3>

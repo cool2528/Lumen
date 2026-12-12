@@ -62,6 +62,28 @@ try {
   });
 
   const mk = () => browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const desktop = await mk();
+  await desktop.addInitScript(() => {
+    window.lumenDesktop = {
+      isDesktop: true,
+      connection: { mode: 'cloud', cloudUrl: location.origin },
+      checkTailnet: async () => !!window.tailnetReady,
+    };
+  });
+  const gate = await desktop.newPage();
+  await gate.goto(BASE, { waitUntil: 'networkidle' });
+  await gate.locator('.connection-option').filter({ hasText: 'Tailscale' }).click();
+  check('未连接时仍可找到 Tailscale 指引，禁止生成无效邀请',
+    await gate.locator('.tailnet-guide').isVisible() && await gate.locator('.room-row button').isDisabled()
+    && await gate.locator('button[type=submit]').isDisabled());
+  await gate.evaluate(() => { window.tailnetReady = true; });
+  await gate.getByText('重新检测', { exact: true }).click();
+  await gate.waitForSelector('button[type=submit]:enabled');
+  check('重新检测 Tailscale 就绪后可入房', await gate.locator('.room-row button').isEnabled());
+  await gate.evaluate(() => { window.tailnetReady = false; window.dispatchEvent(new Event('focus')); });
+  await gate.waitForSelector('button[type=submit]:disabled');
+  check('窗口重新获得焦点时刷新 Tailscale 状态', await gate.locator('.room-row button').isDisabled());
+  await desktop.close();
   async function enter(ctx, name, room) {
     const page = await ctx.newPage();
     await page.goto(BASE, { waitUntil: 'networkidle' });
@@ -126,6 +148,56 @@ try {
   await pageB.waitForTimeout(500);
   check('搜索命中并高亮', (await pageB.locator('mark.search-hl').count()) >= 2
     && ((await pageB.locator('.search-count').textContent()) || '').includes('1/1'));
+
+  // 没有在线对端时，小文件也不能自动进入服务端存储。
+  const alone = await enter(await mk(), 'E2E单机', 'E2E002');
+  let uploads = 0;
+  alone.on('request', r => { if (r.url().includes('/api/upload')) uploads++; });
+  await alone.locator('input[type="file"][multiple]').setInputFiles({
+    name: 'manual.txt', mimeType: 'text/plain', buffer: Buffer.from('manual storage'),
+  });
+  await alone.locator('.attach-send').click();
+  const store = alone.getByText('上传到服务器暂存 24 小时', { exact: true });
+  await store.waitFor({ timeout: 5000 });
+  check('直连不可用时不自动上传小文件', uploads === 0);
+  await store.click();
+  await alone.waitForSelector('.filecard.done', { timeout: 10000 });
+  check('明确选择暂存后才上传', uploads === 1);
+
+  // 让浏览器拒绝建链，验证手动入口、关闭配置和失败重试都不会自动上传。
+  const blocked = await mk();
+  await blocked.addInitScript(() => {
+    window.relayAttempts = 0;
+    window.RTCPeerConnection = class {
+      constructor(config) {
+        if (config.iceTransportPolicy === 'relay') window.relayAttempts++;
+        throw new DOMException('unavailable', 'NotSupportedError');
+      }
+    };
+  });
+  const sender = await enter(blocked, 'E2E发送', 'E2E003');
+  const other = await mk();
+  await other.addInitScript(() => { window.RTCPeerConnection = undefined; });
+  await enter(other, 'E2E接收', 'E2E003');
+  await sender.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('2 人'));
+  sender.on('request', r => { if (r.url().includes('/api/upload')) uploads++; });
+  await sender.locator('input[type="file"][multiple]').setInputFiles({
+    name: 'turn.txt', mimeType: 'text/plain', buffer: Buffer.from('manual relay'),
+  });
+  await sender.locator('.attach-send').click();
+  const turn = sender.getByText('使用 TURN 中继', { exact: true });
+  await turn.click();
+  const dialog = sender.getByRole('dialog', { name: '使用 TURN 中继' });
+  check('TURN 免费地址预填且打开弹窗不会使用中继',
+    await dialog.locator('.input').first().inputValue() === 'free.expressturn.com:3478' &&
+    await sender.evaluate(() => window.relayAttempts === 0));
+  await dialog.getByLabel('TURN 用户名').fill('test-user');
+  await dialog.getByLabel('TURN 密码').fill('test-value');
+  await dialog.getByRole('button', { name: '用 TURN 发送此文件' }).click();
+  await sender.getByText('重试 TURN 中继', { exact: true }).waitFor({ timeout: 5000 });
+  check('手动 TURN 失败后保留选择，不写 KV 或本地凭据',
+    uploads === 1 && await sender.evaluate(() => window.relayAttempts === 1 &&
+      !JSON.stringify([localStorage, sessionStorage]).includes('test-value')));
 } catch (err) {
   console.error('E2E crashed:', err);
   failures.push('crash');

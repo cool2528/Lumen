@@ -11,7 +11,7 @@
 
 ## 核心能力
 
-- **优先点对点直连**：文件优先走 WebRTC。小图可内嵌，小文件可用服务端或 Cloudflare KV 中转。云端直连失败时，可以主动选择实时转发，文件不写入 KV。
+- **优先点对点直连**。小图可内嵌。云端直连失败后可手动选择 TURN 中继或实时转发，只有主动选择暂存才会把文件上传到 Cloudflare KV。
 - **大文件流式传输**：桌面端按块读取并接收到磁盘，进度与错误直接显示在文件卡片上；不设人为 P2P 文件大小上限。浏览器接收端因内存限制最多接收 200 MiB。
 - **全免费零绑卡**：云端版只用 Cloudflare 免费层（Workers + Durable Objects + KV + Assets），不依赖需要绑卡的 R2。
 - **实时聊天**：基于 WebSocket 的房间广播 + 输入状态 + 历史消息 + 系统通知。
@@ -87,7 +87,7 @@ npm run deploy:worker
 
 部署完成后会得到一个 `https://lumen.<your-subdomain>.workers.dev` 地址，全球可访问，手机浏览器直接打开即可。
 
-**免费额度**：Workers 10 万请求/天 · Durable Objects 1 万请求/天 · KV 1GB/月 + 1000 次写/天。KV 单值上限为 25 MiB，实时转发使用房间 WebSocket。
+[Workers 免费档](https://developers.cloudflare.com/workers/platform/pricing/)每天提供 10 万次请求。[Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/)每天提供 10 万次请求和 13,000 GB·秒运行额度，入站 WebSocket 消息按每 20 条计 1 次请求。[KV](https://developers.cloudflare.com/kv/platform/pricing/)提供 1 GB 存储空间和每天 1,000 次写入，每个暂存文件分别写入文件内容和元数据。
 
 ### 方案 B：Cloudflare Tunnel（保留本地服务）
 
@@ -118,13 +118,17 @@ cloudflared tunnel run lumen
 
 ### 通过 Tailscale 跨网传输
 
-该入口在桌面端检测到 Tailscale 地址后显示。返回 Lumen 窗口时会重新检测。两台设备连接到同一个 Tailnet 后，在负责托管房间的 Lumen 桌面端选择 **Tailscale** 并进入房间。另一台设备扫描房间二维码或打开邀请链接，通过浏览器加入。
+桌面端入房页的「连接方式」始终显示 **Tailscale**。已在房间时，点顶部当前模式返回入房页。双方安装 [Tailscale](https://tailscale.com/download) 并加入同一个 Tailnet。Lumen 启动和窗口重新获得焦点时会检测本机的 Tailscale IPv4 地址，也可点击「重新检测」。仅需一台电脑选择 Tailscale 并建房，另一台设备扫码或在浏览器打开邀请链接。
 
 房间服务监听本机回环和 Tailscale IPv4 地址，文件通过房间连接分块传给在线成员。两台设备互传时，托管房间的电脑就是其中一端。传输时可以用 `tailscale status` 查看底层选路，`direct` 表示设备间直连，`relay` 或 `peer-relay` 表示 Tailscale 正在转发流量。
 
-### 直连失败时实时转发
+### 直连失败后如何发送
 
-WebRTC 直连需要双方在线。遇到对称 NAT 或防火墙时，云端房间可以在失败的文件卡片上选择「改用实时转发」。它通过当前的云端连接分块转发给在线成员，使用与聊天相同的代理设置，文件不写入 KV。发送方和接收方都需要使用支持实时转发的新版。小文件仍可回退到存储中转，超过 25 MiB 的文件只在主动选择后才走实时转发。
+双方在线时，首次文件直连未成功会自动重新协商一次。同一对端的并发文件共用这轮重试。仍未连通时，在文件卡片上手动选择传输方式。
+
+- **使用 TURN 中继**。双方需更新至 v1.2.0-rc.3 或更高版本。发送方可在 [ExpressTURN](https://www.expressturn.com/) 注册免费账号，核对预填地址，填入 Dashboard 的 Username 和 Password。免费档每月 1,000 GB，以官网为准。也可填写自建服务的 `host:port`、`turn:` 或 `turns:` 地址。加密数据经所选服务器中继，消耗该账号的流量。中继连接仅用于这次传输，勾选记住配置只在当前房间内生效。
+- **改用实时转发**。双方在线且使用支持实时转发的客户端时，通过云端房间的 WebSocket 分块转发，占用房间服务的请求和运行额度，文件内容不写入 KV。
+- **上传到服务器暂存 24 小时**。仅限未发布且不超过 25 MiB 的文件，可供稍后加入的设备下载。云端版本使用 KV 暂存。直连失败、TURN 失败及对方离线均不会自动触发上传。
 
 大文件流式接收需要双方使用新版客户端。桌面端先将收到的数据写入应用临时目录，点击文件卡片后选择保存位置；同一磁盘上保存时直接移动，跨磁盘时复制。离开房间会清理未保存的临时文件，异常退出留下的临时文件会在下次启动时清理。传输中断后需要重新发送，不支持断点续传。
 

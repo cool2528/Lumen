@@ -43,8 +43,8 @@ export type FileMeta = {
   name: string;
   size: number;
   mime: string;
-  /** live 通过在线房间的 WebSocket 流式传输。 */
-  mode: 'inline' | 'p2p' | 'relay' | 'live';
+  /** turn 为手选 WebRTC 中继，live 走房间 WebSocket，relay 使用服务端存储。 */
+  mode: 'inline' | 'p2p' | 'turn' | 'relay' | 'live';
   /** mode === 'inline' 时为 data URL */
   dataUrl?: string;
   /** mode === 'relay' 时的下载路径（相对服务端根） */

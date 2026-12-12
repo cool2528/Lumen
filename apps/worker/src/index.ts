@@ -513,7 +513,7 @@ function normalizeFile(file?: FileMeta): FileMeta | undefined {
     name: sanitizeFileName(file.name),
     size: Number.isFinite(size) && size >= 0 ? size : 0,
     mime: String(file.mime || 'application/octet-stream').slice(0, 120),
-    mode: file.mode === 'inline' || file.mode === 'relay' || file.mode === 'live' ? file.mode : 'p2p',
+    mode: file.mode === 'inline' || file.mode === 'relay' || file.mode === 'live' || file.mode === 'turn' ? file.mode : 'p2p',
     dataUrl: isDataUrl(file.dataUrl) && file.dataUrl.length < 1024 * 1024 ? file.dataUrl : undefined,
     url: isSafeRelayUrl(file.url) ? file.url : undefined,
     thumb: isDataUrl(file.thumb) && file.thumb.length < 256 * 1024 ? file.thumb : undefined,

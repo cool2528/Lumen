@@ -2,7 +2,7 @@
  * WebRTC P2P 文件通道
  *
  * 特性：
- *   · 每个对端一条 RTCPeerConnection，角色由 peerId 字典序决定（避免 glare）
+ *   · 每个对端一条直连，角色由 peerId 字典序决定。手选 TURN 时单独建立一次性连接
  *   · 通过信令通道交换 offer / answer / ICE，走已有的 WebSocket
  *   · DataChannel 分片（16 KB）+ 背压控制，千兆局域网可跑满链路
  *   · 新版桌面端按块写入磁盘；浏览器端按块接收并组装 Blob
@@ -13,17 +13,22 @@ import { addressScope, diagnostic, failureKind, observeRtc } from './diagnostics
 import { adjacentMapping } from './iceMapping';
 import { DESKTOP_CONNECTION } from './env';
 
-export type SignalData =
+type RtcSignal =
   | { kind: 'start' }
   | { kind: 'reset' }
   | { kind: 'offer'; sdp: string }
   | { kind: 'answer'; sdp: string }
-  | { kind: 'ice'; candidate: RTCIceCandidateInit }
+  | { kind: 'ice'; candidate: RTCIceCandidateInit };
+
+type TurnAttempt = { fileId: string; session: string; sender: boolean };
+export type SignalData =
+  | RtcSignal
+  | { kind: 'turn'; fileId: string; session: string; data: RtcSignal }
   | { kind: 'native-offer'; code: string }
   | { kind: 'native-answer'; code: string };
 
 export type IncomingMeta = { id: string; name: string; size: number; mime: string };
-export type StreamMode = 'p2p' | 'live';
+export type StreamMode = 'p2p' | 'live' | 'turn';
 
 export type IncomingWriter = {
   write: (data: ArrayBuffer) => Promise<void>;
@@ -59,6 +64,7 @@ export type RtcHooks = {
   onIncomingError: (from: string, id: string, reason: string) => void;
   onLinkState: (peerId: string, state: 'connecting' | 'open' | 'closed') => void;
   onLinkDetail?: (peerId: string, detail: LinkDetailInfo) => void;
+  onTurnState?: (session: string, peerId: string, open: boolean) => void;
 };
 
 type Task = {
@@ -101,6 +107,8 @@ type FileChannel = {
 
 type FileLink = {
   peerId: string;
+  turn?: TurnAttempt;
+  turnTimer?: number;
   mode: StreamMode;
   dc: FileChannel | null;
   closed: boolean;
@@ -111,6 +119,7 @@ type FileLink = {
 };
 
 type Link = FileLink & {
+  key: string;
   pc: RTCPeerConnection;
   trace: ReturnType<typeof observeRtc>;
   dc: RTCDataChannel | null;
@@ -138,6 +147,10 @@ const DC_LABEL = 'lumen-file';
 const HIGH_WATER = 8 * 1024 * 1024;
 const FLOW_WINDOW = 1024 * 1024;
 const LEGACY_MAX = 25 * 1024 * 1024;
+
+function turnKey(peerId: string, fileId: string): string {
+  return `turn/${peerId}/${fileId}`;
+}
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : fallback;
@@ -171,6 +184,7 @@ export class RtcManager {
   private myId: string;
   private readonly hooks: RtcHooks;
   private links = new Map<string, Link>();
+  private retries = new Map<string, Promise<boolean>>();
   private liveLinks = new Map<string, FileLink>();
   private statsTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -193,7 +207,7 @@ export class RtcManager {
   }
 
   private async pollLinkStats(link: Link): Promise<void> {
-    if (link.closed || !link.opened) return;
+    if (link.closed || !link.opened || link.turn) return;
     let stats: RTCStatsReport;
     try {
       stats = await link.pc.getStats();
@@ -250,24 +264,28 @@ export class RtcManager {
   }
 
   /** 拿到（必要时创建）与某对端的链路 */
-  private ensure(peerId: string): Link | null {
+  private ensure(peerId: string, turn?: TurnAttempt, server?: RTCIceServer): Link | null {
     if (!rtcSupported || !peerId || peerId === this.myId) return null;
-    const existing = this.links.get(peerId);
+    const key = turn ? turnKey(peerId, turn.fileId) : peerId;
+    const existing = this.links.get(key);
     if (existing && !existing.closed) return existing;
 
-    const isOfferer = this.myId < peerId;
+    // 每次手动中继独立建链。只有发送方持有中继凭据，接收端沿用普通 ICE 配置。
+    const isOfferer = turn ? turn.sender : this.myId < peerId;
     let pc: RTCPeerConnection;
     try {
-      pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
+      pc = new RTCPeerConnection({
+        iceServers: server ? [server] : ICE_SERVERS, iceTransportPolicy: server ? 'relay' : 'all', bundlePolicy: 'max-bundle',
+      });
     } catch (error) {
       diagnostic('rtc.create-error', { self: this.myId, peer: peerId, error: failureKind(error) });
       return null;
     }
     const link: Link = {
-      peerId,
-      mode: 'p2p',
+      key, peerId, turn,
+      mode: turn ? 'turn' : 'p2p',
       pc,
-      trace: observeRtc(pc, this.myId, peerId),
+      trace: observeRtc(pc, this.myId, peerId, isOfferer),
       dc: null,
       opened: false,
       closed: false,
@@ -280,18 +298,19 @@ export class RtcManager {
       recv: null,
       outgoing: null,
     };
-    this.links.set(peerId, link);
-    this.hooks.onLinkState(peerId, 'connecting');
+    this.links.set(key, link);
+    if (!turn) this.hooks.onLinkState(peerId, 'connecting');
+    else link.turnTimer = window.setTimeout(() => this.closeLink(link, 'turn-idle'), 45_000);
 
     const sentMappings = new Set<string>();
     const requestMapping = window.lumenDesktop?.mapRtcUdp;
-    const automaticMapping = requestMapping && DESKTOP_CONNECTION?.mode === 'cloud' &&
+    const automaticMapping = !turn && requestMapping && DESKTOP_CONNECTION?.mode === 'cloud' &&
       DESKTOP_CONNECTION.autoMapPorts && !DESKTOP_CONNECTION.forwardedPorts;
     const owner = automaticMapping ? link.trace?.id ?? randomId(20) : undefined;
     link.mappingOwner = owner;
     link.trace?.log('rtc.policy', {
-      mode: DESKTOP_CONNECTION?.mode, autoMap: Boolean(owner), forwarded: Boolean(DESKTOP_CONNECTION?.forwardedPorts),
-      stunServers: ICE_SERVERS.length, engine: 'webrtc',
+      mode: DESKTOP_CONNECTION?.mode, autoMap: Boolean(owner), forwarded: !turn && Boolean(DESKTOP_CONNECTION?.forwardedPorts),
+      stunServers: server ? 0 : ICE_SERVERS.length, engine: 'webrtc', route: link.mode, transfer: turn?.fileId,
     });
     const mappingDelay = owner ? new Promise<void>(resolve => window.setTimeout(resolve, 800)) : undefined;
     const requestedPorts = new Set<number>();
@@ -323,7 +342,7 @@ export class RtcManager {
           }, 3000);
         }
       }
-      if (DESKTOP_CONNECTION?.mode === 'cloud' && DESKTOP_CONNECTION.forwardedPorts) {
+      if (!turn && DESKTOP_CONNECTION?.mode === 'cloud' && DESKTOP_CONNECTION.forwardedPorts) {
         const mapped = forwardedCandidate(candidate, DESKTOP_CONNECTION.webrtcUdpRange);
         const key = [candidate.sdpMid, candidate.address, candidate.relatedPort].join('/');
         if (mapped && !sentMappings.has(key)) {
@@ -352,12 +371,12 @@ export class RtcManager {
 
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState;
-      if (st === 'failed' && this.links.get(peerId) === link) this.destroy(peerId, 'failed');
+      if (st === 'failed') this.closeLink(link, 'failed');
       else if (st === 'disconnected') {
         // 给 ICE 一点自救时间，8 秒后仍断开则回收
         setTimeout(() => {
-          if (this.links.get(peerId) === link && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
-            this.destroy(peerId, 'disconnected');
+          if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+            this.closeLink(link, 'disconnected');
           }
         }, 8000);
       }
@@ -368,7 +387,7 @@ export class RtcManager {
     if (isOfferer) {
       this.bindChannel(link, pc.createDataChannel(DC_LABEL, { ordered: true }));
       this.makeOffer(link);
-    } else {
+    } else if (!turn) {
       this.sendSignal(link, { kind: 'start' });
     }
 
@@ -384,7 +403,7 @@ export class RtcManager {
       this.sendDescription(link, { kind: 'offer', sdp: offer.sdp || '' });
     } catch (error) {
       link.trace?.log('rtc.operation-error', { stage, error: failureKind(error), signaling: link.pc.signalingState });
-      if (this.links.get(link.peerId) === link) this.destroy(link.peerId, 'offer-failed');
+      this.closeLink(link, 'offer-failed');
     }
   }
 
@@ -398,7 +417,8 @@ export class RtcManager {
       link.trace?.log('rtc.channel', { channelState: dc.readyState });
       link.opened = true;
       if (link.mappingOwner && !link.mappingAnnounced) window.lumenDesktop?.releaseRtcUdp?.(link.mappingOwner);
-      this.hooks.onLinkState(link.peerId, 'open');
+      if (link.turn) this.hooks.onTurnState?.(link.turn.session, link.peerId, true);
+      else this.hooks.onLinkState(link.peerId, 'open');
       void this.pollLinkStats(link);
       for (const resolve of link.pendingOpen) resolve(true);
       link.pendingOpen.clear();
@@ -408,7 +428,7 @@ export class RtcManager {
     dc.onclose = () => {
       link.opened = false;
       link.trace?.log('rtc.channel', { channelState: dc.readyState });
-      if (!link.closed) this.destroy(link.peerId, 'channel-closed');
+      this.closeLink(link, 'channel-closed');
     };
 
     dc.onerror = (event) => {
@@ -503,7 +523,9 @@ export class RtcManager {
         };
         const attempt = typeof msg.attempt === 'string' ? msg.attempt : '';
         const flow = msg.flow === 1 && /^[a-z0-9]{12,32}$/.test(attempt);
-        if (link.mode === 'live' && !flow) return;
+        if (link.mode !== 'p2p' && !flow) return;
+        if (link.turn && (link.turn.sender || meta.id !== link.turn.fileId || link.recv)) return;
+        if (link.turn) window.clearTimeout(link.turnTimer);
         if (link.recv) this.failReceive(link, link.recv, '文件接收被中断');
         const recv: Recv = {
           meta, received: 0, written: 0, chunks: [], chunkBytes: 0,
@@ -609,16 +631,39 @@ export class RtcManager {
   }
 
   /** 处理来自信令通道的 SDP / ICE */
-  async handleSignal(from: string, data: SignalData): Promise<void> {
-    if (!rtcSupported || !data) return;
-    if (data.kind === 'reset') {
-      const previous = this.links.get(from);
-      this.destroy(from, 'remote-reset');
-      const next = this.ensure(from);
-      (previous?.trace || next?.trace)?.signal('in', data);
-      return;
+  async handleSignal(from: string, signal: SignalData): Promise<void> {
+    if (!rtcSupported || !signal) return;
+    let link: Link | null;
+    let data: RtcSignal;
+    if (signal.kind === 'turn') {
+      const { session, fileId } = signal;
+      data = signal.data;
+      if (typeof session !== 'string' || !/^[a-z0-9]{16}$/.test(session) ||
+          typeof fileId !== 'string' || !/^[a-z0-9]{12}$/.test(fileId) || !data) return;
+      const current = this.links.get(turnKey(from, fileId));
+      if (data.kind === 'offer') {
+        if (typeof data.sdp !== 'string' || current?.turn?.sender || current?.turn?.session === session) return;
+        if (current) this.closeLink(current, 'turn-retry');
+        if ([...this.links.values()].filter(l => l.peerId === from && l.turn && !l.turn.sender).length >= 4) return;
+        link = this.ensure(from, { fileId, session, sender: false });
+      } else {
+        if (!current?.turn || current.turn.session !== session ||
+            !(data.kind === 'ice' || (current.turn.sender && data.kind === 'answer'))) return;
+        link = current;
+      }
+    } else {
+      if (signal.kind === 'native-offer' || signal.kind === 'native-answer') return;
+      data = signal;
+      if (data.kind === 'reset') {
+        const previous = this.links.get(from);
+        if (previous && this.retries.has(from) && !previous.opened) return;
+        if (previous) this.closeLink(previous, 'remote-reset');
+        const next = this.ensure(from);
+        (previous?.trace || next?.trace)?.signal('in', data);
+        return;
+      }
+      link = this.ensure(from);
     }
-    const link = this.ensure(from);
     if (!link) return;
     link.trace?.signal('in', data);
 
@@ -650,19 +695,34 @@ export class RtcManager {
       }
     } catch (error) {
       link.trace?.log('rtc.operation-error', { stage, error: failureKind(error), signaling: link.pc.signalingState });
+      if (link.turn) this.closeLink(link, 'turn-signal-failed');
     }
   }
 
   restart(peerId: string): void {
     const previous = this.links.get(peerId);
-    this.destroy(peerId, 'local-retry');
+    if (previous) this.closeLink(previous, 'local-retry');
     const reset = { kind: 'reset' } as const;
     const sent = this.hooks.sendSignal(peerId, reset);
     const next = this.ensure(peerId);
     (previous?.trace || next?.trace)?.signal('out', reset, sent);
   }
 
+  /** 同时发送多个文件时共享一轮重试，避免相互重置正在协商的连接。 */
+  retryOpen(peerId: string, fileId: string): Promise<boolean> {
+    if (this.isOpen(peerId)) return Promise.resolve(true);
+    const pending = this.retries.get(peerId);
+    if (pending) return pending;
+    this.restart(peerId);
+    const result = this.waitOpen(peerId, 8000, fileId).finally(() => {
+      if (this.retries.get(peerId) === result) this.retries.delete(peerId);
+    });
+    this.retries.set(peerId, result);
+    return result;
+  }
+
   cancelFile(id: string, reason = '传输已取消'): void {
+    this.closeTurn(id);
     for (const link of [...this.links.values(), ...this.liveLinks.values()]) {
       link.queue = link.queue.filter((task) => task.id !== id);
       if (link.outgoing?.id === id) {
@@ -698,12 +758,14 @@ export class RtcManager {
     }
   }
 
-  private sendSignal(link: Link, data: SignalData): void {
-    const sent = this.hooks.sendSignal(link.peerId, data);
+  private sendSignal(link: Link, data: RtcSignal): void {
+    const turn = link.turn;
+    const sent = this.hooks.sendSignal(link.peerId, turn
+      ? { kind: 'turn', fileId: turn.fileId, session: turn.session, data } : data);
     link.trace?.signal('out', data, sent);
   }
 
-  private sendDescription(link: Link, data: SignalData): void {
+  private sendDescription(link: Link, data: RtcSignal): void {
     if (link.closed) return;
     this.sendSignal(link, data);
     link.localDescriptionSent = true;
@@ -714,7 +776,22 @@ export class RtcManager {
 
   /** 等待链路可用；超时返回 false（调用方据此回退中转） */
   waitOpen(peerId: string, timeoutMs: number, transfer: string): Promise<boolean> {
-    const link = this.ensure(peerId);
+    return this.waitLink(this.ensure(peerId), timeoutMs, transfer);
+  }
+
+  waitTurnOpen(peerId: string, fileId: string, server: RTCIceServer): Promise<boolean> {
+    if (this.links.has(turnKey(peerId, fileId))) return Promise.resolve(false);
+    const attempt = { fileId, session: randomId(16), sender: true };
+    return this.waitLink(this.ensure(peerId, attempt, server), 20_000, fileId);
+  }
+
+  closeTurn(fileId: string): void {
+    for (const link of this.links.values()) {
+      if (link.turn?.sender && link.turn.fileId === fileId) this.closeLink(link, 'turn-ended');
+    }
+  }
+
+  private waitLink(link: Link | null, timeoutMs: number, transfer: string): Promise<boolean> {
     if (!link) return Promise.resolve(false);
     if (link.opened) return Promise.resolve(true);
     link.trace?.log('rtc.wait', { transfer, timeoutMs });
@@ -737,11 +814,12 @@ export class RtcManager {
 
   /** 把文件排进该对端的发送队列 */
   enqueue(peerId: string, mode: StreamMode, id: string, file: File, onProgress?: (s: number, t: number) => void, onError?: (reason: string) => void): void {
-    const link = mode === 'live' ? this.liveLinks.get(peerId) : this.links.get(peerId);
+    const link = mode === 'live' ? this.liveLinks.get(peerId) : this.links.get(mode === 'turn' ? turnKey(peerId, id) : peerId);
     if (link?.dc?.readyState !== 'open') {
-      onError?.(mode === 'live' ? '房间连接已断开，请重试' : '点对点连接已断开，请重试');
+      onError?.(mode === 'live' ? '房间连接已断开，请重试' : mode === 'turn' ? 'TURN 中继已断开，请重试' : '点对点连接已断开，请重试');
       return;
     }
+    if (link.turn) window.clearTimeout(link.turnTimer);
     link.queue.push({ id, file, onProgress, onError });
     void this.pump(link);
   }
@@ -781,10 +859,10 @@ export class RtcManager {
         mime: task.file.type || 'application/octet-stream', flow: 1, attempt: outgoing.attempt,
       }));
       stage = 'wait-ready';
-      const flow = await this.waitOutgoing(link, outgoing, () => outgoing.ready, link.mode === 'live' ? 15_000 : 3000);
+      const flow = await this.waitOutgoing(link, outgoing, () => outgoing.ready, link.mode === 'p2p' ? 3000 : 15_000);
       diagnostic('transfer.ready', { ...fields, flow });
       const total = task.file.size;
-      if (link.mode === 'live' && !flow) throw new Error('接收方未准备好，请确认对方在线后重试');
+      if (link.mode !== 'p2p' && !flow) throw new Error('接收方未准备好，请确认对方在线后重试');
       if (!flow && total > LEGACY_MAX) {
         dc.send(JSON.stringify({ k: 'done', id: task.id, size: 0, attempt: outgoing.attempt }));
         throw new Error('接收方客户端版本过旧，请双方更新后重试大文件');
@@ -885,15 +963,23 @@ export class RtcManager {
   }
 
   destroy(peerId: string, reason = 'peer-left'): void {
-    const link = this.links.get(peerId);
-    if (!link) return;
+    this.retries.delete(peerId);
+    for (const link of this.links.values()) {
+      if (link.peerId === peerId) this.closeLink(link, reason);
+    }
+  }
+
+  private closeLink(link: Link, reason: string): void {
+    if (link.closed) return;
+    const peerId = link.peerId;
     link.trace?.log('rtc.close', { reason, connection: link.pc.connectionState, ice: link.pc.iceConnectionState,
       channel: link.dc?.readyState, pendingIce: link.pendingIce.length, pendingLocalIce: link.pendingLocalIce.length });
     window.clearTimeout(link.mappingTimer);
+    window.clearTimeout(link.turnTimer);
     link.trace?.stop();
-    this.links.delete(peerId);
+    this.links.delete(link.key);
     if (link.mappingOwner) window.lumenDesktop?.releaseRtcUdp?.(link.mappingOwner);
-    this.closeFileLink(link, '点对点连接中断，请重试');
+    this.closeFileLink(link, link.turn ? 'TURN 中继中断，请重试' : '点对点连接中断，请重试');
     try {
       link.dc?.close();
     } catch {
@@ -906,7 +992,8 @@ export class RtcManager {
     }
     for (const resolve of link.pendingOpen) resolve(false);
     link.pendingOpen.clear();
-    this.hooks.onLinkState(peerId, 'closed');
+    if (link.turn) this.hooks.onTurnState?.(link.turn.session, peerId, false);
+    else this.hooks.onLinkState(peerId, 'closed');
   }
 
   private closeFileLink(link: FileLink, reason: string): void {
@@ -920,7 +1007,8 @@ export class RtcManager {
   }
 
   destroyAll(): void {
-    for (const id of [...this.links.keys()]) this.destroy(id, 'room-closed');
+    this.retries.clear();
+    for (const link of this.links.values()) this.closeLink(link, 'room-closed');
     this.closeLivePeers();
   }
 }

@@ -3,6 +3,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
+import { turnServer } from '../apps/web/src/lib/turn.ts';
+
+test('TURN 控制台地址自动尝试 UDP 和 TCP，保留指定传输协议', () => {
+  const config = { username: 'test-user', password: 'test-value' };
+  assert.deepEqual(turnServer({ ...config, address: 'free.expressturn.com:3478' }).urls,
+    ['turn:free.expressturn.com:3478?transport=udp', 'turn:free.expressturn.com:3478?transport=tcp']);
+  assert.deepEqual(turnServer({ ...config, address: 'turns:example.com' }).urls, ['turns:example.com:5349?transport=tcp']);
+  assert.deepEqual(turnServer({ ...config, address: 'turn:[2001:db8::1]:443?transport=tcp' }).urls,
+    ['turn:[2001:db8::1]:443?transport=tcp']);
+  for (const address of ['https://example.com', 'turn:a@host', 'turn:host:0', 'turn:host:65536', 'turns:host?transport=udp', 'stun:example.com:3478']) {
+    assert.throws(() => turnServer({ ...config, address }), /TURN/);
+  }
+  assert.throws(() => turnServer({ ...config, address: 'example.com', password: '' }), /密码/);
+});
 
 function sample(ports = [5001, 5000]) {
   const address = '192.0.2.1';

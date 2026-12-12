@@ -240,7 +240,7 @@ export default function NativePairSheet({ peers = [], incomingSignal, onSendSign
                   autoCapitalize="none"
                   spellCheck={false}
                 />
-                <span className="field-hint">直连打不通时改走中继，前提是 TURN 服务端对双方可达。打开强制中继后只用中继候选。</span>
+                <span className="field-hint">此处仅测试 NativeP2P 配对。传文件时，请在直连失败的文件卡片上选择「使用 TURN 中继」。</span>
               </label>
 
               <div className="native-grid">

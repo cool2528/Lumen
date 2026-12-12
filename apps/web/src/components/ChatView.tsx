@@ -15,6 +15,8 @@ import { useConnectionSettings } from '../lib/useConnectionSettings';
 import { nativeSelfTest, runNetworkSelfTest, type SelfTestResult } from '../lib/selftest';
 import type { LinkDetailInfo } from '../lib/useLumen';
 import NativePairSheet from './NativePairSheet';
+import TurnSheet from './TurnSheet';
+import type { TurnConfig } from '../lib/turn';
 import SettingsSheet from './SettingsSheet';
 import { IconArrowLeft, IconBolt, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconQr, IconSearch, IconSettings, IconShield, IconSpinner, IconUsers, IconX, PlatformIcon } from './icons';
 
@@ -39,6 +41,9 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   const [selfTestResult, setSelfTestResult] = useState<SelfTestResult | null>(null);
   const [savedNotice, setSavedNotice] = useState('');
   const [nativePairOpen, setNativePairOpen] = useState(false);
+  const [turnFileId, setTurnFileId] = useState('');
+  const [turnConfig, setTurnConfig] = useState<TurnConfig>();
+  const turnFile = lumen.transfers[turnFileId];
   const [nativeDetail, setNativeDetail] = useState<LinkDetailInfo | null>(null);
   const roomSettings = useConnectionSettings();
   const [membersOpen, setMembersOpen] = useState(false);
@@ -212,7 +217,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
             <span className="side-code">{lumen.room}</span>
             <span className="room-dot" />
           </div>
-          <p className="side-hint">同一房间号的设备可互传文件与聊天，其他设备扫码或打开邀请链接加入。</p>
+          <p className="side-hint">{lumen.tailnet ? '另一台设备加入同一个 Tailnet 后，通过浏览器打开邀请链接。' : '同一房间号的设备可互传文件与聊天，其他设备扫码或打开邀请链接加入。'}</p>
           <div className="side-actions">
             <button type="button" className="btn ghost side-btn" onClick={() => void copyInvite()}>
               {linkCopied ? <IconCheck width={16} height={16} /> : <IconCopy width={16} height={16} />}
@@ -228,6 +233,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           me={lumen.me}
           peers={lumen.peers}
           links={lumen.links}
+          turnPeers={lumen.turnPeers}
           linkDetails={lumen.linkDetails}
           modeLabel={modeLabel}
           online={online}
@@ -312,7 +318,9 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                     <IconUsers width={13} height={13} />
                     {lumen.peers.length}
                   </span>
-                  {p2pOpen > 0 ? (
+                  {lumen.turnPeers.length ? (
+                    <span className="status-pill accent">TURN 中继</span>
+                  ) : p2pOpen > 0 ? (
                     <span className="status-pill accent" title="已与对端建立 P2P 直连">
                       <IconBolt width={13} height={13} />
                       直连 ×{p2pOpen}
@@ -477,7 +485,11 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           downloads={lumen.downloads}
           typing={typing}
           onRetry={(id) => void lumen.retryFile(id)}
-          onLiveRetry={lumen.liveAvailable ? (id) => void lumen.retryFile(id, 'live') : undefined}
+          fallback={{
+            live: lumen.liveAvailable ? id => void lumen.retryFile(id, 'live') : undefined,
+            turn: lumen.turnAvailable ? setTurnFileId : undefined,
+            store: online && !lumen.tailnet ? id => void lumen.retryFile(id, 'relay') : undefined,
+          }}
           onDownload={(file, token) => void lumen.saveFile(file, token)}
           onCancelTransfer={lumen.cancelTransfer}
           onCopyInvite={() => void copyInvite()}
@@ -516,6 +528,14 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       </div>
 
       <QrSheet open={qrOpen} room={lumen.room} tailnet={lumen.tailnet} onClose={() => setQrOpen(false)} />
+      {turnFile && turnFile.status === 'failed' && (
+        <TurnSheet file={turnFile} initial={turnConfig} onClose={() => setTurnFileId('')}
+          onSend={(server, remember) => {
+            setTurnConfig(remember);
+            setTurnFileId('');
+            void lumen.retryFile(turnFile.id, 'turn', server);
+          }} />
+      )}
 
       {linkDrawerOpen && (
         <div className="sheet-mask" onClick={() => setLinkDrawerOpen(false)}>
@@ -530,6 +550,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                 me={lumen.me}
                 peers={lumen.peers}
                 links={lumen.links}
+                turnPeers={lumen.turnPeers}
                 linkDetails={lumen.linkDetails}
                 nativeDetail={nativeDetail}
                 online={online}

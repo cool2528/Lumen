@@ -9,6 +9,7 @@ type Props = {
   me: Peer | null;
   peers: Peer[];
   links: Record<string, LinkState>;
+  turnPeers: string[];
   /** 每位对端选中的 ICE 候选对详情（WebRTC 统计数据；native-p2p 接入后同形状替换） */
   linkDetails: Record<string, LinkDetailInfo>;
   /** 当前房间的服务端模式：云端 / 局域网 / Tailscale */
@@ -27,7 +28,7 @@ type Props = {
  * 点击展开看候选对详情。native-p2p 的端口预测、手动配对、中继状态将通过
  * LinkDetailInfo 的 pairType/engine/natProfile 字段填入同一界面。
  */
-export default function LinkPanel({ me, peers, links, linkDetails, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult, onOpenNativePair, nativeDetail }: Props) {
+export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult, onOpenNativePair, nativeDetail }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const everyone = (me ? [me, ...peers.filter((p) => p.id !== me.id)] : peers);
   const directCount = peers.filter((p) => p.id !== me?.id && links[p.id] === 'open').length;
@@ -84,9 +85,11 @@ export default function LinkPanel({ me, peers, links, linkDetails, modeLabel, on
                     <span className={`link-expand-caret${isOpen ? ' open' : ''}`} aria-hidden>›</span>
                   </button>
                 )}
-                {linkChip(p, me, links[p.id], detail, online)}
+                {turnPeers.includes(p.id) ? <span className="link-chip relay">TURN 中继</span> : linkChip(p, me, links[p.id], detail, online)}
               </div>
-              {isOpen && <LinkDetailRows detail={detail} state={links[p.id]} online={online} />}
+              {isOpen && (turnPeers.includes(p.id)
+                ? <p className="link-detail-note">正在通过发送方选择的 TURN 服务器传输文件。</p>
+                : <LinkDetailRows detail={detail} state={links[p.id]} online={online} />)}
             </li>
           );
         })}

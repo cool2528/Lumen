@@ -13,7 +13,7 @@
 | `CLOUDFLARE_API_TOKEN` | Cloudflare 控制台 → 我的个人资料 → API 令牌 → 创建令牌 → 模板选「编辑 Cloudflare Workers」，权限需包含 `Account:Workers Scripts:Edit` + `Account:Workers KV Storage:Edit` + `Zone:DNS:Edit`（如用自定义域名） | Wrangler 部署 Worker + 自动创建 KV 命名空间 |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 控制台右侧栏「账户 ID」，或在 Workers 页面 URL 里看到的一串 32 位十六进制 | 指定部署到哪个账户 |
 
-> **全免费、零绑卡**：中转存储用 **Cloudflare KV**（免费层 1GB/月），不需要开通 R2、不需要绑信用卡。
+> 文件暂存使用 **Cloudflare KV**，[免费档](https://developers.cloudflare.com/kv/platform/pricing/)包含 1 GB 存储空间，无需开通 R2。
 > `CLOUDFLARE_KV_NAMESPACE_ID` 是**可选** Secret——deploy workflow 会自动创建名为 `LUMEN_FILES` 的命名空间并注入配置，无需手动填。
 > `GITHUB_TOKEN` 是 GitHub 自动提供的，桌面端 Release workflow 不需要手动配置。
 
@@ -33,7 +33,7 @@ npx wrangler kv namespace create LUMEN_FILES
 
 中转文件默认 24 小时过期。KV 用 `expirationTtl` 在写入时自动设置过期时间，**无需手动配置任何生命周期规则**。
 
-> 注意：KV 免费层单值上限 25 MB。大文件走 WebRTC P2P 直连（不受此限制），只有对端离线时的小文件中转走 KV。
+> 只有手动选择暂存时才上传到 KV，单个文件上限 25 MiB。WebRTC 直连、TURN 中继和 WebSocket 实时转发均不将文件内容写入 KV。
 
 ## 四、可选：自定义域名
 

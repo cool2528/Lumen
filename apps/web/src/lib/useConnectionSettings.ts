@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, ORIGIN, setDesktopConnection, setServerOrigin } from './env';
 
 /**
@@ -8,6 +8,9 @@ import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, ORIGIN, setDesktopCo
 export function useConnectionSettings() {
   const [connectionMode, setConnectionMode] = useState<LumenDesktopMode>(DESKTOP_CONNECTION?.mode || 'cloud');
   const [tailnetAvailable, setTailnetAvailable] = useState(DESKTOP_CONNECTION?.tailnetAvailable ?? false);
+  const [checkingTailnet, setCheckingTailnet] = useState(false);
+  const [tailnetError, setTailnetError] = useState(false);
+  const latestCheck = useRef(0);
   const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || ORIGIN);
   const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'custom'>(DESKTOP_CONNECTION?.proxyMode || 'system');
   const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
@@ -16,22 +19,27 @@ export function useConnectionSettings() {
   const [autoSave, setAutoSave] = useState(DESKTOP_CONNECTION?.autoSave ?? false);
   const [downloadDir, setDownloadDir] = useState(DESKTOP_CONNECTION?.downloadDir || '');
 
-  useEffect(() => {
+  const refreshTailnet = useCallback(async () => {
     const checkTailnet = window.lumenDesktop?.checkTailnet;
     if (!checkTailnet) return;
-    let latestRequest = 0;
-    const refresh = async () => {
-      const request = ++latestRequest;
-      const available = await checkTailnet().catch(() => null);
-      if (request === latestRequest && available !== null) setTailnetAvailable(available);
-    };
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      latestRequest++;
-      window.removeEventListener('focus', refresh);
-    };
+    const request = ++latestCheck.current;
+    setCheckingTailnet(true);
+    const available = await checkTailnet().catch(() => null);
+    if (request !== latestCheck.current) return;
+    setCheckingTailnet(false);
+    setTailnetError(available === null);
+    setTailnetAvailable(available === true);
   }, []);
+
+  useEffect(() => {
+    if (!window.lumenDesktop?.checkTailnet) return;
+    void refreshTailnet();
+    window.addEventListener('focus', refreshTailnet);
+    return () => {
+      latestCheck.current++;
+      window.removeEventListener('focus', refreshTailnet);
+    };
+  }, [refreshTailnet]);
 
   const apply = async () => {
     if (IS_DESKTOP_APP) {
@@ -43,7 +51,7 @@ export function useConnectionSettings() {
 
   return {
     connectionMode, setConnectionMode,
-    tailnetAvailable,
+    tailnetAvailable, checkingTailnet, tailnetError, refreshTailnet,
     serverUrl, setServerUrl,
     proxyMode, setProxyMode,
     proxyUrl, setProxyUrl,

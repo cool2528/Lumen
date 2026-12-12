@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
-import type { DownloadState, TransferState } from '../lib/useLumen';
+import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../lib/useLumen';
 import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
 import { IconArchive, IconArrowDown, IconCheck, IconCode, IconCopy, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
 
@@ -68,6 +68,12 @@ const FILE_KIND_ICON: Record<FileKind, typeof IconFile> = {
   archive: IconArchive, code: IconCode, doc: IconFileText, other: IconFile,
 };
 
+type FallbackActions = {
+  live?: (id: string) => void;
+  turn?: (id: string) => void;
+  store?: (id: string) => void;
+};
+
 type Props = {
   messages: ChatRecord[];
   me: Peer | null;
@@ -76,7 +82,7 @@ type Props = {
   downloads: Record<string, DownloadState>;
   typing: Peer[];
   onRetry: (fileId: string) => void;
-  onLiveRetry?: (fileId: string) => void;
+  fallback: FallbackActions;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   onCancelTransfer?: (id: string) => void;
   onCopyInvite?: () => void;
@@ -98,7 +104,7 @@ export default function MessageList({
   downloads,
   typing,
   onRetry,
-  onLiveRetry,
+  fallback,
   onDownload,
   onCancelTransfer,
   onCopyInvite,
@@ -202,7 +208,7 @@ export default function MessageList({
             <div className="room-intro">
               <div className="room-intro-badge">{mode === 'tailnet' ? 'Tailscale 房间' : mode === 'cloud' ? '云端房间' : mode === 'lan' ? '局域网房间' : '连接房间'}</div>
               <p>
-                {mode === 'tailnet' ? '文件通过当前 Tailnet 连接传输。' : '文件优先点对点直传；超过 25 MiB 的文件不会自动上传云端。'}
+                {mode === 'tailnet' ? '文件通过当前 Tailnet 连接传输。' : '优先直连，直连失败后可手动选择其他传输方式。'}
               </p>
             </div>
           )}
@@ -225,7 +231,7 @@ export default function MessageList({
                   onOpenImage={(url) => setLightbox({ url, video: false })}
                   onOpenVideo={(url) => setLightbox({ url, video: true })}
                   onRetry={onRetry}
-                  onLiveRetry={onLiveRetry}
+                  fallback={{ ...fallback, store: undefined }}
                   onDownload={onDownload}
                   onCancel={onCancelTransfer}
                   onOpenSaved={onOpenSaved}
@@ -245,7 +251,7 @@ export default function MessageList({
             }} mine peer={me || undefined} showMeta={false} transfer={t} download={downloads[t.id]} liveLabel={liveLabel}
               onOpenImage={(url) => setLightbox({ url, video: false })}
               onOpenVideo={(url) => setLightbox({ url, video: true })}
-              onRetry={onRetry} onLiveRetry={onLiveRetry} onDownload={onDownload} onCancel={onCancelTransfer}
+              onRetry={onRetry} fallback={fallback} onDownload={onDownload} onCancel={onCancelTransfer}
               onOpenSaved={onOpenSaved} highlightQuery={highlightQuery} highlightCurrent={false} />
           ))}
 
@@ -299,7 +305,7 @@ function Row({
   onOpenImage,
   onOpenVideo,
   onRetry,
-  onLiveRetry,
+  fallback,
   onDownload,
   onCancel,
   onOpenSaved,
@@ -317,7 +323,7 @@ function Row({
   onOpenImage: (url: string) => void;
   onOpenVideo: (url: string) => void;
   onRetry: (id: string) => void;
-  onLiveRetry?: (id: string) => void;
+  fallback: FallbackActions;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   onCancel?: (id: string) => void;
   onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
@@ -362,7 +368,7 @@ function Row({
             mine={mine}
             ts={record.ts}
             onRetry={onRetry}
-            onLiveRetry={onLiveRetry}
+            fallback={fallback}
             onDownload={onDownload}
             onOpenImage={onOpenImage}
             onOpenVideo={onOpenVideo}
@@ -410,7 +416,7 @@ function FileCard({
   mine,
   ts,
   onRetry,
-  onLiveRetry,
+  fallback,
   onDownload,
   onOpenImage,
   onOpenVideo,
@@ -427,7 +433,7 @@ function FileCard({
   mine: boolean;
   ts: number;
   onRetry: (id: string) => void;
-  onLiveRetry?: (id: string) => void;
+  fallback: FallbackActions;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   onOpenImage: (url: string) => void;
   onOpenVideo: (url: string) => void;
@@ -489,6 +495,7 @@ function FileCard({
             title={
               mode === 'p2p'
                 ? '端到端直连传输，文件不经过服务器'
+                : mode === 'turn' ? '经发送方选择的 TURN 服务器中继'
                 : mode === 'relay'
                   ? '经服务端临时中转，24 小时后自动销毁'
                   : mode === 'live'
@@ -496,7 +503,7 @@ function FileCard({
                     : '小文件直接内嵌在消息中'
             }
           >
-            {mode === 'p2p' ? 'P2P 直连' : mode === 'live' ? liveLabel : mode === 'relay' ? '中转 · 24h销毁' : '内嵌'}
+            {mode === 'p2p' ? 'P2P 直连' : mode === 'turn' ? 'TURN 中继' : mode === 'live' ? liveLabel : mode === 'relay' ? '中转 · 24h销毁' : '内嵌'}
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
@@ -543,25 +550,32 @@ function FileCard({
             传输失败{transfer?.error ? `：${transfer.error}` : ''}
             {mine && transfer?.retryable !== false && (
               <button className="link-btn" onClick={() => onRetry(file.id)}>
-                重试
+                {liveLabel === 'Tailscale 传输' ? '重试' : '重试直连'}
               </button>
             )}
           </div>
         )}
 
-        {status === 'failed' && mine && transfer?.retryable !== false && onLiveRetry && (
+        {status === 'failed' && mine && transfer?.retryable !== false && (
           <div className="filecard-live">
-            <button className="link-btn" onClick={() => onLiveRetry(file.id)}>
+            {fallback.turn && <button className="link-btn" onClick={() => fallback.turn?.(file.id)}>
+              {mode === 'turn' ? '重试 TURN 中继' : '使用 TURN 中继'}
+            </button>}
+            {fallback.live && <button className="link-btn" onClick={() => fallback.live?.(file.id)}>
               {mode === 'live' ? '重试实时转发' : '改用实时转发'}
-            </button>
-            <span>双方需在线，文件不会保存在云端</span>
+            </button>}
+            {(fallback.turn || fallback.live) && <span>双方需在线。TURN 使用自选服务器，实时转发走房间服务。</span>}
+            {fallback.store && file.size <= MAX_STORAGE_RELAY && <button className="link-btn" onClick={() => fallback.store?.(file.id)}>
+              上传到服务器暂存 24 小时
+            </button>}
           </div>
         )}
 
         {status === 'pending' && (
           <div className="filecard-wait">
             <IconSpinner width={14} height={14} />
-            {mode === 'live' ? '准备实时转发…' : mine ? '正在建立点对点连接…' : '等待点对点传输…'}
+            {mode === 'turn' ? '正在连接 TURN 中继…' : mode === 'live' ? `准备${liveLabel}…`
+              : transfer?.retryingDirect ? '直连未成功，正在自动重试…' : mine ? '正在建立点对点连接…' : '等待点对点传输…'}
           </div>
         )}
       </div>

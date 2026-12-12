@@ -498,6 +498,8 @@ button:focus-visible, a:focus-visible {
 .connection-option span { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
 .connection-option b { font-size: 13px; color: var(--text); }
 .connection-option small { font-size: 11px; color: var(--text-3); }
+.tailnet-guide { display: grid; gap: 6px; padding: 10px 12px; font-size: 12px; line-height: 1.6; color: var(--text-2); background: var(--field-bg); border-radius: 10px; }
+.tailnet-guide > div { display: flex; flex-wrap: wrap; gap: 8px; }
 
 :is(.proxy-settings, .port-settings) { border: 1px solid var(--line); border-radius: 12px; background: var(--field-bg); }
 :is(.proxy-settings, .port-settings) summary { cursor: pointer; padding: 11px 12px; color: var(--text-2); font-size: 12px; font-weight: 600; }
@@ -1385,6 +1387,11 @@ button.status-pill:hover { filter: brightness(1.15); }
 
 .settings-sheet { text-align: left; }
 .settings-sheet h2 { text-align: center; }
+.turn-file { overflow-wrap: anywhere; text-align: center; }
+.turn-guide { font-size: 12px; color: var(--text-2); line-height: 1.6; background: var(--field-bg); border-radius: 12px; padding: 12px; }
+.turn-guide p { margin: 4px 0; }
+.turn-guide .link-btn { padding-left: 0; }
+.turn-remember { justify-content: flex-start; gap: 8px; }
 .set-body { display: flex; flex-direction: column; gap: 20px; }
 .set-section h3 {
   margin: 0 0 10px;
