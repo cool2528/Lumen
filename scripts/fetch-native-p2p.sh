@@ -3,7 +3,7 @@
 # 需要 gh CLI 已登录（本地）或 GH_TOKEN 环境变量（CI）。
 set -euo pipefail
 
-TAG="${NATIVEP2P_TAG:-v0.3.1}"
+TAG="${NATIVEP2P_TAG:-v0.3.2}"
 REPO="cool2528/native-p2p"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST_DIR="$ROOT/apps/desktop/src-tauri/binaries"
@@ -38,9 +38,14 @@ if [ "$OS" = "windows" ]; then
   BIN_NAME="p2p_peer.exe"
 fi
 DEST="$DEST_DIR/p2p-peer-${TRIPLE}${EXT}"
+WANT_VER="${TAG#v}"
 if [ -x "$DEST" ]; then
-  echo "native-p2p sidecar exists: $DEST"
-  exit 0
+  CUR_VER="$("$DEST" --version 2>&1 || true)"
+  if printf '%s' "$CUR_VER" | grep -Fq "$WANT_VER"; then
+    echo "native-p2p sidecar up to date ($WANT_VER): $DEST"
+    exit 0
+  fi
+  echo "updating native-p2p sidecar from ($CUR_VER) to $TAG"
 fi
 
 mkdir -p "$DEST_DIR"
