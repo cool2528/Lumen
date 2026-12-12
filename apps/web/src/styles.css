@@ -663,7 +663,7 @@ button:focus-visible, a:focus-visible {
   overflow: hidden;
   transition: background 0.25s;
 }
-.chat-aurora { inset: -40% -10%; opacity: calc(var(--aurora-alpha) * 0.55); }
+.chat-aurora { inset: -40% -10%; opacity: calc(var(--aurora-alpha) * 0.55); animation: none; filter: none; }
 
 .chat-main {
   position: relative;
@@ -1038,7 +1038,6 @@ button.status-pill:hover { filter: brightness(1.15); }
   background: var(--peer-bubble);
   border: 1px solid var(--line);
   box-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.35);
-  animation: rise 0.24s var(--ease);
 }
 @keyframes rise {
   from { opacity: 0; transform: translateY(8px); }
@@ -1100,9 +1099,8 @@ button.status-pill:hover { filter: brightness(1.15); }
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
   font-size: 9px; font-weight: 700;
-  color: #04101a;
-  mix-blend-mode: difference;
-  filter: invert(1);
+  color: var(--text);
+  text-shadow: 0 0 3px var(--surface);
 }
 .filecard-err {
   margin-top: 5px; font-size: 10px; color: var(--danger);

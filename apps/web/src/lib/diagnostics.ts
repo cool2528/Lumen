@@ -3,8 +3,27 @@ import type { SignalData } from './rtc';
 
 type Fields = Record<string, string | number | boolean | undefined>;
 
+// 网页端仅保留本标签页最近的诊断事件，不写入持久存储或上传到房间。
+const recentEvents: string[] = [];
+const MAX_EVENTS = 1200;
+
 export function diagnostic(event: string, fields: Fields = {}): void {
-  window.lumenDesktop?.recordDiagnostic?.(event, fields);
+  if (window.lumenDesktop?.recordDiagnostic) {
+    window.lumenDesktop.recordDiagnostic(event, fields);
+    return;
+  }
+  const visibility = typeof document === 'undefined' ? undefined : document.visibilityState;
+  recentEvents.push(JSON.stringify({ ts: Date.now(), event, visibility, fields }));
+  if (recentEvents.length > MAX_EVENTS) recentEvents.splice(0, 100);
+}
+
+export function downloadBrowserDiagnostics(): void {
+  const url = URL.createObjectURL(new Blob([recentEvents.join('\n'), '\n'], { type: 'text/plain;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `Lumen-web-${Date.now()}.log`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 // Record a category, never the raw OS, SDP, or peer-supplied error message.
@@ -68,9 +87,8 @@ function iceServer(url?: string) {
   return google ? 'google' + google[1] : 'other';
 }
 
-/** Passive observers for a desktop connection. Both ends can match the offer's de-identified SDP session ID. */
+/** Both ends can match the offer's de-identified SDP session ID. */
 export function observeRtc(pc: RTCPeerConnection, self: string, peer: string, isOfferer = self < peer) {
-  if (!window.lumenDesktop?.recordDiagnostic) return;
   const link = 'l' + randomId(12);
   const started = performance.now();
   const reportedMappings = new Set<string>();
@@ -123,6 +141,7 @@ export function observeRtc(pc: RTCPeerConnection, self: string, peer: string, is
           localType: local?.candidateType, localProtocol: local?.protocol, localScope: addressScope(local?.address), localPort: local?.port,
           remoteType: remote?.candidateType, remoteProtocol: remote?.protocol, remoteScope: addressScope(remote?.address), remotePort: remote?.port,
           remotePredicted: remote?.foundation === 'LumenNext' || undefined,
+          relayProtocol: local?.relayProtocol, bytesSent: pair.bytesSent, bytesReceived: pair.bytesReceived,
           requestsSent: pair.requestsSent, responsesReceived: pair.responsesReceived,
           requestsReceived: pair.requestsReceived, responsesSent: pair.responsesSent,
           rttMs: pair.currentRoundTripTime === undefined ? undefined : Math.round(pair.currentRoundTripTime * 1000),

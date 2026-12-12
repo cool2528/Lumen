@@ -166,23 +166,36 @@ try {
 
   // 让浏览器拒绝建链，验证手动入口、关闭配置和失败重试都不会自动上传。
   const blocked = await mk();
-  await blocked.addInitScript(() => {
+  const setupRelay = () => {
+    const PeerConnection = window.RTCPeerConnection;
     window.relayAttempts = 0;
+    window.acks = [];
+    const send = RTCDataChannel.prototype.send;
+    RTCDataChannel.prototype.send = function (data) {
+      if (typeof data === 'string') {
+        const msg = JSON.parse(data);
+        if (msg.k === 'ack') window.acks.push(msg.received);
+      }
+      return send.call(this, data);
+    };
     window.RTCPeerConnection = class {
       constructor(config) {
         if (config.iceTransportPolicy === 'relay') window.relayAttempts++;
+        // CI 用本地数据通道验证 TURN 文件协议，不连接第三方。
+        if (window.simulateRelay) return new PeerConnection({ iceServers: [] });
         throw new DOMException('unavailable', 'NotSupportedError');
       }
     };
-  });
+  };
+  await blocked.addInitScript(setupRelay);
   const sender = await enter(blocked, 'E2E发送', 'E2E003');
   const other = await mk();
-  await other.addInitScript(() => { window.RTCPeerConnection = undefined; });
-  await enter(other, 'E2E接收', 'E2E003');
+  await other.addInitScript(setupRelay);
+  const receiver = await enter(other, 'E2E接收', 'E2E003');
   await sender.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('2 人'));
   sender.on('request', r => { if (r.url().includes('/api/upload')) uploads++; });
   await sender.locator('input[type="file"][multiple]').setInputFiles({
-    name: 'turn.txt', mimeType: 'text/plain', buffer: Buffer.from('manual relay'),
+    name: 'turn.txt', mimeType: 'text/plain', buffer: Buffer.alloc(1024 * 1024 + 17, 37),
   });
   await sender.locator('.attach-send').click();
   const turn = sender.getByText('使用 TURN 中继', { exact: true });
@@ -198,6 +211,26 @@ try {
   check('手动 TURN 失败后保留选择，不写 KV 或本地凭据',
     uploads === 1 && await sender.evaluate(() => window.relayAttempts === 1 &&
       !JSON.stringify([localStorage, sessionStorage]).includes('test-value')));
+
+  await sender.evaluate(() => { window.simulateRelay = true; window.pendingCard = document.querySelector('.filecard'); });
+  await receiver.evaluate(() => { window.simulateRelay = true; });
+  await sender.getByText('重试 TURN 中继', { exact: true }).click();
+  await dialog.getByLabel('TURN 用户名').fill('test-user');
+  await dialog.getByLabel('TURN 密码').fill('test-value');
+  await dialog.getByRole('button', { name: '用 TURN 发送此文件' }).click();
+  await sender.waitForSelector('.filecard.done', { timeout: 15000 });
+  check('文件回显时复用原卡片，不重新播放动画', await sender.evaluate(() =>
+    window.pendingCard === document.querySelector('.filecard.done') && !window.pendingCard.getAnimations().length));
+  check('中继按小块确认并完整接收尾块', await receiver.evaluate(async () => {
+    const bytes = new Uint8Array(await (await fetch(document.querySelector('.filecard.done a[download]').href)).arrayBuffer());
+    return window.acks[0] === 32 * 1024 && window.acks.at(-1) === bytes.length &&
+      bytes.length === 1024 * 1024 + 17 && bytes.every(b => b === 37);
+  }));
+  await sender.locator('.sidebar').getByText('设置', { exact: true }).click();
+  const [logFile] = await Promise.all([sender.waitForEvent('download'), sender.getByText('导出诊断日志', { exact: true }).click()]);
+  const log = fs.readFileSync(await logFile.path(), 'utf8');
+  check('网页日志含中继结果，排除账号、密码、文件名和 SDP', log.includes('transfer.complete') &&
+    !/test-user|test-value|turn\.txt|a=ice-pwd|a=candidate:|free\.expressturn/.test(log));
 } catch (err) {
   console.error('E2E crashed:', err);
   failures.push('crash');

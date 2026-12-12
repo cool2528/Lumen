@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
 import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../lib/useLumen';
 import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
@@ -125,22 +125,46 @@ export default function MessageList({
   const liveLabel = mode === 'tailnet' ? 'Tailscale 传输' : '实时转发';
   const alone = peers.length <= 1;
 
-  useEffect(() => {
+  // 等待房间回显时也将发送中的文件放入同一列表，回显后保留原卡片和滚动位置。
+  const rows = useMemo(() => {
+    const visible = new Set(messages.map(m => m.file?.id).filter(Boolean));
+    const pending = Object.values(transfers)
+      .filter(t => t.dir === 'out' && !visible.has(t.id) && !t.cancelled)
+      .sort((a, b) => a.ts - b.ts)
+      .map((t): ChatRecord => ({
+        id: `pending-${t.id}`, room, from: me?.id || '', name: me?.name || '我',
+        color: me?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
+        file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
+      }));
+    return pending.length ? messages.concat(pending) : messages;
+  }, [messages, transfers, me, room]);
+
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
     if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+  }, [rows.length]);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
 
   const showDayAt = useMemo(() => {
     let lastRealDay = '';
-    return messages.map((m) => {
+    return rows.map((m) => {
       if (m.kind === 'system') return false;
       const day = new Date(m.ts).toDateString();
       const show = day !== lastRealDay;
       lastRealDay = day;
       return show;
     });
-  }, [messages]);
+  }, [rows]);
 
   // 搜索跳转：定位到当前命中消息
   useEffect(() => {
@@ -154,13 +178,6 @@ export default function MessageList({
     prevCount.current = messages.length;
     if (delta > 0 && !stick.current) setUnreadAway((n) => n + delta);
   }, [messages.length]);
-
-  const pendingTransfers = useMemo(() => {
-    const visible = new Set(messages.map((m) => m.file?.id).filter(Boolean));
-    return Object.values(transfers)
-      .filter((t) => t.dir === 'out' && !visible.has(t.id) && !t.cancelled)
-      .sort((a, b) => a.ts - b.ts);
-  }, [messages, transfers]);
 
   const scrollToBottom = () => {
     const el = scroller.current;
@@ -213,16 +230,18 @@ export default function MessageList({
             </div>
           )}
 
-          {messages.map((m, i) => {
-            const prev = messages[i - 1];
+          {rows.map((m, i) => {
+            const prev = rows[i - 1];
+            const pending = i >= messages.length;
+            const mine = pending || m.from === me?.id;
             const showMeta = !prev || prev.from !== m.from || m.ts - prev.ts > 3 * 60 * 1000;
             const showDay = showDayAt[i];
             return (
-              <div className="msg-group" key={m.id}>
+              <div className="msg-group" key={mine && m.file ? `out-${m.file.id}` : m.id}>
                 {showDay && <div className="day-row">{dayLabel(m.ts)}</div>}
                 <Row
                   record={m}
-                  mine={!!me && m.from === me.id}
+                  mine={mine}
                   peer={peerMap.get(m.from)}
                   showMeta={showMeta}
                   transfer={m.file ? transfers[m.file.id] : undefined}
@@ -231,7 +250,7 @@ export default function MessageList({
                   onOpenImage={(url) => setLightbox({ url, video: false })}
                   onOpenVideo={(url) => setLightbox({ url, video: true })}
                   onRetry={onRetry}
-                  fallback={{ ...fallback, store: undefined }}
+                  fallback={pending ? fallback : { ...fallback, store: undefined }}
                   onDownload={onDownload}
                   onCancel={onCancelTransfer}
                   onOpenSaved={onOpenSaved}
@@ -242,18 +261,6 @@ export default function MessageList({
               </div>
             );
           })}
-
-          {pendingTransfers.map((t) => (
-            <Row key={`pending-${t.id}`} record={{
-              id: `pending-${t.id}`, room, from: me?.id || '', name: me?.name || '我',
-              color: me?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
-              file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
-            }} mine peer={me || undefined} showMeta={false} transfer={t} download={downloads[t.id]} liveLabel={liveLabel}
-              onOpenImage={(url) => setLightbox({ url, video: false })}
-              onOpenVideo={(url) => setLightbox({ url, video: true })}
-              onRetry={onRetry} fallback={fallback} onDownload={onDownload} onCancel={onCancelTransfer}
-              onOpenSaved={onOpenSaved} highlightQuery={highlightQuery} highlightCurrent={false} />
-          ))}
 
           {typing.length > 0 && (
             <div className="typing-row">

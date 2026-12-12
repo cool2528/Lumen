@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP } from '../lib/env';
 import { getSoundOn, setSoundOn } from '../lib/session';
+import { downloadBrowserDiagnostics } from '../lib/diagnostics';
 import type { ConnectionSettings } from '../lib/useConnectionSettings';
 import type { Theme } from '../lib/theme';
 import { IconMoon, IconSun, IconX } from './icons';
@@ -135,6 +136,14 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                   {s.connectionMode === 'tailnet' ? '同一 Tailnet 的设备可通过邀请链接加入。' : '点房间顶部的模式按钮返回入房页，即可选择 Tailscale 并查看安装指引。'}</span>
                 <div><button type="button" className="link-btn" disabled={s.checkingTailnet} onClick={() => void s.refreshTailnet()}>重新检测</button></div>
               </div>
+            </section>
+          )}
+
+          {inRoom && !IS_DESKTOP_APP && !IS_NATIVE_APP && (
+            <section className="set-section">
+              <h3>连接与传输诊断</h3>
+              <button type="button" className="btn ghost" onClick={downloadBrowserDiagnostics}>导出诊断日志</button>
+              <p className="field-hint">仅保留本页最近的连接与传输记录，刷新前请先导出。日志不含聊天内容、文件内容和 TURN 密码。</p>
             </section>
           )}
 
