@@ -4,7 +4,7 @@ import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../li
 import { phaseInfo, type Route } from '../lib/delivery';
 import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
 import { InviteCode, inviteHint } from './QrSheet';
-import { IconArchive, IconArrowDown, IconCheck, IconCode, IconCopy, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
+import { IconArchive, IconArrowDown, IconCheck, IconCode, IconCopy, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconSpinner, IconVideo, IconX } from './icons';
 
 type LightboxState = { url: string; video: boolean };
 
@@ -454,10 +454,7 @@ const routeLabels: Record<Route, string> = {
 
 function DeliveryDetails({ transfer }: { transfer: TransferState }) {
   const members = transfer.recipients ?? [];
-  if (members.length < 2) {
-    const route = transfer.route ?? members[0]?.route;
-    return route && transfer.mode === 'p2p' ? <div className="filecard-engine">{routeLabels[route]}</div> : null;
-  }
+  if (members.length < 2) return null;
   const delivered = members.filter(m => m.delivered).length;
   const failed = members.filter(m => m.error).length;
   return (
@@ -467,7 +464,8 @@ function DeliveryDetails({ transfer }: { transfer: TransferState }) {
         {members.map(m => (
           <li key={m.id}>
             <span className="receipt-name" title={m.name}>{m.name}</span>
-            <span>{m.route ? routeLabels[m.route] : '待连接'}</span>
+            <span title={m.route && routeLabels[m.route]}>{!m.route ? '待连接'
+              : m.route === 'live' ? '实时转发' : m.route === 'turn' || m.route === 'native-turn' ? '中继' : '直传'}</span>
             <span>{m.delivered ? '已送达' : m.error ? '未完成' : m.phase ? phaseInfo(m.phase).text : `${Math.floor(m.progress * 100)}%`}</span>
             {m.error && <span className="receipt-error">{m.error}</span>}
           </li>
@@ -528,6 +526,9 @@ function FileCard({
     ? mine ? '已暂停' : '对方已暂停' : phase?.label ?? (mine ? '发送中' : '接收中');
   const percent = Math.floor(progress * 100);
   const mode = transfer?.mode || file.mode;
+  const route = transfer?.route ?? (transfer?.recipients?.length === 1 ? transfer.recipients[0].route : undefined);
+  const canStore = !!fallback.store && file.size <= MAX_STORAGE_RELAY;
+  const showOther = !!fallback.turn || !!(fallback.managed && fallback.live) || canStore;
   const playableUrl = transfer?.blobUrl || (file.mode === 'relay' && file.url ? fileUrl(file.url) : undefined);
   const preview = file.thumb || (kind === 'image' ? transfer?.blobUrl : undefined);
   const openPreview = playableUrl && kind === 'video'
@@ -575,7 +576,7 @@ function FileCard({
             className="mode-tag"
             title={
               mode === 'p2p'
-                ? '端到端直连传输，文件不经过服务器'
+                ? `${route ? routeLabels[route] + ' · ' : ''}文件内容直接传到对方设备`
                 : mode === 'turn' ? '经发送方选择的 TURN 服务器中继'
                 : mode === 'relay'
                   ? '经服务端临时中转，24 小时后自动销毁'
@@ -584,8 +585,8 @@ function FileCard({
                     : '小文件直接内嵌在消息中'
             }
           >
-            {mode === 'p2p' ? 'P2P 直连' : mode === 'turn' ? transfer?.managedTurn ? 'rstream 中继' : 'TURN 中继'
-              : mode === 'live' ? liveLabel : mode === 'relay' ? '中转 · 24h销毁' : '内嵌'}
+            {mode === 'p2p' ? '文件直传' : mode === 'turn' ? transfer?.managedTurn ? 'rstream 中继' : 'TURN 中继'
+              : mode === 'live' ? liveLabel : mode === 'relay' ? '暂存 24 小时' : '聊天图片'}
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
@@ -645,12 +646,12 @@ function FileCard({
           {saveAs && <button className="link-btn" type="button" onClick={() => onDownload(file, transfer?.diskToken)}>另存为…</button>}
         </div>}
         {status === 'done' && !mine && (transfer?.diskToken || transfer?.blobUrl) && !download && (
-          <div className="filecard-wait">已接收，请点击保存</div>
+          <div className="filecard-wait">已收到，待保存</div>
         )}
 
         {status === 'failed' && (
           <div className="filecard-err">
-            传输失败{transfer?.error ? `：${transfer.error}` : ''}
+            {transfer?.error || '传输未完成'}
             {mine && transfer?.retryable !== false && (
               <button className="link-btn" onClick={() => onRetry(file.id)}>
                 {liveLabel === 'Tailscale 传输' ? '重试' : '重试直连'}
@@ -659,22 +660,30 @@ function FileCard({
           </div>
         )}
 
-        {status === 'failed' && mine && transfer?.retryable !== false && !transfer?.directOnly && (
+        {status === 'failed' && mine && transfer?.retryable !== false && !transfer?.directOnly && (fallback.managed || fallback.live || showOther) && (
           <div className="filecard-live">
-            {fallback.managed && <button className="link-btn free-turn" onClick={() => fallback.managed?.(file.id)}>
-              免费 TURN 中继
-            </button>}
-            {fallback.turn && <button className="link-btn" onClick={() => fallback.turn?.(file.id)}>
-              {fallback.managed ? '自定义 TURN' : mode === 'turn' ? '重试 TURN 中继' : '使用 TURN 中继'}
-            </button>}
-            {fallback.live && <button className="link-btn" onClick={() => fallback.live?.(file.id)}>
-              {mode === 'live' ? '重试实时转发' : fallback.managed ? '实时转发' : '改用实时转发'}
-            </button>}
-            {fallback.managed ? <span>免费中继使用 rstream 共享额度。双方需在线，文件不暂存。</span>
-              : (fallback.turn || fallback.live) && <span>双方需在线。TURN 使用自选服务器，实时转发走房间服务。</span>}
-            {fallback.store && file.size <= MAX_STORAGE_RELAY && <button className="link-btn" onClick={() => fallback.store?.(file.id)}>
-              上传到服务器暂存 24 小时
-            </button>}
+            {fallback.managed ? <>
+              <button className="link-btn" onClick={() => fallback.managed?.(file.id)}>使用免费中继</button>
+              <span>由 rstream 转发，使用共享额度。双方需在线，文件不暂存。</span>
+            </> : fallback.live && <>
+              <button className="link-btn" onClick={() => fallback.live?.(file.id)}>
+                {mode === 'live' ? '重试实时转发' : '改用实时转发'}
+              </button>
+              <span>由房间服务转发。双方需在线，文件不暂存。</span>
+            </>}
+            {showOther && <details open={mode === 'turn'}>
+              <summary>其他发送方式</summary>
+              {fallback.managed && fallback.live && <button className="link-btn" onClick={() => fallback.live?.(file.id)}>
+                通过房间服务实时转发
+              </button>}
+              {fallback.turn && <button className="link-btn" onClick={() => fallback.turn?.(file.id)}>
+                {fallback.managed ? '自定义 TURN' : mode === 'turn' ? '重试 TURN 中继' : '使用 TURN 中继'}
+              </button>}
+              {canStore && <>
+                <button className="link-btn" onClick={() => fallback.store?.(file.id)}>上传到服务器暂存 24 小时</button>
+                <span>暂存后，稍后加入房间的人也可以下载。</span>
+              </>}
+            </details>}
           </div>
         )}
 
@@ -684,7 +693,7 @@ function FileCard({
             {transfer?.waiting === 'paused' ? '对方已暂停' : transfer?.waiting === 'queued' ? '等待对方发送上一份文件…'
               : transfer?.waiting === 'preparing' ? '对方正在准备文件…'
               : transfer?.requestingTurn ? '正在申请免费中继…' : mode === 'turn' ? '正在连接 TURN 中继…' : mode === 'live' ? `准备${liveLabel}…`
-              : transfer?.retryingDirect ? '直连未成功，正在自动重试…' : mine ? '正在建立点对点连接…' : '等待点对点传输…'}
+              : transfer?.retryingDirect ? '暂时没连上，正在自动重试…' : mine ? '正在连接对方的设备…' : '等待对方发送…'}
           </div>
         )}
       </div>
@@ -711,10 +720,6 @@ function FileCard({
         <div className="filecard-btn done" title="已完成">
           <IconCheck width={18} height={18} />
         </div>
-      ) : mine && status === 'failed' && transfer?.retryable !== false ? (
-        <button className="filecard-btn" onClick={() => onRetry(file.id)} title="重试">
-          <IconRefresh width={18} height={18} />
-        </button>
       ) : null}
     </div>
   );

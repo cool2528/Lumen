@@ -266,7 +266,7 @@ try {
   check('侧栏退出也检查未保存文件，只统计尚未保存的一份',
     (await leavePrompt.textContent()).includes('1 个没保存的文件'));
   await leavePrompt.getByText('留在房间').click();
-  const remaining = await pageB.locator('.filecard').filter({ hasText: '已接收，请点击保存' }).locator('.filecard-name').textContent();
+  const remaining = await pageB.locator('.filecard').filter({ hasText: '已收到，待保存' }).locator('.filecard-name').textContent();
   await pageB.evaluate(async name => {
     // Real browser filesystem writes, isolated to this test origin. The picker
     // is the only replacement, so the test never touches the user's folders.
@@ -447,6 +447,11 @@ try {
   });
   await sender.locator('.attach-send').click();
   const turn = sender.getByText('使用 TURN 中继', { exact: true });
+  const alternatives = sender.getByText('其他发送方式', { exact: true });
+  await alternatives.waitFor();
+  check('直传失败可一键重试，手填服务器选项默认收起',
+    await sender.getByText('重试直连', { exact: true }).isVisible() && !await turn.isVisible());
+  await alternatives.click();
   await turn.click();
   const dialog = sender.getByRole('dialog', { name: '使用 TURN 中继' });
   check('TURN 免费地址预填且打开弹窗不会使用中继',
@@ -512,10 +517,10 @@ try {
       name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(65537, 17),
     });
     await cloud.locator('.attach-send').click();
-    await cloud.getByText('免费 TURN 中继', { exact: true }).waitFor({ timeout: 10000 });
+    await cloud.getByText('使用免费中继', { exact: true }).waitFor({ timeout: 10000 });
   };
   await offerFile('managed.bin');
-  const free = cloud.getByText('免费 TURN 中继', { exact: true });
+  const free = cloud.getByText('使用免费中继', { exact: true });
   check('直连失败后不自动申请免费中继', grants === 0);
   await free.click();
   await cloud.getByText(/免费中继剩余额度不足/).waitFor();

@@ -242,86 +242,88 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
 
       {/* 桌面侧边栏：房间身份 + 成员链路 + 离开；<1000px 时隐藏，改用顶栏浮层 */}
       <aside className="sidebar">
-        <div className="side-room">
-          <span className="side-label">当前房间</span>
-          <div className="side-code-row">
-            <span className="side-code">{lumen.room}</span>
-            <span className="room-dot" />
+        <div className="side-scroll">
+          <div className="side-room">
+            <span className="side-label">当前房间</span>
+            <div className="side-code-row">
+              <span className="side-code">{lumen.room}</span>
+              <span className="room-dot" />
+            </div>
+            <p className="side-hint">{lumen.locked ? '房间已锁定，解锁后才能邀请新成员。' : inviteHint(mode, lumen.room)}</p>
+            <div className="side-actions">
+              <button type="button" className="btn ghost side-btn" onClick={() => void copyInvite()} disabled={!online || lumen.locked}>
+                {linkCopied ? <IconCheck width={16} height={16} /> : <IconCopy width={16} height={16} />}
+                {linkCopied ? '已复制' : '复制链接'}
+              </button>
+              <button type="button" className="btn ghost side-btn" onClick={() => setQrOpen(true)} disabled={!online || lumen.locked}>
+                <IconQr width={16} height={16} /> 二维码
+              </button>
+            </div>
           </div>
-          <p className="side-hint">{lumen.locked ? '房间已锁定，解锁后才能邀请新成员。' : inviteHint(mode, lumen.room)}</p>
-          <div className="side-actions">
-            <button type="button" className="btn ghost side-btn" onClick={() => void copyInvite()} disabled={!online || lumen.locked}>
-              {linkCopied ? <IconCheck width={16} height={16} /> : <IconCopy width={16} height={16} />}
-              {linkCopied ? '已复制' : '复制链接'}
-            </button>
-            <button type="button" className="btn ghost side-btn" onClick={() => setQrOpen(true)} disabled={!online || lumen.locked}>
-              <IconQr width={16} height={16} /> 二维码
-            </button>
-          </div>
-        </div>
 
-        <LinkPanel
-          me={lumen.me}
-          peers={lumen.peers}
-          links={lumen.links}
-          turnPeers={lumen.turnPeers}
-          linkDetails={lumen.linkDetails}
-          metrics={lumen.networkMetrics}
-          onReconnect={lumen.reconnectPeer}
-          modeLabel={modeLabel}
-          online={online}
-          onSelfTest={() => void runSelfTest()}
-          selfTestBusy={selfTestBusy}
-          selfTestResult={selfTestResult}
-          onOpenNativePair={IS_DESKTOP_APP ? () => setNativePairOpen(true) : undefined}
-          nativeDetail={nativeDetail}
-        />
+          <LinkPanel
+            me={lumen.me}
+            peers={lumen.peers}
+            links={lumen.links}
+            turnPeers={lumen.turnPeers}
+            linkDetails={lumen.linkDetails}
+            metrics={lumen.networkMetrics}
+            onReconnect={lumen.reconnectPeer}
+            modeLabel={modeLabel}
+            online={online}
+            onSelfTest={() => void runSelfTest()}
+            selfTestBusy={selfTestBusy}
+            selfTestResult={selfTestResult}
+            onOpenNativePair={IS_DESKTOP_APP ? () => setNativePairOpen(true) : undefined}
+            nativeDetail={nativeDetail}
+          />
 
-        {activeTransfers.length > 0 && (
-          <section className="side-transfers" aria-label="进行中的传输">
-            <h2>传输中 · {activeTransfers.length}</h2>
+          {activeTransfers.length > 0 && (
+            <section className="side-transfers" aria-label="进行中的传输">
+              <h2>传输中 · {activeTransfers.length}</h2>
+              <ul>
+                {activeTransfers.slice(0, 5).map((t) => (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      className="transfer-jump"
+                      onClick={() => document.getElementById(`filecard-${t.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                      title="定位到文件卡片"
+                    >
+                      <span className="transfer-name" title={t.name}>{t.name}</span>
+                      <span className="transfer-meta">
+                        {transferLabel(t)}
+                        {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
+                      </span>
+                      <span className="transfer-mini-progress" aria-hidden>
+                        <i style={{ transform: `scaleX(${Math.max(0.02, t.phase ? phaseInfo(t.phase).fraction ?? 0 : t.progress)})` }} />
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="round-btn transfer-cancel"
+                      onClick={() => lumen.cancelTransfer(t.id)}
+                      aria-label={`取消 ${t.name}`}
+                      title="取消传输"
+                    >
+                      <IconX width={14} height={14} />
+                    </button>
+                  </li>
+                ))}
+                {activeTransfers.length > 5 && <li className="transfer-more">还有 {activeTransfers.length - 5} 个传输中…</li>}
+              </ul>
+            </section>
+          )}
+
+          <section className="side-tips" aria-label="快捷操作">
+            <h2>快捷操作</h2>
             <ul>
-              {activeTransfers.slice(0, 5).map((t) => (
-                <li key={t.id}>
-                  <button
-                    type="button"
-                    className="transfer-jump"
-                    onClick={() => document.getElementById(`filecard-${t.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-                    title="定位到文件卡片"
-                  >
-                    <span className="transfer-name" title={t.name}>{t.name}</span>
-                    <span className="transfer-meta">
-                      {transferLabel(t)}
-                      {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
-                    </span>
-                    <span className="transfer-mini-progress" aria-hidden>
-                      <i style={{ transform: `scaleX(${Math.max(0.02, t.phase ? phaseInfo(t.phase).fraction ?? 0 : t.progress)})` }} />
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="round-btn transfer-cancel"
-                    onClick={() => lumen.cancelTransfer(t.id)}
-                    aria-label={`取消 ${t.name}`}
-                    title="取消传输"
-                  >
-                    <IconX width={14} height={14} />
-                  </button>
-                </li>
-              ))}
-              {activeTransfers.length > 5 && <li className="transfer-more">还有 {activeTransfers.length - 5} 个传输中…</li>}
+              <li><IconBolt width={14} height={14} />拖入文件，或点击回形针选择</li>
+              <li><IconCopy width={14} height={14} />粘贴截图后，确认收件人再发送</li>
+              <li><IconQr width={14} height={14} />对方加入后可锁定房间</li>
             </ul>
           </section>
-        )}
-
-        <section className="side-tips" aria-label="快捷操作">
-          <h2>快捷操作</h2>
-          <ul>
-            <li><IconBolt width={14} height={14} />拖入文件，或点击回形针选择</li>
-            <li><IconCopy width={14} height={14} />粘贴截图后，确认收件人再发送</li>
-            <li><IconQr width={14} height={14} />对方加入后可锁定房间</li>
-          </ul>
-        </section>
+        </div>
 
         <div className="side-foot">
           <button type="button" className="btn ghost leave-btn" onClick={() => setSettingsOpen(true)}>
@@ -354,14 +356,14 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   {lumen.turnPeers.length ? (
                     <span className="status-pill accent">TURN 中继</span>
                   ) : p2pOpen > 0 ? (
-                    <span className="status-pill accent" title="已与对端建立 P2P 直连">
+                    <span className="status-pill accent" title="文件可以直接发到对方设备">
                       <IconBolt width={13} height={13} />
                       直连 ×{p2pOpen}
                     </span>
                   ) : p2pConnecting > 0 ? (
                     <span className="status-pill warn">
                       <IconSpinner width={13} height={13} />
-                      建链中 ×{p2pConnecting}
+                      连接中 ×{p2pConnecting}
                     </span>
                   ) : (
                     <span className="status-pill">{others.length ? '聊天可用' : '等待加入'}</span>
@@ -708,8 +710,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         <div className="drop-mask">
           <div className="drop-inner">
             <IconBolt width={40} height={40} />
-            <p>松手添加文件，确认后发送</p>
-            <span>{lumen.tailnet ? '通过 Tailscale 发送' : '图片自动内嵌，大文件优先直连'}</span>
+            <p>松开添加文件</p>
+            <span>{lumen.tailnet ? '确认后通过 Tailscale 发送' : '核对文件和收件人后再发送，图片也默认直传'}</span>
             {dragFiles && dragFiles.length > 0 && (
               <ul className="drop-list">
                 {dragFiles.slice(0, 5).map((f, i) => (

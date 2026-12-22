@@ -257,6 +257,7 @@ async function checkTurn(browser, url) {
     await choose(left.page);
     const failed = await fileCard(left.page, 'turn-only.bin', 'failed', 40000);
     assert.equal(await left.page.evaluate(() => window.announced.length), 0);
+    await failed.getByText('其他发送方式', { exact: true }).click();
     await failed.getByText('使用 TURN 中继', { exact: true }).click();
     const panel = left.page.getByRole('dialog', { name: '使用 TURN 中继' });
     const inputs = panel.locator('input.input');

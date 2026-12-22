@@ -26,8 +26,7 @@ type Props = {
 };
 
 /**
- * 「成员与链路」面板（桌面侧边栏）。
- * 每位成员展示平台与实际建链协议。浏览器提供候选类型和 RTT 时可展开查看。
+ * 默认展示成员和直传状态，点击成员查看协议和诊断信息。
  */
 export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, metrics, onReconnect, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult, onOpenNativePair, nativeDetail }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -37,9 +36,9 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
     .map(p => engineName(linkDetails[p.id])))];
 
   return (
-    <section className="link-panel" aria-label="成员与链路">
+    <section className="link-panel" aria-label="房间成员">
       <header className="link-head">
-        <h2>成员与链路</h2>
+        <h2>房间成员</h2>
         <span>{everyone.length} 人{directCount > 0 ? ` · 直连 ${directCount}` : ''}</span>
       </header>
 
@@ -70,7 +69,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
                     className="link-row-main"
                     onClick={() => setExpanded(isOpen ? null : p.id)}
                     aria-expanded={isOpen}
-                    title="查看链路详情"
+                    title="查看连接详情"
                   >
                     <span className="avatar" style={{ background: p.color }} aria-hidden>
                       {p.name.slice(0, 1).toUpperCase()}
@@ -85,11 +84,11 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
                     <span className={`link-expand-caret${isOpen ? ' open' : ''}`} aria-hidden>›</span>
                   </button>
                 )}
-                {turnPeers.includes(p.id) ? <span className="link-chip relay">TURN 中继</span> : linkChip(p, me, links[p.id], detail, online)}
+                {turnPeers.includes(p.id) ? <span className="link-chip relay" title="TURN 中继">中继中</span> : linkChip(p, me, links[p.id], detail, online)}
               </div>
               {isOpen && (turnPeers.includes(p.id)
                 ? <p className="link-detail-note">正在通过发送方选择的 TURN 服务器传输文件。</p>
-                : <LinkDetailRows detail={detail} state={links[p.id]} online={online} />)}
+                : <LinkDetailRows detail={detail} state={links[p.id]} online={online} receiveLimit={p.receiveLimit} />)}
               {isOpen && online && onReconnect && links[p.id] === 'closed' && !turnPeers.includes(p.id) &&
                 <button className="link-btn" type="button" onClick={() => onReconnect(p.id)}>重新建立直连</button>}
             </li>
@@ -159,9 +158,9 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
         </dl>
       )}
 
-      <footer className="engine-row" title="当前传输引擎">
+      <footer className="engine-row" title={engines.join(' · ')}>
         <IconShield width={15} height={15} />
-        <span>{engines.join(' · ') || (nativeDetail?.engine === 'native' ? '已验证连接' : everyone.length > 1 ? '等待直连' : '等待加入')}</span>
+        <span>{nativeDetail?.engine === 'native' ? '手动配对已验证' : modeLabel === 'Tailscale' ? '通过专网发送' : '文件优先直传'}</span>
         <span className="engine-mode">{online ? modeLabel : '连接中…'}</span>
       </footer>
     </section>
@@ -175,7 +174,7 @@ function engineName(detail?: LinkDetailInfo): string {
   return '浏览器 WebRTC';
 }
 
-function LinkDetailRows({ detail, state, online }: { detail?: LinkDetailInfo; state?: LinkState; online: boolean }) {
+function LinkDetailRows({ detail, state, online, receiveLimit }: { detail?: LinkDetailInfo; state?: LinkState; online: boolean; receiveLimit?: number }) {
   const engineLabel = engineName(detail);
   const rows: Array<[string, string]> = [
     ['链路引擎', engineLabel],
@@ -186,6 +185,7 @@ function LinkDetailRows({ detail, state, online }: { detail?: LinkDetailInfo; st
     ['已接收', detail?.bytesReceived != null ? formatBytes(detail.bytesReceived) : '—'],
   ];
   if (detail?.protocol) rows.splice(1, 0, ['传输协议', detail.protocol]);
+  if (receiveLimit != null) rows.unshift(['单个文件接收上限', formatBytes(receiveLimit)]);
   if (detail?.family) rows.splice(2, 0, ['连接地址族', `IPv${detail.family}`]);
   if (detail?.natProfile) rows.push(['NAT 画像', detail.natProfile]);
   if (detail?.pairType === 'predicted') rows.push(['配对方式', '端口预测命中']);
@@ -214,13 +214,9 @@ function linkChip(peer: Peer, me: Peer | null, state: LinkState | undefined, det
   if (me && peer.id === me.id) return <span className="link-chip self">本机</span>;
   if (!online) return <span className="link-chip idle">等待连接</span>;
   if (state === 'open') {
-    if (detail?.engine === 'native-quic') return <span className="link-chip direct">QUIC 直连</span>;
-    if (detail?.engine === 'native-rtc') return <span className="link-chip direct">原生 WebRTC</span>;
-    if (detail?.pairType === 'predicted') return <span className="link-chip predicted">预测直连</span>;
-    if (detail?.pairType === 'manual') return <span className="link-chip predicted">手动配对直连</span>;
     if (detail?.pairType === 'relay' || detail?.candidateType === 'relay') return <span className="link-chip relay">中继</span>;
-    return <span className="link-chip direct">直连</span>;
+    return <span className="link-chip direct" title={engineName(detail)}>可直传</span>;
   }
-  if (state === 'connecting') return <span className="link-chip connecting">建链中</span>;
-  return <span className="link-chip server">服务端通道</span>;
+  if (state === 'connecting') return <span className="link-chip connecting">连接中</span>;
+  return <span className="link-chip server">在线</span>;
 }
