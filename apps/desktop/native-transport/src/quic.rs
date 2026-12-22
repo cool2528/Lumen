@@ -8,10 +8,23 @@ struct Transfer {
     outgoing: Option<Outgoing>,
     pending_offset: Option<u64>,
     paused: bool,
+    checking: bool,
     activity: Instant,
 }
 
 impl Transfer {
+    fn timed_out(&self) -> bool {
+        // The peer has to re-read saved chunks before its first ACK, and
+        // verify the whole file after the last ACK. Keep the ordinary
+        // inactivity limit during data transfer.
+        let seconds = if self.checking {
+            (30 + self.meta.size / (32 << 20)).clamp(120, 300)
+        } else {
+            120
+        };
+        !self.paused && self.activity.elapsed() > Duration::from_secs(seconds)
+    }
+
     // on_offer runs before TransferManager has registered the receiver.
     // Announce it on the first progress event, when cancellation can reach it.
     // Empty files complete without a progress callback.
@@ -106,6 +119,7 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                             outgoing: None,
                             pending_offset: Some(offset),
                             paused: false,
+                            checking: false,
                             activity: Instant::now(),
                         },
                     );
@@ -122,6 +136,7 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                 Q::Progress(tid, done, total) => {
                     if let Some(transfer) = transfers.get_mut(&tid) {
                         transfer.announce(session);
+                        transfer.checking = done == total;
                         transfer.activity = Instant::now();
                         session.progress(&transfer.meta.id, transfer.direction(), done, total);
                     }
@@ -172,6 +187,7 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                                 outgoing: Some(task),
                                 pending_offset: None,
                                 paused: false,
+                                checking: true,
                                 activity: Instant::now(),
                             },
                         );
@@ -213,10 +229,7 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
             }
             next_stats = Instant::now() + Duration::from_secs(3);
         }
-        if transfers
-            .values()
-            .any(|t| !t.paused && t.activity.elapsed() > Duration::from_secs(120))
-        {
+        if transfers.values().any(Transfer::timed_out) {
             return Err("timeout");
         }
     }
