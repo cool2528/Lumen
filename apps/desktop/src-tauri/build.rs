@@ -16,6 +16,7 @@ fn main() {
             "release_rtc_udp",
             "download",
             "receive_start",
+            "receive_restart",
             "receive_write",
             "receive_finish",
             "receive_discard",

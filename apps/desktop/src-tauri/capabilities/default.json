@@ -20,6 +20,7 @@
     "allow-release-rtc-udp",
     "allow-download",
     "allow-receive-start",
+    "allow-receive-restart",
     "allow-receive-write",
     "allow-receive-finish",
     "allow-receive-discard",
