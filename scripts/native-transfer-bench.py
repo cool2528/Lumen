@@ -56,9 +56,11 @@ def transfer(args, root):
     source = root / "source.bin"
     expected = fixture(source, args.mib)
     sessions = {secrets.token_hex(8): i for i in range(1, args.receivers + 1)}
+    scopes = {side: session for session, side in sessions.items()}
     messages = queue.Queue()
     children = []
     request_id = 0
+    last_activity = time.monotonic()
     metadata = dict(id="benchfile001", name="bench.bin", size=args.mib * MIB, mime="application/octet-stream")
 
     def reader(side, child):
@@ -74,8 +76,12 @@ def transfer(args, root):
         children[side].stdin.flush()
 
     def next_event():
+        nonlocal last_activity
         while True:
-            side, msg = messages.get(timeout=args.timeout)
+            remaining = args.timeout - (time.monotonic() - last_activity)
+            if remaining <= 0:
+                raise TimeoutError("No transfer activity before the deadline")
+            side, msg = messages.get(timeout=remaining)
             if "exit" in msg:
                 raise RuntimeError(f"Host {side} stopped")
             if "ack" in msg:
@@ -84,12 +90,16 @@ def transfer(args, root):
                 continue
             event = msg["event"]
             session = event["session"]
+            if session not in sessions:
+                continue
             kind = event["kind"]
             if kind == "signal":
                 send(0 if side else sessions[session], session, "signal", data=event["data"])
             elif kind in ("failed", "error"):
                 raise RuntimeError((side, args.engine, kind, event.get("reason")))
             else:
+                if kind in ("state", "pair", "prepared", "progress", "incoming", "sent", "received"):
+                    last_activity = time.monotonic()
                 return side, session, event
 
     try:
@@ -107,34 +117,54 @@ def transfer(args, root):
                 token = info["files"][0]["token"]
             threading.Thread(target=reader, args=(side, child), daemon=True).start()
 
-        start = time.monotonic()
-        for session, receiver in sessions.items():
-            for side in (receiver, 0):
-                send(side, session, "open", offer=not side, scope=session, engine=args.engine)
-        codes, opened = {}, set()
-        while len(opened) < 2 * args.receivers:
-            side, session, event = next_event()
-            if event["kind"] == "pair":
-                pair = codes.setdefault(session, {})
-                pair[side] = event["sas"]
-                if len(pair) == 2:
-                    if len(set(pair.values())) != 1 or len(pair[0]) != 6:
-                        raise RuntimeError("Identity code mismatch")
-                    for participant in pair:
-                        send(participant, session, "confirm", accept=True)
-            if event["kind"] == "state" and event["state"] == "open":
-                opened.add((side, session))
+        def begin():
+            start = time.monotonic()
+            for session, receiver in sessions.items():
+                for side in (receiver, 0):
+                    send(side, session, "open", offer=not side, scope=scopes[receiver], engine=args.engine)
+            codes, opened = {}, set()
+            while len(opened) < 2 * args.receivers:
+                side, session, event = next_event()
+                if event["kind"] == "pair":
+                    pair = codes.setdefault(session, {})
+                    pair[side] = event["sas"]
+                    if len(pair) == 2:
+                        if len(set(pair.values())) != 1 or len(pair[0]) != 6:
+                            raise RuntimeError("Identity code mismatch")
+                        for participant in pair:
+                            send(participant, session, "confirm", accept=True)
+                if event["kind"] == "state" and event["state"] == "open":
+                    opened.add((side, session))
 
-        connected = time.monotonic()
-        attempts = {session: secrets.token_hex(8) for session in sessions}
-        for session in sessions:
-            send(0, session, "send", meta=metadata, token=token, attempt=attempts[session])
+            connected = time.monotonic()
+            attempts = {session: secrets.token_hex(8) for session in sessions}
+            for session in sessions:
+                send(0, session, "send", meta=metadata, token=token, attempt=attempts[session])
+            return start, connected, attempts
+
+        if args.interrupt_mib:
+            begin()
+            while True:
+                side, session, event = next_event()
+                if event["kind"] in ("sent", "received"):
+                    raise RuntimeError("Transfer completed before interruption")
+                if side == 1 and event["kind"] == "progress" and event["bytes"] >= args.interrupt_mib * MIB:
+                    for endpoint in (1, 0):
+                        send(endpoint, session, "close")
+                    sessions = {secrets.token_hex(8): 1}
+                    break
+        start, connected, attempts = begin()
         sent, received, windows = set(), {}, []
+        offset = 0
+        resumed = None
         first = None
         reused = 0
         while len(sent) < args.receivers or len(received) < args.receivers:
             side, session, event = next_event()
             kind = event["kind"]
+            if kind == "incoming":
+                offset = event["offset"]
+                resumed = time.monotonic()
             if kind == "progress" and event["bytes"] and first is None:
                 first = time.monotonic()
             if kind == "window":
@@ -160,6 +190,13 @@ def transfer(args, root):
                       seconds=round(finished - connected, 3),
                       aggregateMiBps=round(args.mib * args.receivers / (finished - connected), 2),
                       peakRssMiB=peak, reused=reused, sha256Verified=len(received))
+        if args.interrupt_mib:
+            if resumed is None or not args.interrupt_mib * MIB <= offset < metadata["size"]:
+                raise RuntimeError("Missing or incorrect resume offset")
+            result["resumeOffset"] = offset
+            result["resumeCheckMs"] = round((resumed - connected) * 1000)
+            result["remainingMiBps"] = round((args.mib - offset / MIB) / (finished - connected), 2)
+            del result["aggregateMiBps"]
         if windows:
             result["windowKiB"] = [min(windows) // 1024, max(windows) // 1024]
         print(json.dumps(result), flush=True)
@@ -183,10 +220,14 @@ if __name__ == "__main__":
     parser.add_argument("--bind", choices=("127.0.0.1", "::1"), default="127.0.0.1")
     parser.add_argument("--mib", type=int, default=64)
     parser.add_argument("--receivers", type=int, choices=range(1, 5), default=1)
-    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--interrupt-mib", type=int, default=0,
+                        help="Disconnect after this many verified MiB and resume with the same source")
+    parser.add_argument("--timeout", type=int, default=360)
     args = parser.parse_args()
     if args.mib <= 0 or args.timeout <= 0:
         parser.error("Use positive sizes and timeouts")
+    if args.interrupt_mib and (args.receivers != 1 or not 0 < args.interrupt_mib < args.mib):
+        parser.error("Interruption requires one receiver and a position within the file")
     args.peer = args.peer.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="lumen-transport-") as temp:
         transfer(args, Path(temp))
