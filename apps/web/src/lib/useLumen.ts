@@ -31,6 +31,7 @@ import { Delivery, sampleRate, type Rate, type Recipient, type Route, type Trans
 import { NetworkMetrics } from './networkMetrics';
 import { nativeTurnServer } from './turn';
 import { downloadFile, uploadFile } from './relay';
+import { saveBlobInFolder, type SaveOption } from './saveFiles';
 import { beep, getPeerId, notify, pushRoom } from './session';
 
 export type TransferState = {
@@ -70,6 +71,7 @@ export type DownloadState = {
   status: 'starting' | 'active' | 'done' | 'failed';
   progress: number;
   error?: string;
+  savingLocal?: boolean;
   /** 桌面端实际保存路径（用于「打开文件/文件夹」）；浏览器下载无路径 */
   path?: string;
 };
@@ -127,6 +129,7 @@ export function useLumen() {
   const generation = useRef(0);
   const blobUrls = useRef<Set<string>>(new Set());
   const diskTokens = useRef<Set<string>>(new Set());
+  const saving = useRef(new Set<string>());
   const diskTokenById = useRef<Map<string, string>>(new Map());
 
   const releaseFile = useCallback((id: string) => {
@@ -139,8 +142,8 @@ export function useLumen() {
   useEffect(() => {
     if (!IS_DESKTOP_APP || !window.lumenDesktop?.onDownloadProgress) return;
     return window.lumenDesktop.onDownloadProgress(({ id, received, total }) => {
-      setDownloads((prev) => prev[id] ? {
-        ...prev, [id]: { status: 'active', progress: total ? Math.min(received / total, 1) : 0 },
+      setDownloads((prev) => saving.current.has(id) && prev[id] ? {
+        ...prev, [id]: { ...prev[id], status: 'active', progress: total ? Math.min(received / total, 1) : 0 },
       } : prev);
     });
   }, []);
@@ -350,6 +353,7 @@ export function useLumen() {
     blobUrls.current.clear();
     for (const token of diskTokens.current) void window.lumenDesktop?.receiveDiscard(token).catch(() => {});
     diskTokens.current.clear();
+    saving.current.clear();
     diskTokenById.current.clear();
     pendingFiles.current.forEach(releaseSource);
     pendingFiles.current.clear();
@@ -1114,15 +1118,25 @@ export function useLumen() {
     [sendOneFile],
   );
 
-  const saveFile = useCallback(async (file: NonNullable<ChatRecord['file']>, diskToken?: string) => {
-    setDownloads((prev) => ({ ...prev, [file.id]: { status: 'starting', progress: 0 } }));
+  const saveFile = useCallback(async (file: NonNullable<ChatRecord['file']>, diskToken?: string, option?: SaveOption) => {
+    const current = generation.current;
+    if (saving.current.has(file.id) || (diskToken && !diskTokens.current.has(diskToken))) return false;
+    saving.current.add(file.id);
+    const savingLocal = !!diskToken || typeof option === 'object';
+    const update = (state: DownloadState) => {
+      if (generation.current === current) setDownloads(prev => ({ ...prev, [file.id]: { ...state, savingLocal } }));
+    };
+    update({ status: option === 'quick' || typeof option === 'object' ? 'active' : 'starting', progress: 0 });
     try {
       let cancelled = false;
       let savedPath: string | undefined;
-      if (diskToken && window.lumenDesktop?.receiveSave) {
-        const result = await window.lumenDesktop.receiveSave(file.id, diskToken, file.name);
+      if (typeof option === 'object') {
+        await saveBlobInFolder(option.folder, file.name, option.blobUrl);
+      } else if (diskToken && window.lumenDesktop?.receiveSave) {
+        const result = await window.lumenDesktop.receiveSave(file.id, diskToken, file.name, option);
         cancelled = result.cancelled;
         savedPath = result.path;
+        if (!cancelled) diskTokens.current.delete(diskToken);
       } else if (file.mode === 'relay' && file.url) {
         if (IS_DESKTOP_APP && window.lumenDesktop?.download) {
           const result = await window.lumenDesktop.download({ id: file.id, url: fileUrl(file.url), name: file.name, size: file.size });
@@ -1130,22 +1144,29 @@ export function useLumen() {
           savedPath = result.path;
         } else {
           await downloadFile(file.url, file.name, file.size, (received, total) => {
-            setDownloads((prev) => ({ ...prev, [file.id]: { status: 'active', progress: total ? received / total : 0 } }));
+            update({ status: 'active', progress: total ? received / total : 0 });
           });
         }
       } else {
         throw new Error('文件不可用，请让发送方重新发送');
       }
+      if (current !== generation.current) return false;
       if (cancelled) {
         setDownloads((prev) => { const next = { ...prev }; delete next[file.id]; return next; });
+        return false;
       } else {
-        setDownloads((prev) => ({ ...prev, [file.id]: { status: 'done', progress: 1, path: savedPath } }));
+        update({ status: 'done', progress: 1, path: savedPath });
         diagnostic('transfer.saved', { transfer: file.id, mode: file.mode, bytes: file.size });
+        return true;
       }
     } catch (err) {
       diagnostic('transfer.failed', { transfer: file.id, mode: file.mode, stage: 'save', error: failureKind(err) });
-      const message = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '下载失败';
-      setDownloads((prev) => ({ ...prev, [file.id]: { status: 'failed', progress: 0, error: message } }));
+      const message = typeof err === 'string' ? err : err instanceof DOMException ? '无法写入文件夹，请检查权限或选择其他位置'
+        : err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '保存失败';
+      update({ status: 'failed', progress: 0, error: message });
+      return false;
+    } finally {
+      if (current === generation.current) saving.current.delete(file.id);
     }
   }, []);
 
@@ -1186,6 +1207,7 @@ export function useLumen() {
     typingPeers,
     transfers,
     downloads,
+    markBlobSaved: (id: string) => setDownloads(prev => ({ ...prev, [id]: { status: 'done', progress: 1 } })),
     links,
     linkDetails,
     error,

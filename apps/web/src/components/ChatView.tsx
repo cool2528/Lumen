@@ -9,6 +9,7 @@ import { fetchInfo } from '../lib/relay';
 import { extractDroppedFiles } from '../lib/dropFiles';
 import { pickedFile, type SendFile } from '../lib/fileSource';
 import MessageList from './MessageList';
+import { useRoomFiles } from './RoomFiles';
 import Composer from './Composer';
 import QrSheet, { inviteHint } from './QrSheet';
 import LinkPanel from './LinkPanel';
@@ -87,9 +88,9 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   const roomSettings = useConnectionSettings();
   const [membersOpen, setMembersOpen] = useState(false);
   const [linkDrawerOpen, setLinkDrawerOpen] = useState(false);
-  const [savedBlobIds, setSavedBlobIds] = useState<Set<string>>(() => new Set());
   const [dragOver, setDragOver] = useState(false);
   const [staged, setStaged] = useState<SendFile[]>([]);
+  const files = useRoomFiles(lumen, staged.length);
   const [dragFiles, setDragFiles] = useState<Array<{ name: string; size: number }> | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
   const [serviceMode, setServiceMode] = useState<LumenDesktopMode | 'unknown'>(ROOM_MODE || 'unknown');
@@ -165,39 +166,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
     if (others.length > previousCount.current) setQrOpen(false);
     previousCount.current = others.length;
   }, [others.length]);
-  const unsavedBlobCount = useMemo(() => {
-    if (IS_DESKTOP_APP) return 0;
-    return Object.values(lumen.transfers).filter(
-      (t) => t.dir === 'in' && t.status === 'done' && !!t.blobUrl && !savedBlobIds.has(t.id) && !lumen.downloads[t.id],
-    ).length;
-  }, [lumen.transfers, lumen.downloads, savedBlobIds]);
-
-  useEffect(() => {
-    if (unsavedBlobCount <= 0) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [unsavedBlobCount]);
-
-  const handleLeave = () => {
-    if (unsavedBlobCount > 0) {
-      const ok = window.confirm(`还有 ${unsavedBlobCount} 个已接收文件尚未保存，离开房间后将丢失，确定离开吗？`);
-      if (!ok) return;
-    }
-    lumen.disconnect();
-  };
-
-  const markBlobSaved = (fileId: string) => {
-    setSavedBlobIds((prev) => {
-      if (prev.has(fileId)) return prev;
-      const next = new Set(prev);
-      next.add(fileId);
-      return next;
-    });
-  };
+  const handleLeave = () => files.requestLeave(lumen.disconnect);
   const typing = useMemo(
     () => lumen.typingPeers.map((id) => lumen.peers.find((p) => p.id === id)).filter(Boolean) as any[],
     [lumen.typingPeers, lumen.peers],
@@ -358,7 +327,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           <button type="button" className="btn ghost leave-btn" onClick={() => setSettingsOpen(true)}>
             <IconSettings width={16} height={16} /> 设置
           </button>
-          <button type="button" className="btn ghost leave-btn" onClick={lumen.disconnect}>
+          <button type="button" className="btn ghost leave-btn" onClick={handleLeave}>
             <IconArrowLeft width={16} height={16} /> 离开房间
           </button>
         </div>
@@ -566,13 +535,14 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
             turn: lumen.turnAvailable ? setTurnFileId : undefined,
             store: online && !lumen.tailnet ? id => void lumen.retryFile(id, 'relay') : undefined,
           }}
-          onDownload={(file, token) => void lumen.saveFile(file, token)}
+          onDownload={(file, token) => void lumen.saveFile(file, token,
+            token && lumen.downloads[file.id]?.status === 'failed' ? 'as' : undefined)}
           onCancelTransfer={lumen.cancelTransfer}
           onPause={lumen.pauseTransfer}
           onCopyInvite={() => void copyInvite()}
           onOpenQr={() => setQrOpen(true)}
           onOpenSaved={(path, kind) => void openSaved(path, kind)}
-          onBlobSaved={markBlobSaved}
+          onBlobSaved={lumen.markBlobSaved}
           highlightQuery={searchOpen ? query : ''}
           highlightId={currentMatchId}
           room={lumen.room}
@@ -593,6 +563,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           </div>
         )}
 
+        {files.bar}
         <Composer
           staged={staged}
           setStaged={setStaged}
@@ -721,11 +692,13 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           theme={theme}
           onThemeChange={onThemeChange}
           inRoom
+          beforeLeave={apply => files.requestLeave(apply, true)}
           onApplied={lumen.disconnect}
           onClose={() => setSettingsOpen(false)}
         />
       )}
 
+      {files.prompt}
       {lumen.pair && (
         <PairPrompt key={lumen.pair.session} pair={lumen.pair} confirm={lumen.confirmPair}
           name={others.find(p => p.id === lumen.pair.peer)?.name || '对方'} />

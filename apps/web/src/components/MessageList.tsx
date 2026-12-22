@@ -510,7 +510,6 @@ function FileCard({
   highlightQuery?: string;
   highlightCurrent?: boolean;
 }) {
-  const [blobSaved, setBlobSaved] = useState(false);
   const kind = fileKindOf(file.name, file.mime || '');
   const KindIcon = FILE_KIND_ICON[kind];
   const status = transfer?.status || (file.mode === 'relay' ? 'done' : 'pending');
@@ -518,9 +517,10 @@ function FileCard({
   const phase = transfer?.phase && !downloadActive ? phaseInfo(transfer.phase) : undefined;
   const progress = download?.status === 'active' ? download.progress : phase?.fraction ?? transfer?.progress ?? 0;
   const waiting = !!phase && phase.fraction == null;
-  const canDownload = status === 'done' && (!!transfer?.blobUrl || !!transfer?.diskToken || (file.mode === 'relay' && !!file.url));
+  const canDownload = status === 'done' && (!!transfer?.blobUrl || (!!transfer?.diskToken && download?.status !== 'done') || (file.mode === 'relay' && !!file.url));
+  const saveAs = !!transfer?.diskToken && download?.status === 'failed';
   const showProgress = download?.status === 'active' || status === 'active';
-  const progressLabel = download?.status === 'active' ? '下载中' : transfer?.paused
+  const progressLabel = download?.status === 'active' ? (download.savingLocal ? '保存中' : '下载中') : transfer?.paused
     ? mine ? '已暂停' : '对方已暂停' : phase?.label ?? (mine ? '发送中' : '接收中');
   const percent = Math.floor(progress * 100);
   const mode = transfer?.mode || file.mode;
@@ -621,9 +621,9 @@ function FileCard({
         {transfer && <DeliveryDetails transfer={transfer} />}
 
         {download?.status === 'starting' && <div className="filecard-wait">请选择保存位置…</div>}
-        {(download?.status === 'done' || blobSaved) && (
+        {download?.status === 'done' && (
           <div className="filecard-saved">
-            {IS_DESKTOP_APP ? '已保存' : '已开始保存'}
+            {IS_DESKTOP_APP || download.savingLocal ? '已保存' : '已开始保存'}
             {download?.path && onOpenSaved && (
               <>
                 <button type="button" className="link-btn" onClick={() => onOpenSaved(download.path!, 'file')}>打开文件</button>
@@ -632,8 +632,10 @@ function FileCard({
             )}
           </div>
         )}
-        {download?.status === 'failed' && <div className="filecard-err">下载失败：{download.error}</div>}
-        {status === 'done' && !mine && (transfer?.diskToken || transfer?.blobUrl) && !download && !blobSaved && (
+        {download?.status === 'failed' && <div className="filecard-err">{download.error}
+          {saveAs && <button className="link-btn" type="button" onClick={() => onDownload(file, transfer?.diskToken)}>另存为…</button>}
+        </div>}
+        {status === 'done' && !mine && (transfer?.diskToken || transfer?.blobUrl) && !download && (
           <div className="filecard-wait">已接收，请点击保存</div>
         )}
 
@@ -687,15 +689,13 @@ function FileCard({
           download={file.name}
           title="保存文件"
           aria-label={`保存 ${file.name}`}
-          onClick={() => {
-            setBlobSaved(true);
-            onBlobSaved?.(file.id);
-          }}
+          onClick={() => onBlobSaved?.(file.id)}
         >
           <IconDownload width={18} height={18} />
         </a>
       ) : canDownload ? (
-        <button className="filecard-btn" onClick={() => onDownload(file, transfer?.diskToken)} title="保存文件" aria-label={`保存 ${file.name}`}>
+        <button className="filecard-btn" onClick={() => onDownload(file, transfer?.diskToken)}
+          title={saveAs ? '另存为' : '保存文件'} aria-label={`${saveAs ? '另存为' : '保存'} ${file.name}`}>
           <IconDownload width={18} height={18} />
         </button>
       ) : status === 'done' ? (

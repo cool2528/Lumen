@@ -261,6 +261,42 @@ try {
   const download = await downloadPromise;
   check('接收端保存下载触发', Boolean(download && (await download.suggestedFilename()).includes('e2e')));
 
+  await pageB.locator('.sidebar').getByText('离开房间', { exact: true }).click();
+  const leavePrompt = pageB.getByRole('dialog', { name: '离开房间前' });
+  check('侧栏退出也检查未保存文件，只统计尚未保存的一份',
+    (await leavePrompt.textContent()).includes('1 个没保存的文件'));
+  await leavePrompt.getByText('留在房间').click();
+  const remaining = await pageB.locator('.filecard').filter({ hasText: '已接收，请点击保存' }).locator('.filecard-name').textContent();
+  await pageB.evaluate(async name => {
+    // Real browser filesystem writes, isolated to this test origin. The picker
+    // is the only replacement, so the test never touches the user's folders.
+    window.outputDir = await navigator.storage.getDirectory();
+    const existing = await window.outputDir.getFileHandle(name, { create: true });
+    const out = await existing.createWritable();
+    await out.write('keep me');
+    await out.close();
+    window.pickCount = 0;
+    window.showDirectoryPicker = async () => {
+      if (++window.pickCount === 1) throw new DOMException('cancelled', 'AbortError');
+      return window.outputDir;
+    };
+  }, remaining);
+  await pageA.locator('input[type="file"][multiple]').setInputFiles(
+    { name: remaining, mimeType: 'text/plain', buffer: Buffer.from('third copy') });
+  await pageA.locator('.attach-send').click();
+  const batch = pageB.locator('.save-bar').getByText('选文件夹保存全部');
+  await batch.click();
+  check('选目录时取消仍保留两份原文件', (await pageB.locator('.save-bar').textContent()).includes('2 个文件待保存'));
+  await batch.click();
+  await pageB.locator('.save-bar').waitFor({ state: 'hidden' });
+  check('浏览器一次选目录保存全部，不覆盖同名文件或重复保存先前下载项', await pageB.evaluate(async name => {
+    const files = [];
+    for await (const handle of window.outputDir.values()) files.push([handle.name, await (await handle.getFile()).text()]);
+    return window.pickCount === 2 && files.length === 3 && files.some(([key, text]) => key === name && text === 'keep me')
+      && files.some(([, text]) => text === 'third copy')
+      && files.some(([, text]) => text === (name.includes('一') ? 'e2e one ' : 'e2e two ').repeat(400));
+  }, remaining));
+
   // 搜索高亮
   await pageA.fill('.composer-input', '苹果香蕉苹果');
   await pageA.press('.composer-input', 'Enter');
@@ -322,6 +358,11 @@ try {
     dropped.items.add(new File(['dropped'], 'dropped.txt', { type: 'text/plain' }));
     window.dispatchEvent(new DragEvent('drop', { dataTransfer: dropped }));
   });
+  await shared.locator('.attach-chip').filter({ hasText: 'dropped.txt' }).waitFor();
+  await shared.locator('.sidebar').getByText('离开房间', { exact: true }).click();
+  const keep = shared.getByRole('dialog', { name: '离开房间前' });
+  check('离开前提醒未发附件，选择留下保留原选择', (await keep.textContent()).includes('1 个待发送附件'));
+  await keep.getByText('留在房间').click();
   await shared.locator('.attach-chip').filter({ hasText: 'dropped.txt' }).waitFor();
   check('拖入文件也可在发送前移除', await shareReceiver.locator('.filecard').count() === 0);
   await shared.locator('.attach-remove').click();

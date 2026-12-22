@@ -148,10 +148,17 @@ async function join(browser, url, id, sources, options = {}) {
     const connection = { mode: 'cloud', cloudUrl: url, localOrigin: url, proxyMode: 'system',
       nativeTransport: true, nativeRtc: true, nativeQuic: true, ...options };
     window.nativeDiagnostics = [];
+    window.saves = [];
     window.lumenDesktop = {
       isDesktop: true, platform: 'windows', connection,
       receiveStart: async () => { throw new Error('Expected a native receiver'); },
       receiveDiscard: async () => {},
+      receiveSave: async (id, token, name, mode) => {
+        const first = !window.saves.some(s => s.id === id);
+        window.saves.push({ id, token, name, mode });
+        if (first && name === 'retry.bin') throw '目标目录没有写入权限';
+        return { cancelled: false, path: 'test-output/' + name };
+      },
       setConnection: async settings => ({ ...connection, ...settings }),
       recordDiagnostic: (name, fields) => window.nativeDiagnostics.push({ name, ...fields }),
       transport: {
@@ -370,7 +377,39 @@ async function checkDirect() {
     const big = await a.page.evaluate(() => window.announced.at(-1));
     await verifyNative(b.host,sources[3],big.id,'quic');
     console.log('✓ 200 MiB + 1 字节的文件，浏览器拒绝，桌面端完成并核对一致');
+    await checkSaveAll(b);
   }
+}
+
+async function checkSaveAll({ page, host }) {
+  const prompt = page.getByRole('dialog', { name: '离开房间前' });
+  await page.locator('.sidebar').getByText('设置', { exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '设置' });
+  await settings.getByText('系统兼容模式', { exact: true }).click();
+  await settings.getByText('保存并退出房间', { exact: true }).click();
+  await prompt.getByText('留在房间').click();
+  await settings.getByText('取消', { exact: true }).click();
+  const leave = () => page.locator('.sidebar').getByText('离开房间', { exact: true }).click();
+  await leave();
+  assert.match(await prompt.innerText(), /4 个没保存的文件/);
+  await prompt.getByText('全部保存到下载文件夹并离开').click();
+  await prompt.getByText(/1 个文件未保存/).waitFor();
+  assert.equal(await page.locator('.filecard-saved').count(), 3);
+  const attempts = await page.evaluate(() => window.saves);
+  assert.equal(attempts.length, 4);
+  assert.deepEqual(attempts.map(s => s.id).sort(), host.received.map(s => s.id).sort());
+  assert.ok(attempts.every(s => s.mode === 'quick' && s.token));
+  await prompt.getByText('留在房间').click();
+  const failed = page.locator('.filecard').filter({ hasText: '目标目录没有写入权限' });
+  await failed.getByText('另存为…').waitFor();
+  assert.equal(await page.locator('.filecard .filecard-btn[aria-label^="保存 "]').count(), 0);
+  await leave();
+  await prompt.getByText('保存到下载文件夹并离开').click();
+  await page.locator('.room-input').waitFor();
+  const saved = await page.evaluate(() => window.saves);
+  assert.equal(saved.length, 5);
+  assert.equal(saved.at(-1).name, 'retry.bin');
+  console.log('✓ 更改连接与离开都保护未保存文件，批量保存失败会留下，只重试失败项');
 }
 
 async function checkPreparation() {

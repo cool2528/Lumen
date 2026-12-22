@@ -13,6 +13,7 @@ type Props = {
   onThemeChange: (theme: Theme) => void;
   /** 房间内打开时修改连接设置需要返回入场页重连 */
   inRoom?: boolean;
+  beforeLeave?: (apply: () => void) => void;
   /** 连接设置保存成功后的回调（房间内用于断开返回入场页） */
   onApplied?: () => void;
   onClose: () => void;
@@ -23,7 +24,7 @@ type Props = {
  * 外观与提示音即时生效；连接类设置点「保存」后由调用方决定重连时机。
  * 关闭时丢弃未保存的连接设置，避免下次入房误用。
  */
-export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, onApplied, onClose }: Props) {
+export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, beforeLeave, onApplied, onClose }: Props) {
   const [sound, setSound] = useState(() => getSoundOn());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -365,7 +366,8 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
 
           <div className="sheet-actions set-actions">
             <button type="button" className="btn ghost" onClick={close} disabled={busy}>取消</button>
-            <button type="button" className="btn primary" onClick={() => void save()} disabled={busy}>
+            <button type="button" className="btn primary"
+              onClick={() => leaveOnSave && beforeLeave ? beforeLeave(save) : void save()} disabled={busy}>
               {busy ? '保存中…' : leaveOnSave ? '保存并退出房间' : '保存'}
             </button>
           </div>
