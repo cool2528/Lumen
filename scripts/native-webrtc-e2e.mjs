@@ -33,7 +33,9 @@ async function roundTrip(browser, url, nativeOffers, size) {
   const failure = Promise.withResolvers();
   let closing = false;
   const fail = reason => { if (!closing) failure.reject(new Error(reason)); };
-  const timer = setTimeout(() => fail('等待原生端互通超时'), 30000);
+  let stage = '原生端入房';
+  const start = Date.now();
+  const timer = setTimeout(() => fail(`${stage}超时，${nativeOffers ? '原生端' : '浏览器'}发起，${size} 字节`), 30000);
   const send = msg => ws.send(JSON.stringify(msg));
   child.on('error', err => fail(err.message));
   child.stdin.on('error', err => fail(err.message));
@@ -71,6 +73,7 @@ async function roundTrip(browser, url, nativeOffers, size) {
 
   async function exercise() {
     await joined.promise;
+    stage = '浏览器入房';
     await page.addInitScript(() => {
       localStorage.setItem('lumen.peerId', 'browser01');
       // Keep this loopback test independent of public STUN services.
@@ -83,13 +86,17 @@ async function roundTrip(browser, url, nativeOffers, size) {
       '此浏览器构建未提供 RTCPeerConnection，无法进行 WebRTC 互通测试');
     await page.fill('input[placeholder*="MacBook"]', '浏览器');
     await page.click('button[type="submit"]');
+    stage = '打开 DataChannel';
     await opened.promise;
+    stage = '浏览器发送文件';
     const payload = randomBytes(size);
     await page.locator('input[type="file"][multiple]').setInputFiles({
       name: 'browser.bin', mimeType: 'application/octet-stream', buffer: payload,
     });
     await page.locator('.attach-send').click();
+    stage = '原生端接收并确认';
     assert.equal(await verified.promise, size);
+    stage = '浏览器接收回传文件';
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.locator('a[download="native-echo.bin"]').click(),
@@ -111,7 +118,7 @@ async function roundTrip(browser, url, nativeOffers, size) {
     clearTimeout(kill);
   }
   assert.equal(child.exitCode, 0, '原生测试进程退出异常');
-  console.log(`✓ ${nativeOffers ? '原生端' : '浏览器'}发起协商，${size} 字节双向互传一致`);
+  console.log(`✓ ${nativeOffers ? '原生端' : '浏览器'}发起协商，${size} 字节双向互传一致，${Date.now() - start} ms`);
 }
 
 const data = await mkdtemp(path.join(tmpdir(), 'lumen-native-rtc-'));
