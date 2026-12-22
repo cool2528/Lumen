@@ -86,6 +86,7 @@ type Props = {
   fallback: FallbackActions;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   onCancelTransfer?: (id: string) => void;
+  onPause: (id: string, paused: boolean) => void;
   onCopyInvite?: () => void;
   onOpenQr?: () => void;
   onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
@@ -108,6 +109,7 @@ export default function MessageList({
   fallback,
   onDownload,
   onCancelTransfer,
+  onPause,
   onCopyInvite,
   onOpenQr,
   onOpenSaved,
@@ -254,6 +256,7 @@ export default function MessageList({
                   fallback={pending ? fallback : { ...fallback, store: undefined }}
                   onDownload={onDownload}
                   onCancel={onCancelTransfer}
+                  onPause={onPause}
                   onOpenSaved={onOpenSaved}
                   onBlobSaved={onBlobSaved}
                   highlightQuery={highlightQuery}
@@ -316,6 +319,7 @@ function Row({
   fallback,
   onDownload,
   onCancel,
+  onPause,
   onOpenSaved,
   onBlobSaved,
   highlightQuery,
@@ -334,6 +338,7 @@ function Row({
   fallback: FallbackActions;
   onDownload: (file: NonNullable<ChatRecord['file']>, diskToken?: string) => void;
   onCancel?: (id: string) => void;
+  onPause: Props['onPause'];
   onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
   onBlobSaved?: (fileId: string) => void;
   highlightQuery?: string;
@@ -381,6 +386,7 @@ function Row({
             onOpenImage={onOpenImage}
             onOpenVideo={onOpenVideo}
             onCancel={onCancel}
+            onPause={onPause}
             onOpenSaved={onOpenSaved}
             onBlobSaved={onBlobSaved}
             highlightQuery={highlightQuery}
@@ -429,6 +435,7 @@ function FileCard({
   onOpenImage,
   onOpenVideo,
   onCancel,
+  onPause,
   onOpenSaved,
   onBlobSaved,
   highlightQuery,
@@ -446,6 +453,7 @@ function FileCard({
   onOpenImage: (url: string) => void;
   onOpenVideo: (url: string) => void;
   onCancel?: (id: string) => void;
+  onPause: Props['onPause'];
   onOpenSaved?: (path: string, kind: 'file' | 'folder') => void;
   onBlobSaved?: (fileId: string) => void;
   highlightQuery?: string;
@@ -459,7 +467,8 @@ function FileCard({
   const progress = download?.status === 'active' ? download.progress : transfer?.progress ?? 0;
   const canDownload = status === 'done' && (!!transfer?.blobUrl || !!transfer?.diskToken || (file.mode === 'relay' && !!file.url));
   const showProgress = download?.status === 'active' || status === 'active';
-  const progressLabel = download?.status === 'active' ? '下载中' : mine ? '发送中' : '接收中';
+  const progressLabel = download?.status === 'active' ? '下载中' : transfer?.paused
+    ? mine ? '已暂停' : '对方已暂停' : mine ? '发送中' : '接收中';
   const mode = transfer?.mode || file.mode;
   const playableUrl = transfer?.blobUrl || (file.mode === 'relay' && file.url ? fileUrl(file.url) : undefined);
   const openPreview = playableUrl && kind === 'video'
@@ -516,6 +525,13 @@ function FileCard({
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
+          {mine && mode === 'p2p' && status === 'active' && (
+            <button type="button" className="link-btn filecard-pause"
+              onClick={() => onPause(file.id, !transfer?.paused)}
+              aria-label={`${transfer?.paused ? '继续' : '暂停'}传输 ${file.name}`}>
+              {transfer?.paused ? '继续' : '暂停'}
+            </button>
+          )}
           {cancellable && (
             <button type="button" className="link-btn filecard-cancel" onClick={() => onCancel?.(file.id)} aria-label={`取消传输 ${file.name}`}>
               取消

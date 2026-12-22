@@ -189,6 +189,14 @@ async function fileCard(page, name, state = 'done', timeout = 30000) {
   return card;
 }
 
+async function pauseResume(page, targets, name) {
+  const toggle = action => page.getByRole('button', { name: action + '传输 ' + name, exact: true });
+  await toggle('暂停').click();
+  await Promise.all(targets.map(p => p.locator('.filecard.active').filter({ hasText: name })
+    .filter({ hasText: '对方已暂停' }).waitFor()));
+  await toggle('继续').click();
+}
+
 async function verifyNative(host, source, id, engine) {
   const matches = host.received.filter(r => r.id === id);
   assert.equal(matches.length, 1, '原生接收次数不符');
@@ -260,13 +268,13 @@ async function checkTurn(browser, url) {
 
 const sources = ['reject.bin', '双协议.bin', 'retry.bin', 'limit.bin'].map(name => path.join(temp,name));
 await writeFile(sources[0], randomBytes(256));
-await writeFile(sources[1], randomBytes(3 * 1024 * 1024 + 57));
+await writeFile(sources[1], randomBytes((large ? 32 : 3) * 1024 * 1024 + 57));
 await writeFile(sources[2], randomBytes(1024 * 1024 + 9));
 const sparse = await open(sources[3], 'w');
 await sparse.truncate(200 * 1024 * 1024 + 1);
 await sparse.close();
 const fromBrowser = path.join(temp,'from-web.bin');
-await writeFile(fromBrowser,randomBytes(1049000));
+await writeFile(fromBrowser,randomBytes(large ? 24 * 1024 * 1024 + 9 : 1049000));
 const fallback = path.join(temp, 'before-key.bin');
 await writeFile(fallback, randomBytes(65539));
 const data = path.join(temp, 'server');
@@ -300,6 +308,7 @@ async function checkDirect() {
 
   await choose(a.page);
   await pair(a.page,b.page,true);
+  if (large) await pauseResume(a.page, [b.page, c.page], '双协议.bin');
   await Promise.all(pages.map(page => fileCard(page,'双协议.bin')));
   const [first] = await a.page.evaluate(() => window.announced);
   assert.equal(first.mode, 'p2p');
@@ -310,10 +319,12 @@ async function checkDirect() {
 
   await c.page.locator('input[type=file][multiple]').setInputFiles(fromBrowser);
   await c.page.locator('.attach-send').click();
+  if (large) await pauseResume(c.page, [a.page, b.page], 'from-web.bin');
   await Promise.all(pages.map(page => fileCard(page,'from-web.bin')));
   const [webFile] = await c.page.evaluate(() => window.announced);
   for (const h of hosts) await verifyNative(h,fromBrowser,webFile.id,'rtc');
   console.log('✓ 网页向两台桌面发送，两个协商方向均通过');
+  if (large) console.log('✓ 双协议和浏览器发送方暂停后继续，双方接收状态、完整性和卡片去重通过');
 
   a.host.breakNextQuicSend();
   await choose(a.page);

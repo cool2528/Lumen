@@ -55,6 +55,7 @@ struct Sender {
     digest: Option<Digest>,
     restarting: bool,
     checking: bool,
+    paused: bool,
     ready: bool,
     sent: u64,
     acknowledged: u64,
@@ -72,6 +73,7 @@ struct ReceiverFile {
     file: File,
     digest: Option<Digest>,
     resumable: bool,
+    paused: bool,
     written: u64,
     confirmed: u64,
     ack_every: u64,
@@ -123,6 +125,7 @@ impl Channel<'_> {
             digest: None,
             restarting: false,
             checking: false,
+            paused: false,
             ready: false,
             sent: 0,
             acknowledged: 0,
@@ -155,7 +158,7 @@ impl Channel<'_> {
         let Some(tx) = &mut self.outgoing else {
             return Ok(());
         };
-        if !tx.ready || tx.finishing {
+        if !tx.ready || tx.finishing || tx.paused {
             return Ok(());
         }
         let total = tx.task.meta.size;
@@ -284,6 +287,7 @@ impl Channel<'_> {
             file,
             digest,
             resumable: offset > 0,
+            paused: false,
             written: offset,
             confirmed: offset,
             ack_every,
@@ -388,6 +392,15 @@ impl Channel<'_> {
             match kind {
                 "done" => self.finish(msg["sha256"].as_str()),
                 "restart" => self.restart(),
+                "pause" if !attempt.is_empty() => {
+                    if let Some(paused) = msg["paused"].as_bool() {
+                        let rx = self.incoming.as_mut().unwrap();
+                        rx.paused = paused;
+                        rx.activity = Instant::now();
+                        self.session
+                            .emit(json!({"kind":"pause","id":id,"paused":paused}));
+                    }
+                }
                 "abort" => self.abort_receive(
                     "peer-abort",
                     matches!(
@@ -530,6 +543,19 @@ impl Channel<'_> {
                     self.session.failed(&id, "out", reason);
                 }
             }
+            Message::Pause(id, paused) => {
+                if let Some(tx) = self
+                    .outgoing
+                    .as_mut()
+                    .filter(|t| t.task.meta.id == id && !t.finishing)
+                {
+                    tx.paused = paused;
+                    tx.activity = Instant::now();
+                    let msg =
+                        json!({"k":"pause","id":id,"attempt":tx.task.attempt,"paused":paused});
+                    self.control(msg);
+                }
+            }
             Message::Cancel(id, discard) => {
                 if self.outgoing.as_ref().is_some_and(|t| t.task.meta.id == id) {
                     self.abort_send("cancelled");
@@ -585,17 +611,18 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
             next_stats = Instant::now() + Duration::from_secs(3);
         }
         if link.outgoing.as_ref().is_some_and(|s| {
-            s.activity.elapsed()
-                > if !s.ready && s.checking {
-                    CHECK_TIMEOUT
-                } else {
-                    TIMEOUT
-                }
+            !s.paused
+                && s.activity.elapsed()
+                    > if !s.ready && s.checking {
+                        CHECK_TIMEOUT
+                    } else {
+                        TIMEOUT
+                    }
         }) {
             link.abort_send("timeout");
         }
         if link.incoming.as_ref().is_some_and(|r| {
-            r.activity.elapsed() > if r.resumable { CHECK_TIMEOUT } else { TIMEOUT }
+            !r.paused && r.activity.elapsed() > if r.resumable { CHECK_TIMEOUT } else { TIMEOUT }
         }) {
             link.abort_receive("timeout", false);
         }

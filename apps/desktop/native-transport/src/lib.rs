@@ -105,6 +105,11 @@ pub enum Action {
         id: String,
         discard: bool,
     },
+    Pause {
+        session: String,
+        id: String,
+        paused: bool,
+    },
     Close {
         session: String,
     },
@@ -206,6 +211,7 @@ enum Message {
     Quic(ffi::QuicEvent),
     Signal(Signal),
     Send(Outgoing),
+    Pause(String, bool),
     Cancel(String, bool),
     Stop,
 }
@@ -458,6 +464,11 @@ impl Transport {
             }
             Action::Signal { session, data } => self.bus(&session)?.post(Message::Signal(data)),
             Action::Confirm { session, accept } => self.bus(&session)?.decide(accept),
+            Action::Pause {
+                session,
+                id,
+                paused,
+            } => self.bus(&session)?.post(Message::Pause(id, paused)),
             Action::Cancel {
                 session,
                 id,

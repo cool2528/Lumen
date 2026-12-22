@@ -151,6 +151,11 @@ impl Pair {
     }
 
     fn finish(&self, expected: &[u8], resumed: bool) {
+        self.finish_with_pause(expected, resumed, None);
+    }
+
+    fn finish_with_pause(&self, expected: &[u8], resumed: bool, paused_id: Option<&str>) {
+        let mut notices = 0;
         let (mut sent, mut received, mut started) = (false, false, false);
         while !sent || !received {
             let (side, event) = self.next();
@@ -161,6 +166,17 @@ impl Pair {
                     started = true;
                 }
                 "progress" => assert!(event["bytes"].as_u64() <= event["total"].as_u64()),
+                "pause" => {
+                    let id = paused_id.unwrap();
+                    assert_eq!(side, 1);
+                    assert_eq!(event["id"], id);
+                    assert_eq!(event["paused"], notices == 0);
+                    if notices == 0 {
+                        std::thread::sleep(Duration::from_millis(180));
+                        self.command(0, json!({"op":"pause","id":id,"paused":false}));
+                    }
+                    notices += 1;
+                }
                 "sent" => {
                     assert_eq!(side, 0);
                     assert!(!sent);
@@ -180,6 +196,7 @@ impl Pair {
                 _ => panic!("transfer failed: {event}"),
             }
         }
+        assert_eq!(notices, if paused_id.is_some() { 2 } else { 0 });
     }
 }
 
@@ -223,6 +240,9 @@ fn real_transports() {
         pair.start("emptyfile123", &[]);
         pair.finish(&[], false);
         pair.exchange_identical(&bytes[..(2 * 1024 * 1024 + 7)]);
+        pair.start("pausetest123", &bytes);
+        pair.command(0, json!({"op":"pause","id":"pausetest123","paused":true}));
+        pair.finish_with_pause(&bytes, false, Some("pausetest123"));
         pair.start("largefile123", &bytes);
         loop {
             let (side, event) = pair.next();

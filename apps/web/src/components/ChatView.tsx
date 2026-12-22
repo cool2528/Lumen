@@ -272,7 +272,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   >
                     <span className="transfer-name" title={t.name}>{t.name}</span>
                     <span className="transfer-meta">
-                      {t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
+                      {t.paused ? '已暂停' : t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
                       {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
                     </span>
                     <span className="transfer-mini-progress" aria-hidden>
@@ -507,6 +507,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           }}
           onDownload={(file, token) => void lumen.saveFile(file, token)}
           onCancelTransfer={lumen.cancelTransfer}
+          onPause={lumen.pauseTransfer}
           onCopyInvite={() => void copyInvite()}
           onOpenQr={() => setQrOpen(true)}
           onOpenSaved={(path, kind) => void openSaved(path, kind)}
@@ -593,7 +594,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                         >
                           <span className="transfer-name" title={t.name}>{t.name}</span>
                           <span className="transfer-meta">
-                            {t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
+                            {t.paused ? '已暂停' : t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
                             {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
                           </span>
                         </button>

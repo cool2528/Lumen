@@ -70,6 +70,7 @@ export type RtcHooks = {
   sendSignal: (to: string, data: SignalData) => boolean;
   onIncomingStart: (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode, integrity: boolean) => Promise<IncomingWriter>;
   onIncomingProgress: (from: string, id: string, received: number, total: number) => void;
+  onIncomingPause?: (from: string, id: string, paused: boolean) => void;
   onIncomingDone: (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => void;
   onIncomingError: (from: string, id: string, reason: string) => void;
   onLinkState: (peerId: string, state: 'connecting' | 'open' | 'closed') => void;
@@ -80,6 +81,7 @@ export type RtcHooks = {
 type Task = {
   id: string;
   file: SendFile;
+  paused?: boolean;
   onProgress?: (sent: number, total: number) => void;
   onError?: (reason: string) => void;
 };
@@ -105,6 +107,7 @@ type Recv = {
 };
 
 type Outgoing = {
+  paused?: boolean;
   id: string;
   attempt: string;
   ready: boolean;
@@ -498,6 +501,10 @@ export class RtcManager {
         for (const wake of outgoing.waiters) wake();
       }
       const receiving = link.recv;
+      if (msg?.k === 'pause' && receiving?.flow && receiving.meta.id === msg.id
+        && receiving.attempt === msg.attempt && typeof msg.paused === 'boolean') {
+        this.hooks.onIncomingPause?.(link.peerId, msg.id, msg.paused);
+      }
       if (msg?.k === 'abort' && receiving && receiving.meta.id === msg.id && (!receiving.flow || receiving.attempt === msg.attempt)) {
         this.failReceive(link, receiving, String(msg.reason || '发送方已中止传输').slice(0, 200), 'peer-abort',
           ['cancelled', 'source-changed', 'integrity', '已取消', '传输已取消'].includes(msg.reason));
@@ -753,6 +760,25 @@ export class RtcManager {
     return result;
   }
 
+  pauseFile(id: string, paused: boolean): void {
+    for (const link of this.links.values()) {
+      const queued = link.queue.find(task => task.id === id);
+      if (queued) {
+        queued.paused = paused;
+        if (!paused) void this.pump(link);
+      }
+      const tx = link.outgoing;
+      if (tx?.id !== id || tx.finishing || link.dc?.readyState !== 'open') continue;
+      tx.paused = paused;
+      try {
+        link.dc.send(JSON.stringify({ k: 'pause', id, attempt: tx.attempt, paused }));
+      } catch {
+        tx.error = '传输连接中断';
+      }
+      for (const wake of tx.waiters) wake();
+    }
+  }
+
   cancelFile(id: string, reason = '传输已取消'): void {
     this.closeTurn(id);
     for (const link of [...this.links.values(), ...this.liveLinks.values()]) {
@@ -862,7 +888,9 @@ export class RtcManager {
     link.pumping = true;
     try {
       while (!link.closed && link.queue.length && link.dc?.readyState === 'open') {
-        const task = link.queue.shift()!;
+        const index = link.queue.findIndex(task => !task.paused);
+        if (index === -1) return;
+        const [task] = link.queue.splice(index, 1);
         try {
           await this.sendOne(link, task);
         } catch (err) {
@@ -958,6 +986,7 @@ export class RtcManager {
           for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
             const slice = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.byteLength));
             await this.drain(dc);
+            if (outgoing.paused) await this.waitOutgoing(link, outgoing, () => !outgoing.paused, 0);
             if (outgoing.error) throw new Error(outgoing.error);
             dc.send(slice);
             sent += slice.byteLength;
@@ -993,6 +1022,7 @@ export class RtcManager {
       }
 
       stage = 'wait-complete';
+      if (outgoing.paused) await this.waitOutgoing(link, outgoing, () => !outgoing.paused, 0);
       if (sent !== total) throw new Error('源文件已变化，请重新选择');
       outgoing.sha256 = digest ? bytesToHex(digest.digest()) : undefined;
       outgoing.finishing = true;
@@ -1033,7 +1063,7 @@ export class RtcManager {
         if (outgoing.error || link.closed) finish(false, new Error(outgoing.error || '传输连接中断'));
         else if (ready()) finish(true);
       };
-      timer = setTimeout(() => finish(false), timeout);
+      if (timeout) timer = setTimeout(() => finish(false), timeout);
       outgoing.waiters.add(wake);
       wake();
     });

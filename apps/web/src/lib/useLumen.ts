@@ -45,6 +45,7 @@ export type TransferState = {
   blobUrl?: string;
   diskToken?: string;
   retryable?: boolean;
+  paused?: boolean;
   directOnly?: boolean;
   retryingDirect?: boolean;
   managedTurn?: boolean;
@@ -146,13 +147,14 @@ export function useLumen() {
 
   /* ───────────── 工具 ───────────── */
 
-  const patchTransfer = useCallback((id: string, patch: Partial<TransferState>) => {
+  const patchTransfer = useCallback((id: string, patch: Partial<TransferState>, from?: string) => {
     setTransfers((prev) => {
       const cur = prev[id];
-      if (!cur) return prev;
+      if (!cur || (from && cur.peer !== from)) return prev;
       // 按进度增量采样速度（EMA 平滑），供卡片展示速率与剩余时间
       let speedBps = cur.speedBps;
-      if (patch.status === 'done' || patch.status === 'failed') {
+      const finished = patch.status === 'done' || patch.status === 'failed';
+      if (finished || patch.paused != null || cur.paused) {
         speedBps = undefined;
       } else if (patch.progress != null && cur.size > 0) {
         const now = Date.now();
@@ -168,8 +170,9 @@ export function useLumen() {
         [id]: {
           ...cur,
           ...patch,
+          paused: !finished && (patch.paused ?? cur.paused),
           speedBps,
-          progressAt: patch.progress != null ? Date.now() : cur.progressAt,
+          progressAt: patch.progress != null || patch.paused != null ? Date.now() : cur.progressAt,
         },
       };
     });
@@ -275,8 +278,7 @@ export function useLumen() {
 
   const handleIncomingProgress = useCallback(
     (from: string, id: string, received: number, total: number) => {
-      patchTransfer(id, { progress: total > 0 ? received / total : 0, status: 'active' });
-      void from;
+      patchTransfer(id, { progress: total > 0 ? received / total : 0, status: 'active' }, from);
     },
     [patchTransfer],
   );
@@ -318,6 +320,13 @@ export function useLumen() {
     releaseFile(fileId);
     patchTransfer(fileId, { status: 'failed', error: '已取消', retryable: false, cancelled: true });
   }, [patchTransfer, releaseFile]);
+
+  const pauseTransfer = useCallback((id: string, paused: boolean) => {
+    if (!deliveries.current.has(id)) return;
+    rtcRef.current?.pauseFile(id, paused);
+    nativeRef.current?.pause(id, paused);
+    patchTransfer(id, { paused });
+  }, [patchTransfer]);
 
   /* ───────────── WebSocket 生命周期 ───────────── */
 
@@ -680,6 +689,7 @@ export function useLumen() {
         sendSignal: (to, data) => sendRaw({ t: 'signal', to, data }),
         onIncomingStart: handleIncomingStart,
         onIncomingProgress: handleIncomingProgress,
+        onIncomingPause: (from, id, paused) => patchTransfer(id, { paused }, from),
         onIncomingDone: handleIncomingDone,
         onIncomingError: handleIncomingError,
         onTurnState: (session, peerId, open) => {
@@ -1242,6 +1252,7 @@ export function useLumen() {
     sendFiles,
     sendTyping,
     retryFile,
+    pauseTransfer,
     cancelTransfer,
     saveFile,
     clearError: () => setError(null),

@@ -27,6 +27,7 @@ type NativeEvent = { session: string } & (
   | IceStats
   | { kind: 'prepared'; id: string; reused: boolean }
   | { kind: 'window'; id: string; bytes: number }
+  | { kind: 'pause'; id: string; paused: boolean }
   | { kind: 'state'; state: 'open'; elapsedMs: number }
   | { kind: 'signal'; data: RtcSignal | QuicData }
   | { kind: 'pair'; sas: string }
@@ -55,6 +56,7 @@ type Hooks = RtcHooks & {
 type Result = 'open' | 'unavailable' | 'denied';
 type Task = {
   id: string; attempt: string; file: SendFile;
+  paused?: boolean; started?: boolean;
   progress: (sent: number, total: number) => void; error: (reason: string) => void;
 };
 
@@ -270,6 +272,9 @@ export class NativeTransport {
         // The final byte ACK is not a commit. Only 'sent' counts as delivered.
         else if (link.current?.id === event.id && event.bytes < event.total) link.current.progress(event.bytes, event.total);
         break;
+      case 'pause':
+        if (link.incoming.has(event.id)) this.hooks.onIncomingPause?.(peer, event.id, event.paused);
+        break;
       case 'received':
         link.incoming.delete(event.meta.id);
         this.hooks.onIncomingDone(peer, event.meta, { onDisk: true, diskToken: event.token });
@@ -468,21 +473,34 @@ export class NativeTransport {
 
   private pump(link: Link): void {
     if (link.current || !link.open) return;
-    const task = link.queue.shift();
-    if (!task) return;
+    const index = link.queue.findIndex(task => !task.paused);
+    if (index === -1) return;
+    const [task] = link.queue.splice(index, 1);
     link.current = task;
     const { file, id, attempt } = task;
     void nativeToken(file).then(token => {
       if (link.current !== task || !link.open) return;
       const meta = { id, name: file.name.slice(0, 180), size: file.size, mime: file.type || 'application/octet-stream' };
       diagnostic('transfer.start', { peer: link.peer, engine: link.engine, transfer: id, direction: 'out', bytes: file.size });
+      task.started = true;
       this.command(link, { op: 'send', token, meta, attempt });
+      if (task.paused) this.command(link, { op: 'pause', id, paused: true });
     }).catch(error => {
       if (link.current !== task) return;
       link.current = undefined;
       task.error(String(error).includes('磁盘空间') ? '本机暂存文件失败，请检查磁盘空间' : reasonText('source'));
       this.pump(link);
     });
+  }
+
+  pause(id: string, paused: boolean): void {
+    for (const link of this.sessions.values()) {
+      const task = link.current?.id === id ? link.current : link.queue.find(t => t.id === id);
+      if (!task) continue;
+      task.paused = paused;
+      if (task.started) this.command(link, { op: 'pause', id, paused });
+      else if (!paused) this.pump(link);
+    }
   }
 
   cancel(id: string, discard: boolean): void {

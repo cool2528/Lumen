@@ -7,6 +7,7 @@ struct Transfer {
     meta: Meta,
     outgoing: Option<Outgoing>,
     pending_offset: Option<u64>,
+    paused: bool,
     activity: Instant,
 }
 
@@ -87,9 +88,19 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                             meta,
                             outgoing: None,
                             pending_offset: Some(offset),
+                            paused: false,
                             activity: Instant::now(),
                         },
                     );
+                }
+                Q::Paused(tid, paused) => {
+                    if let Some(transfer) = transfers.get_mut(&tid).filter(|t| t.outgoing.is_none())
+                    {
+                        transfer.announce(session);
+                        transfer.paused = paused;
+                        transfer.activity = Instant::now();
+                        session.emit(json!({"kind":"pause","id":transfer.meta.id,"paused":paused}));
+                    }
                 }
                 Q::Progress(tid, done, total) => {
                     if let Some(transfer) = transfers.get_mut(&tid) {
@@ -143,11 +154,23 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                                 meta: task.meta.clone(),
                                 outgoing: Some(task),
                                 pending_offset: None,
+                                paused: false,
                                 activity: Instant::now(),
                             },
                         );
                     }
                     Err(reason) => session.failed(&task.meta.id, "out", reason),
+                }
+            }
+            Ok(Message::Pause(id, paused)) => {
+                if let Some((&tid, tx)) = transfers
+                    .iter_mut()
+                    .find(|(_, t)| t.meta.id == id && t.outgoing.is_some())
+                {
+                    if peer.pause(tid, paused) {
+                        tx.paused = paused;
+                        tx.activity = Instant::now();
+                    }
                 }
             }
             Ok(Message::Cancel(id, discard)) => {
@@ -169,7 +192,7 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
         }
         if transfers
             .values()
-            .any(|t| t.activity.elapsed() > Duration::from_secs(120))
+            .any(|t| !t.paused && t.activity.elapsed() > Duration::from_secs(120))
         {
             return Err("timeout");
         }

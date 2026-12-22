@@ -102,7 +102,12 @@ extern "C" {
     fn np2p_external_start(engine: Handle, key: *const u8) -> c_int;
     fn np2p_external_submit(engine: Handle, frame: *const u8, size: usize) -> c_int;
     fn np2p_engine_destroy(engine: Handle);
-    fn np2p_transfer_create(engine: Handle, config: &TransferConfig) -> Handle;
+    fn np2p_transfer_create_with_pause(
+        engine: Handle,
+        config: &TransferConfig,
+        pause: extern "C" fn(User, u64, c_int),
+    ) -> Handle;
+    fn np2p_transfer_set_paused(transfer: Handle, tid: u64, paused: c_int) -> c_int;
     fn np2p_transfer_prepare(
         transfer: Handle,
         path: Str,
@@ -305,6 +310,7 @@ pub enum QuicEvent {
     Offer(u64, String, u64, u64),
     DiskFull(String),
     Progress(u64, u64, u64),
+    Paused(u64, bool),
     Complete(u64),
     Failed(u64, bool),
 }
@@ -371,6 +377,9 @@ extern "C" fn quic_progress(user: User, tid: u64, done: u64, total: u64, _: f64)
 }
 extern "C" fn quic_complete(user: User, tid: u64, _: Str, _: Str) {
     unsafe { &*user }.post(Message::Quic(QuicEvent::Complete(tid)));
+}
+extern "C" fn quic_pause(user: User, tid: u64, paused: c_int) {
+    unsafe { &*user }.post(Message::Quic(QuicEvent::Paused(tid, paused != 0)));
 }
 extern "C" fn quic_failed(user: User, tid: u64, reason: Str) {
     let cancelled = unsafe { CStr::from_ptr(reason) }
@@ -455,7 +464,8 @@ impl<'a> Quic<'a> {
         {
             return Err("quic-start");
         }
-        peer.transfer = unsafe { np2p_transfer_create(peer.engine, &transfer_cfg) };
+        peer.transfer =
+            unsafe { np2p_transfer_create_with_pause(peer.engine, &transfer_cfg, quic_pause) };
         if peer.transfer.is_null() {
             return Err("quic-transfer");
         }
@@ -518,6 +528,10 @@ impl<'a> Quic<'a> {
         } else {
             Err("quic-source")
         }
+    }
+
+    pub fn pause(&self, tid: u64, paused: bool) -> bool {
+        unsafe { np2p_transfer_set_paused(self.transfer, tid, paused.into()) == 1 }
     }
 
     pub fn cancel(&self, tid: u64) {

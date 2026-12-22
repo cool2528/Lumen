@@ -1068,7 +1068,7 @@ button.status-pill:hover { filter: brightness(1.15); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .filecard-meta {
-  display: flex; align-items: center; gap: 5px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
   margin-top: 2px; font-size: 10px; color: var(--text-3);
 }
 .msg.mine .filecard-meta { color: inherit; opacity: 0.75; }
@@ -1549,6 +1549,8 @@ button.filecard-thumb:hover { border-color: var(--accent); }
   background: rgba(3, 7, 14, 0.38);
 }
 .filecard-cancel { margin-left: auto; flex: none; color: var(--text-3); }
+.filecard-pause { margin-left: auto; flex: none; }
+.filecard-pause + .filecard-cancel { margin-left: 4px; }
 .filecard-cancel:hover { color: var(--danger); }
 .filecard-speed {
   margin-top: 3px;

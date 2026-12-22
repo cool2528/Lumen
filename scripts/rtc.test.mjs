@@ -17,7 +17,7 @@ async function channelPair(t, { intercept = x => x, writer } = {}) {
   globalThis.location = { origin: 'http://localhost' };
   globalThis.window = { location: globalThis.location };
   const { RtcManager } = await import('../apps/web/src/lib/rtc.ts');
-  const chunks = [], completed = [], errors = [], controls = [], aborted = [];
+  const chunks = [], completed = [], errors = [], controls = [], aborted = [], pauses = [];
   const receiver = new RtcManager('receiver', {
     onIncomingStart: async () => writer ?? {
       write: async data => chunks.push(Buffer.from(data)),
@@ -25,6 +25,7 @@ async function channelPair(t, { intercept = x => x, writer } = {}) {
       abort: async discard => aborted.push(discard),
     },
     onIncomingProgress() {},
+    onIncomingPause: (_, id, paused) => pauses.push(paused),
     onIncomingDone: (_, meta) => completed.push(meta.id),
     onIncomingError: (_, id, reason) => errors.push(reason),
   });
@@ -53,7 +54,11 @@ async function channelPair(t, { intercept = x => x, writer } = {}) {
     }
   });
   return {
-    chunks, completed, errors, controls, aborted,
+    chunks, completed, errors, controls, aborted, pauses,
+    pause(paused) {
+      sender.links.set('receiver', a);
+      try { sender.pauseFile('samplefile01', paused); } finally { sender.links.delete('receiver'); }
+    },
     send: bytes => sender.sendOne(a, { id: 'samplefile01', file: new File([bytes], 'test.bin') }),
   };
 }
@@ -99,6 +104,22 @@ test('WebRTC 续传校验前缀，内容变化时自动从零开始，再核对�
       assert.equal(pair.completed.length, 1);
     });
   }
+});
+
+test('WebRTC 暂停期间不再发送数据，恢复后沿用同一传输和最终校验', async t => {
+  const pair = await channelPair(t);
+  const bytes = Buffer.alloc(2 * FLOW_WINDOW + 1, 0xf1);
+  const pending = pair.send(bytes);
+  pair.pause(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(pair.pauses, [true]);
+  assert.equal(pair.chunks.length, 0);
+  pair.pause(false);
+  await pending;
+  assert.deepEqual(pair.pauses, [true, false]);
+  assert.equal(pair.controls.filter(m => m.k === 'meta').length, 1);
+  assert.equal(pair.completed.length, 1);
+  assert.deepEqual(Buffer.concat(pair.chunks), bytes);
 });
 
 test('直连按落盘确认调整窗口，兼容旧端和中继的固定窗口', async t => {
