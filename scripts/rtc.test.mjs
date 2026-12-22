@@ -9,7 +9,20 @@ import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
 import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, TURN_WINDOW, FlowWindow } from '../apps/web/src/lib/flowWindow.ts';
 import { nativeTurnServer, turnServer } from '../apps/web/src/lib/turn.ts';
 import { NetworkMetrics } from '../apps/web/src/lib/networkMetrics.ts';
+import { invitationUrl, parseRoomTarget } from '../apps/web/src/lib/invitation.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
+
+test('房间号和完整邀请保留目的地，错误输入不会被截成别的房间', () => {
+  assert.deepEqual(parseRoomTarget(' ab c-123 '), { room: 'ABC123' });
+  for (const origin of ['http://192.168.1.7:8888', 'https://lumen.example', 'http://[fd00::2]:8080']) {
+    assert.deepEqual(parseRoomTarget(invitationUrl(origin, 'abc123')), { origin, room: 'ABC123' });
+  }
+  for (const invalid of ['', '----', 'A'.repeat(25), 'https://example.com', 'https://a/b?room=x',
+    'https://a/?room=x&room=y', 'http://a/?room=%26', 'https://user:secret@a/?room=ABCD',
+    'https://a/?room=', 'file:///x?room=A', 'javascript:alert(1)', 'https://a/?room=x#other']) {
+    assert.equal(parseRoomTarget(invalid), null, invalid);
+  }
+});
 
 // 用内存通道只改一处数据或控制帧，仍走实际的浏览器收发逻辑。
 async function channelPair(t, { intercept = x => x, writer } = {}) {

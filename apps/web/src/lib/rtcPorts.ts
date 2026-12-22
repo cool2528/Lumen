@@ -1,6 +1,6 @@
 import { randomId } from '@lumen/shared';
 import { diagnostic, failureKind } from './diagnostics';
-import { DESKTOP_CONNECTION } from './env';
+import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 
 // WebKitGTK 可能没有 RTCIceCandidate 构造器。只解析本机 SDK 产生的 UDP 候选。
 type LocalCandidate = Pick<RTCIceCandidate, 'candidate' | 'sdpMid' | 'type' | 'protocol' |
@@ -57,7 +57,7 @@ export function rtcPorts(
   owner = randomId(20),
 ) {
   const config = DESKTOP_CONNECTION;
-  if (config?.mode !== 'cloud') return;
+  if (!config || ROOM_MODE !== 'cloud') return;
   const request = window.lumenDesktop?.mapRtcUdp;
   const automatic = !!(request && config.autoMapPorts && !config.forwardedPorts);
   if (!automatic && !config.forwardedPorts) return;

@@ -21,7 +21,7 @@ import {
   type ServerMsg,
   type TurnResult,
 } from '@lumen/shared';
-import { detectPlatform, fileUrl, IS_DESKTOP_APP, wsUrl } from './env';
+import { detectPlatform, endRoomVisit, fileUrl, IS_DESKTOP_APP, visitingRoom, wsUrl } from './env';
 import { diagnostic, failureKind } from './diagnostics';
 import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type LinkDetailInfo, type RtcHooks, type SignalData, type StreamMode } from './rtc';
 import { NativeTransport, desktopEngineEnabled, type PairRequest } from './nativeTransport';
@@ -352,6 +352,7 @@ export function useLumen() {
 
         switch (msg.t) {
           case 'welcome': {
+            if (!visitingRoom()) pushRoom(roomCode, peer.name);
             diagnostic('room.welcome', { self: msg.you?.id ?? peer.id, peers: msg.peers?.length, liveFiles: msg.liveFiles === true });
             setStatus('online');
             setError(null);
@@ -564,6 +565,7 @@ export function useLumen() {
           return;
         }
         if (ev.code === 4003) {
+          endRoomVisit();
           setStatus('idle');
           setError('该房间已被锁定，暂不允许新成员加入');
           return;
@@ -679,7 +681,6 @@ export function useLumen() {
       setLinkDetails({});
       cancelledIds.current.clear();
       setTypingPeers([]);
-      pushRoom(roomCode, peer.name);
 
       rtcRef.current?.destroyAll();
       rtcRef.current?.dispose();
@@ -800,6 +801,7 @@ export function useLumen() {
     setDownloads({});
     setMe(null);
     setRoom('');
+    endRoomVisit();
   }, [sendRaw]);
 
   const sendText = useCallback(

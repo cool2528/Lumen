@@ -2,6 +2,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { invitationUrl, isLoopback } from './invitation';
 import {
   isPermissionGranted,
   requestPermission,
@@ -36,6 +37,7 @@ function installTauriShim(): void {
       void call('diagnostic', { name, fields }).catch(() => undefined);
     },
     setConnection: (settings: unknown) => call('set_connection', { settings }),
+    setRoomEndpoint: (endpoint: unknown) => call('set_room_endpoint', { endpoint }),
     mapRtcUdp: (details: unknown) => call('map_rtc_udp', details as Record<string, unknown>).catch(() => null),
     releaseRtcUdp: (owner: string) => {
       void call('release_rtc_udp', { owner }).catch(() => undefined);
@@ -161,17 +163,90 @@ export const IS_NATIVE_APP = import.meta.env?.VITE_LUMEN_NATIVE_APP === 'true';
 export const IS_DESKTOP_APP = !!window.lumenDesktop?.isDesktop;
 export let DESKTOP_CONNECTION = IS_DESKTOP_APP ? window.lumenDesktop?.connection || null : null;
 const SERVER_KEY = 'lumen-server-origin';
+const DEFAULT_SERVICE = 'https://glmd.de5.net';
 
 function desktopInviteOrigin(connection: LumenDesktopConnection): string | null {
   if (connection.mode === 'tailnet') return connection.tailnetOrigin;
   return connection.mode === 'lan' ? connection.lanOrigin : connection.cloudUrl;
 }
 
-export let ORIGIN = DESKTOP_CONNECTION
+export let HOME_ORIGIN = DESKTOP_CONNECTION
   ? DESKTOP_CONNECTION.mode === 'cloud' ? DESKTOP_CONNECTION.cloudUrl : DESKTOP_CONNECTION.localOrigin
-  : IS_DESKTOP_APP ? 'https://glmd.de5.net'
-  : IS_NATIVE_APP ? localStorage.getItem(SERVER_KEY) || import.meta.env.VITE_LUMEN_SERVER_URL || '' : location.origin;
-export let INVITE_ORIGIN: string | null = DESKTOP_CONNECTION ? desktopInviteOrigin(DESKTOP_CONNECTION) : ORIGIN;
+  : IS_DESKTOP_APP ? DEFAULT_SERVICE
+  : IS_NATIVE_APP ? localStorage.getItem(SERVER_KEY) || import.meta.env.VITE_LUMEN_SERVER_URL || DEFAULT_SERVICE : location.origin;
+export let ORIGIN = HOME_ORIGIN;
+export let ROOM_MODE = DESKTOP_CONNECTION?.mode;
+let homeInvite: string | null = DESKTOP_CONNECTION ? desktopInviteOrigin(DESKTOP_CONNECTION) : HOME_ORIGIN;
+export let INVITE_ORIGIN = homeInvite;
+
+export function visitingRoom() {
+  return ORIGIN !== HOME_ORIGIN;
+}
+
+export function roomScope(mode = DESKTOP_CONNECTION?.mode) {
+  if (visitingRoom()) return ORIGIN;
+  if (mode === 'lan' || mode === 'tailnet') return mode;
+  if (IS_NATIVE_APP || IS_DESKTOP_APP) {
+    const server = DESKTOP_CONNECTION?.cloudUrl || HOME_ORIGIN;
+    if (server !== DEFAULT_SERVICE) return server;
+  }
+  return '';
+}
+
+// 从本机浏览器开房时，扫码设备需要访问本机的局域网地址。
+export function useLanInvite(info: { host?: string; urls?: string[] } | null) {
+  if (IS_DESKTOP_APP || IS_NATIVE_APP || !isLoopback(location.hostname) ||
+      info?.host !== '0.0.0.0' || !info.urls?.[0]) return;
+  try {
+    homeInvite = INVITE_ORIGIN = normalizeServerOrigin(info.urls[0]);
+  } catch { /* 无效地址不参与邀请 */ }
+}
+
+function useHome() {
+  ORIGIN = HOME_ORIGIN;
+  ROOM_MODE = DESKTOP_CONNECTION?.mode;
+  INVITE_ORIGIN = homeInvite;
+}
+
+let resetting: Promise<void> | undefined;
+export function endRoomVisit() {
+  if (!visitingRoom()) return;
+  useHome();
+  resetting = window.lumenDesktop?.setRoomEndpoint?.(null).catch(() => undefined);
+}
+
+/** 只有用户看过地址并点击加入后才联机。桌面壳始终加载内置页面。 */
+export async function useRoomEndpoint(origin?: string) {
+  await resetting;
+  const setEndpoint = window.lumenDesktop?.setRoomEndpoint;
+  if (!origin || origin === HOME_ORIGIN || origin === homeInvite) {
+    await setEndpoint?.(null);
+    useHome();
+    return;
+  }
+  if (!IS_NATIVE_APP && !setEndpoint) throw new Error('请用浏览器打开此邀请链接');
+  const server = normalizeServerOrigin(origin);
+  if (isLoopback(new URL(server).hostname)) throw new Error('这是本机地址，请让对方重新复制邀请链接');
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 8000);
+  let info;
+  try {
+    const response = await fetch(server + '/api/info', {
+      redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal,
+    });
+    info = response.ok && await response.json();
+  } catch {
+    throw new Error('连不上邀请方。请确认对方仍在房间内，局域网邀请需要连上同一个 Wi-Fi。');
+  } finally {
+    window.clearTimeout(timer);
+  }
+  if (info?.app !== 'Lumen' || !['lan', 'cloud', 'tailnet'].includes(info.mode)) {
+    throw new Error('无法识别此邀请，请让对方从房间里重新复制链接');
+  }
+  await setEndpoint?.({ origin: server, mode: info.mode });
+  ORIGIN = INVITE_ORIGIN = server;
+  ROOM_MODE = info.mode;
+}
 
 function normalizeServerOrigin(value: string): string {
   let url: URL;
@@ -188,9 +263,10 @@ function normalizeServerOrigin(value: string): string {
 }
 
 export function setServerOrigin(value: string): void {
-  ORIGIN = normalizeServerOrigin(value);
-  INVITE_ORIGIN = ORIGIN;
-  localStorage.setItem(SERVER_KEY, ORIGIN);
+  const visiting = visitingRoom();
+  HOME_ORIGIN = homeInvite = normalizeServerOrigin(value);
+  if (!visiting) useHome();
+  localStorage.setItem(SERVER_KEY, HOME_ORIGIN);
 }
 
 function normalizeProxyOrigin(value: string): string {
@@ -208,19 +284,11 @@ function normalizeProxyOrigin(value: string): string {
   return `${url.protocol}//${url.host}`;
 }
 
-export async function setDesktopConnection(
-  mode: LumenDesktopMode,
-  cloudUrl: string,
-  proxyMode: 'system' | 'direct' | 'custom',
-  proxyUrl: string,
-  forwardedPorts?: string,
-  autoMapPorts?: boolean,
-  autoSave?: boolean,
-  downloadDir?: string,
-  nativeRtc?: boolean,
-  nativeQuic?: boolean,
-): Promise<void> {
+type DesktopSettings = Parameters<NonNullable<Window['lumenDesktop']>['setConnection']>[0];
+
+export async function setDesktopConnection(settings: DesktopSettings): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
+  const { mode, cloudUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic } = settings;
   const info = await window.lumenDesktop.setConnection({
     mode,
     cloudUrl: mode === 'cloud' ? normalizeServerOrigin(cloudUrl) : cloudUrl,
@@ -239,13 +307,15 @@ export async function setDesktopConnection(
       : error instanceof Error ? error.message : String(error);
     throw new Error(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
   });
+  const visiting = visitingRoom();
   DESKTOP_CONNECTION = info;
-  ORIGIN = info.mode === 'cloud' ? info.cloudUrl : info.localOrigin;
-  INVITE_ORIGIN = desktopInviteOrigin(info);
+  HOME_ORIGIN = info.mode === 'cloud' ? info.cloudUrl : info.localOrigin;
+  homeInvite = desktopInviteOrigin(info);
+  if (!visiting) useHome();
 }
 
 export function inviteUrl(room: string): string | null {
-  return INVITE_ORIGIN ? `${INVITE_ORIGIN}/?room=${encodeURIComponent(room)}` : null;
+  return room && INVITE_ORIGIN ? invitationUrl(INVITE_ORIGIN, room) : null;
 }
 
 export function wsUrl(room: string): string {

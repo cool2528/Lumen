@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, ORIGIN } from '../lib/env';
+import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, HOME_ORIGIN } from '../lib/env';
 import { getSoundOn, setSoundOn } from '../lib/session';
 import { downloadBrowserDiagnostics } from '../lib/diagnostics';
 import type { ConnectionSettings } from '../lib/useConnectionSettings';
@@ -73,7 +73,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
       || (prev.autoMapPorts ?? true) !== s.autoMapPorts
       || (prev.nativeRtc ?? false) !== s.nativeRtc
       || (prev.nativeQuic ?? false) !== s.nativeQuic
-    : IS_NATIVE_APP && s.serverUrl.trim() !== ORIGIN;
+    : IS_NATIVE_APP && s.serverUrl.trim() !== HOME_ORIGIN;
   const leaveOnSave = inRoom && connectionChanged;
 
   const close = () => {

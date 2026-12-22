@@ -14,7 +14,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { addressScope, diagnostic, failureKind, observeRtc } from './diagnostics';
 import { adjacentMapping } from './iceMapping';
 import { rtcPorts } from './rtcPorts';
-import { DESKTOP_CONNECTION } from './env';
+import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 import { sourceStream, type SendFile } from './fileSource';
 import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, FlowWindow } from './flowWindow';
 import type { NativeSignal } from './nativeTransport';
@@ -316,7 +316,7 @@ export class RtcManager {
         link.trace?.log ?? diagnostic, link.trace?.id);
     }
     link.trace?.log('rtc.policy', {
-      mode: DESKTOP_CONNECTION?.mode, autoMap: !!link.ports?.automatic, forwarded: !turn && Boolean(DESKTOP_CONNECTION?.forwardedPorts),
+      mode: ROOM_MODE, autoMap: !!link.ports?.automatic, forwarded: !turn && Boolean(DESKTOP_CONNECTION?.forwardedPorts),
       stunServers: server ? 0 : ICE_SERVERS.length, engine: 'webrtc', route: link.mode, transfer: turn?.fileId,
     });
     pc.onicecandidate = ({ candidate }) => {

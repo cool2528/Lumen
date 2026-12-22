@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, ORIGIN, setDesktopConnection, setServerOrigin } from './env';
+import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, HOME_ORIGIN, setDesktopConnection, setServerOrigin } from './env';
 
 /**
  * 连接相关设置状态（模式 / 服务器地址 / 代理 / P2P 端口），入场页与设置中心共用一份逻辑。
@@ -11,7 +11,7 @@ export function useConnectionSettings() {
   const [checkingTailnet, setCheckingTailnet] = useState(false);
   const [tailnetError, setTailnetError] = useState(false);
   const latestCheck = useRef(0);
-  const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || ORIGIN);
+  const [serverUrl, setServerUrl] = useState(DESKTOP_CONNECTION?.cloudUrl || HOME_ORIGIN);
   const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'custom'>(DESKTOP_CONNECTION?.proxyMode || 'system');
   const [proxyUrl, setProxyUrl] = useState(DESKTOP_CONNECTION?.proxyUrl || '');
   const [forwardedPorts, setForwardedPorts] = useState(DESKTOP_CONNECTION?.forwardedPorts || '');
@@ -46,7 +46,7 @@ export function useConnectionSettings() {
   // 连接模式由入房页选择，弹窗里的编辑只有点击保存才生效。
   const resetEdits = () => {
     const saved = DESKTOP_CONNECTION;
-    setServerUrl(saved?.cloudUrl || ORIGIN);
+    setServerUrl(saved?.cloudUrl || HOME_ORIGIN);
     setProxyMode(saved?.proxyMode || 'system');
     setProxyUrl(saved?.proxyUrl || '');
     setForwardedPorts(saved?.forwardedPorts || '');
@@ -59,10 +59,16 @@ export function useConnectionSettings() {
 
   const apply = async () => {
     if (IS_DESKTOP_APP) {
-      await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic);
+      await setDesktopConnection({ mode: connectionMode, cloudUrl: serverUrl, proxyMode, proxyUrl,
+        forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic });
     } else if (IS_NATIVE_APP) {
       setServerOrigin(serverUrl);
     }
+  };
+
+  const restoreAutomatic = async () => {
+    await setDesktopConnection({ ...DESKTOP_CONNECTION!, nativeRtc: true, nativeQuic: true });
+    resetEdits();
   };
 
   return {
@@ -77,7 +83,7 @@ export function useConnectionSettings() {
     nativeRtc, setNativeRtc,
     nativeQuic, setNativeQuic,
     downloadDir, setDownloadDir,
-    apply, resetEdits,
+    apply, resetEdits, restoreAutomatic,
   };
 }
 

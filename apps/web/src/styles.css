@@ -460,7 +460,30 @@ button:focus-visible, a:focus-visible {
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
-.gate-card { padding: 22px; display: flex; flex-direction: column; gap: 18px; }
+.gate-card { padding: clamp(16px, 5vw, 26px); display: flex; flex-direction: column; gap: 18px; }
+.gate-intro h2 { margin: 0 0 6px; font-size: 20px; letter-spacing: 0.02em; overflow-wrap: anywhere; }
+.gate-intro p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.65; }
+.gate-card .input { min-width: 0; font-size: 16px; }
+.gate-card .input::placeholder { font-size: 13px; }
+.gate-card .field-label { min-height: 24px; }
+.gate-card .field-label > span { color: var(--text-3); font-weight: 400; }
+.gate-network { border-top: 1px solid var(--line); padding-top: 10px; }
+.network-toggle { display: flex; width: 100%; align-items: center; justify-content: space-between; color: var(--text-2); }
+.network-toggle > span { font-size: 17px; }
+.gate-network .connection-field { margin-top: 10px; }
+.gate-card .field-hint, .gate-card .set-inline-error { font-size: 12px; line-height: 1.6; }
+.gate-card .notice { overflow-wrap: anywhere; line-height: 1.6; }
+.gate-card .visit-target strong { user-select: text; }
+.gate-card .btn.primary { min-height: 50px; font-size: 16px; text-decoration: none; }
+@media (max-width: 430px) {
+  .gate { padding-inline: 14px; }
+  .gate-main { gap: 16px; }
+  .gate .room-input { padding-inline: 10px; }
+  .gate-card .input::placeholder { font-size: 12px; }
+  .gate-card .connection-options { grid-template-columns: 1fr; }
+  .gate-card .connection-option span { flex-direction: row; align-items: center; gap: 10px; }
+  .gate-card .connection-option > svg { width: 28px; height: 28px; padding: 5px; }
+}
 
 .connection-field { min-width: 0; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 8px; }
 .connection-field legend { padding: 0 0 8px; }
@@ -536,8 +559,8 @@ button:focus-visible, a:focus-visible {
 .input::placeholder { color: var(--text-3); }
 
 .room-row { display: flex; gap: 10px; }
-.room-input {
-  flex: 1;
+.room-input { flex: 1; }
+.gate-card .room-input.is-code {
   font: 700 21px/1 ui-monospace, "SFMono-Regular", Consolas, monospace;
   letter-spacing: 0.22em;
   text-transform: uppercase;
@@ -588,35 +611,6 @@ button:focus-visible, a:focus-visible {
   color: var(--accent);
 }
 .chip-name { font-size: 11px; color: var(--text-3); max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.gate-feats {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-.feat {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-  padding: 14px 10px;
-  border-radius: 14px;
-  background: var(--hover);
-  border: 1px solid var(--line);
-  text-align: center;
-}
-.feat > svg {
-  width: 36px;
-  height: 36px;
-  padding: 8px;
-  border-radius: 11px;
-  background: rgba(34, 211, 238, 0.12);
-  color: var(--accent);
-}
-.feat:nth-child(2) > svg { background: rgba(99, 102, 241, 0.14); color: var(--violet); }
-.feat:nth-child(3) > svg { background: rgba(52, 211, 153, 0.13); color: var(--mint); }
-.feat b { display: block; font-size: 11px; color: var(--text); }
-.feat span { display: block; font-size: 10px; color: var(--text-3); line-height: 1.4; }
 
 .gate-foot {
   width: 100%;
@@ -1371,31 +1365,7 @@ button.status-pill:hover { filter: brightness(1.15); }
   color: #fff; font-size: 18px;
 }
 
-/* 设置入口（入场页表单内） */
-.settings-entry {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--field-bg);
-  text-align: left;
-  transition: border-color 0.2s, background 0.2s;
-}
-.settings-entry:hover:not(:disabled) { border-color: var(--line-strong); background: var(--hover); }
-.settings-entry-icon {
-  width: 36px; height: 36px; flex: none;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 10px;
-  background: rgba(99, 102, 241, 0.14);
-  color: var(--violet);
-}
-.settings-entry-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.settings-entry-text b { font-size: 13px; color: var(--text); }
-.settings-entry-text small { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-entry-arrow { color: var(--text-3); font-size: 18px; line-height: 1; flex: none; }
+.settings-entry { margin-left: auto; flex: none; border: 1px solid var(--line); }
 
 /* ══════════════ 设置中心 ══════════════ */
 
@@ -1425,7 +1395,10 @@ button.status-pill:hover { filter: brightness(1.15); }
   gap: 20px;
 }
 .set-proxy-fields { padding: 0; }
-.set-actions { margin-top: 2px; }
+.settings-sheet .set-actions {
+  position: sticky; bottom: calc(-26px - var(--safe-b)); background: var(--surface);
+  margin: 0 -2px; padding: 12px 2px; border-top: 1px solid var(--line);
+}
 .settings-more { min-width: 0; }
 .settings-more > summary {
   color: var(--text-2);
@@ -1906,7 +1879,6 @@ button.link-row-main:hover .link-name { color: var(--accent); }
 @media (min-width: 720px) {
   .mobile-only { display: inline-flex; }
   .gate-main { max-width: 500px; }
-  .gate-feats { gap: 12px; }
 
   /* 二维码在桌面改为居中弹窗，而非底部抽屉；顶部多留 42px 标题栏高度，避免被压盖 */
   .sheet-mask { align-items: center; padding: 54px 20px 20px; }

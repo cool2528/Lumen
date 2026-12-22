@@ -1,5 +1,6 @@
 /** 本地会话：昵称、历史房间、设备指纹（peerId 持久化让重连后仍是同一个人） */
 import { randomId } from '@lumen/shared';
+import { roomScope } from './env';
 
 const K = {
   peerId: 'lumen.peerId',
@@ -25,11 +26,16 @@ function write(key: string, val: string): void {
   }
 }
 
+function scoped(key: string, scope = roomScope()) {
+  return scope ? `${key}@${scope}` : key;
+}
+
 export function getPeerId(): string {
-  let id = read(K.peerId);
+  const key = scoped(K.peerId);
+  let id = read(key);
   if (!id || id.length < 8) {
     id = randomId(14);
-    write(K.peerId, id);
+    write(key, id);
   }
   return id;
 }
@@ -42,9 +48,9 @@ export function setName(name: string): void {
   write(K.name, name.slice(0, 32));
 }
 
-export function getRooms(): { room: string; ts: number; name: string }[] {
+export function getRooms(scope?: string): { room: string; ts: number; name: string }[] {
   try {
-    const raw = read(K.rooms);
+    const raw = read(scoped(K.rooms, scope));
     if (!raw) return [];
     const arr = JSON.parse(raw);
     return Array.isArray(arr) ? arr.slice(0, 8) : [];
@@ -56,26 +62,27 @@ export function getRooms(): { room: string; ts: number; name: string }[] {
 export function pushRoom(room: string, name: string): void {
   const list = getRooms().filter((r) => r.room !== room);
   list.unshift({ room, name, ts: Date.now() });
-  write(K.rooms, JSON.stringify(list.slice(0, 8)));
-  write(K.lastRoom, room);
+  write(scoped(K.rooms), JSON.stringify(list.slice(0, 8)));
+  write(scoped(K.lastRoom), room);
 }
 
 export function getLastRoom(): string {
-  return read(K.lastRoom) || '';
+  return read(scoped(K.lastRoom)) || '';
 }
 
 /* ───────── 按房间草稿（切换房间/断线重连不丢失未发送的输入） ───────── */
 
 export function getDraft(room: string): string {
-  return room ? read(`lumen.draft.${room}`) || '' : '';
+  return room ? read(scoped(`lumen.draft.${room}`)) || '' : '';
 }
 
 export function setDraft(room: string, text: string): void {
   if (!room) return;
-  if (text) write(`lumen.draft.${room}`, text);
+  const key = scoped(`lumen.draft.${room}`);
+  if (text) write(key, text);
   else {
     try {
-      localStorage.removeItem(`lumen.draft.${room}`);
+      localStorage.removeItem(key);
     } catch {
       /* ignore */
     }

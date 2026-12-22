@@ -751,9 +751,40 @@ async fn renewal_loop(mapper: Arc<PortMapper>, port: u16) {
 
 struct ConnState {
     settings: ConnectionSettings,
+    visit: Option<RoomEndpoint>,
     port: u16,
     tailnet_host: Option<String>,
     tailnet_available: bool,
+}
+
+// 加入他人邀请只覆盖当前房间的端点，不切换本机服务，也不写入 connection.json。
+#[derive(Deserialize)]
+struct RoomEndpoint {
+    origin: String,
+    mode: String,
+}
+
+impl ConnState {
+    fn room_settings(&self) -> ConnectionSettings {
+        let mut settings = self.settings.clone();
+        if let Some(visit) = &self.visit {
+            settings.mode.clone_from(&visit.mode);
+            if visit.mode != "cloud" {
+                settings.proxy_mode = "direct".into();
+            }
+        }
+        settings
+    }
+
+    fn room_origin(&self) -> String {
+        if let Some(visit) = &self.visit {
+            visit.origin.clone()
+        } else if self.settings.mode == "cloud" {
+            self.settings.cloud_url.clone()
+        } else {
+            format!("http://127.0.0.1:{}", self.port)
+        }
+    }
 }
 
 struct Incoming {
@@ -927,6 +958,31 @@ mod tests {
     }
 
     #[test]
+    fn room_invitation_is_temporary_and_local_only() {
+        let mut settings = read_connection(&std::env::temp_dir().join(random_hex(12)));
+        settings.mode = "cloud".into();
+        settings.proxy_mode = "custom".into();
+        let mut conn = ConnState {
+            settings,
+            port: 8787,
+            tailnet_host: None,
+            tailnet_available: false,
+            visit: None,
+        };
+        let home = conn.room_origin();
+        conn.visit = Some(RoomEndpoint { origin: "http://192.168.0.23:8787".into(), mode: "lan".into() });
+        assert_eq!(conn.room_origin(), "http://192.168.0.23:8787");
+        assert_eq!(conn.room_settings().proxy_mode, "direct");
+        assert_eq!(effective_udp_range(&conn.room_settings()), (0, 0));
+        assert_eq!(conn.settings.mode, "cloud");
+        conn.visit = None;
+        assert_eq!(conn.room_origin(), home);
+        assert_eq!(conn.room_settings().proxy_mode, "custom");
+        conn.settings.mode = "lan".into();
+        assert_eq!(conn.room_origin(), "http://127.0.0.1:8787");
+    }
+
+    #[test]
     fn diagnostics_export_one_record_per_line() {
         let path = std::env::temp_dir().join(format!("lumen-log-{}.log", random_hex(8)));
         let old = r#"{"event":"old-a"}{"event":"old-b"}"#;
@@ -1085,6 +1141,18 @@ async fn spawn_server(app: &AppHandle, shared: &Shared, tailnet_host: Option<Str
 #[tauri::command]
 fn get_connection(app: AppHandle, shared: State<'_, Shared>) -> Value {
     connection_info(&app, &shared)
+}
+
+#[tauri::command]
+fn set_room_endpoint(shared: State<'_, Shared>, mut endpoint: Option<RoomEndpoint>) -> Result<(), String> {
+    if let Some(visit) = &mut endpoint {
+        if !matches!(visit.mode.as_str(), "lan" | "tailnet" | "cloud") {
+            return Err("无法识别邀请来源".into());
+        }
+        visit.origin = normalize_origin(&visit.origin)?;
+    }
+    shared.conn.lock().unwrap().visit = endpoint;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1269,20 +1337,15 @@ async fn release_rtc_udp(shared: State<'_, Shared>, owner: String) -> Result<(),
 
 #[tauri::command]
 async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: String, name: String, size: i64) -> Result<Value, String> {
-    let (cloud_url, local_origin, mode, proxy_mode, proxy_url) = {
+    let (expected_origin, proxy_mode, proxy_url) = {
         let conn = shared.conn.lock().unwrap();
-        (
-            conn.settings.cloud_url.clone(),
-            format!("http://127.0.0.1:{}", conn.port),
-            conn.settings.mode.clone(),
-            conn.settings.proxy_mode.clone(),
-            conn.settings.proxy_url.clone(),
-        )
+        let settings = conn.room_settings();
+        (conn.room_origin(), settings.proxy_mode, settings.proxy_url)
     };
-    let expected_origin = if mode == "cloud" { cloud_url } else { local_origin };
     let parsed = url::Url::parse(&url).map_err(|_| "无效的文件下载地址".to_string())?;
     let path_ok = parsed.path().starts_with("/api/file/");
-    if parsed.origin().ascii_serialization() != expected_origin || !path_ok || parsed.query().is_some() || parsed.fragment().is_some() {
+    if parsed.origin().ascii_serialization() != expected_origin || !path_ok || !parsed.username().is_empty()
+        || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("无效的文件下载地址".into());
     }
     if size < 0 {
@@ -1306,7 +1369,7 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
     };
     // 不设总超时：大文件中转下载的 body 流式读取可能持续数分钟。
     // 代理按设置生效（自定义走 reqwest Proxy，直连强制不走代理，系统默认走环境代理）。
-    let mut client_builder = reqwest::Client::builder();
+    let mut client_builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     if proxy_mode == "custom" && !proxy_url.trim().is_empty() {
         if let Ok(proxy) = reqwest::Proxy::all(proxy_url.trim().trim_end_matches('/')) {
             client_builder = client_builder.proxy(proxy);
@@ -2039,6 +2102,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_connection,
             set_connection,
+            set_room_endpoint,
             check_tailnet,
             diagnostic,
             export_diagnostics,
@@ -2096,6 +2160,7 @@ fn main() {
                     let settings_path = app_data.join("connection.json");
                     Arc::new(StdMutex::new(ConnState {
                         settings: read_connection(&settings_path),
+                        visit: None,
                         port: 0,
                         tailnet_host: None,
                         tailnet_available: false,

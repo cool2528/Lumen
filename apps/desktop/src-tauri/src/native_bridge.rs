@@ -59,7 +59,7 @@ pub(super) async fn native_room(
     if !enabled {
         return Ok(());
     }
-    let settings = shared.conn.lock().unwrap().settings.clone();
+    let settings = shared.conn.lock().unwrap().room_settings();
     if settings.mode == "tailnet" || !(settings.native_rtc || settings.native_quic) {
         return Err("此连接未开启原生传输".into());
     }
@@ -113,12 +113,12 @@ pub(super) async fn native_transport(
     action: Action,
 ) -> Result<(), String> {
     if let Action::Open { engine, .. } = &action {
-        let conn = shared.conn.lock().unwrap();
+        let settings = shared.conn.lock().unwrap().room_settings();
         let enabled = match engine {
-            Engine::Rtc => conn.settings.native_rtc,
-            Engine::Quic => conn.settings.native_quic,
+            Engine::Rtc => settings.native_rtc,
+            Engine::Quic => settings.native_quic,
         };
-        if !enabled || conn.settings.mode == "tailnet" {
+        if !enabled || settings.mode == "tailnet" {
             return Err("原生传输已停用".into());
         }
     }

@@ -58,21 +58,35 @@ try {
   if (!(await waitHealth())) throw new Error('server did not become healthy');
   browser = await chromium.launch({
     ...(executablePath ? { executablePath } : {}),
-    args: ['--no-sandbox'],
+    args: ['--no-sandbox', '--no-proxy-server', '--host-resolver-rules=MAP guest.lumen.test 127.0.0.1'],
   });
 
   const mk = () => browser.newContext({ viewport: { width: 1280, height: 800 } });
   const desktop = await mk();
   await desktop.addInitScript(() => {
+    window.applied = [];
+    window.visits = [];
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async text => { window.copied = text; },
+    } });
     window.lumenDesktop = {
       isDesktop: true,
       connection: { mode: 'cloud', cloudUrl: location.origin, proxyMode: 'system', proxyUrl: '',
         nativeTransport: true, nativeRtc: true, nativeQuic: true },
       checkTailnet: async () => !!window.tailnetReady,
+      setConnection: async settings => {
+        window.applied.push(settings);
+        return { ...window.lumenDesktop.connection, ...settings };
+      },
+      setRoomEndpoint: async endpoint => { window.visits.push(endpoint); },
     };
   });
   const gate = await desktop.newPage();
   await gate.goto(BASE, { waitUntil: 'networkidle' });
+  const roomInput = gate.locator('.room-input');
+  check('首次打开已有设备名，不要求设置网络或填写房间号', !!await gate.inputValue('input[placeholder*="MacBook"]')
+    && await roomInput.inputValue() === '' && !await gate.locator('.connection-options').isVisible()
+    && await gate.getByText('创建新房间').isEnabled());
   await gate.locator('.settings-entry').click();
   const settings = gate.getByRole('dialog', { name: '设置' });
   const address = settings.locator('input[type=url]');
@@ -87,6 +101,7 @@ try {
   check('取消设置后不会在下一次入房时偷偷生效', await address.inputValue() === BASE
     && await settings.getByRole('button', { name: '自动选择' }).getAttribute('aria-pressed') === 'true');
   await settings.getByText('取消', { exact: true }).click();
+  await gate.getByText('更多连接方式').click();
   await gate.locator('.connection-option').filter({ hasText: 'Tailscale' }).click();
   check('未连接时仍可找到 Tailscale 指引，禁止生成无效邀请',
     await gate.locator('.tailnet-guide').isVisible() && await gate.locator('.room-row button').isDisabled()
@@ -98,7 +113,63 @@ try {
   await gate.evaluate(() => { window.tailnetReady = false; window.dispatchEvent(new Event('focus')); });
   await gate.waitForSelector('button[type=submit]:disabled');
   check('窗口重新获得焦点时刷新 Tailscale 状态', await gate.locator('.room-row button').isDisabled());
+  await gate.locator('.connection-option').filter({ hasText: '默认' }).click();
+  await gate.locator('.room-row button').click();
+  await gate.getByText('邀请链接已复制', { exact: false }).waitFor();
+  const generated = await roomInput.inputValue();
+  check('空房号复制自动生成有效的六位邀请，房号与页面一致', /^[A-Z0-9]{6}$/.test(generated)
+    && await gate.evaluate(() => window.copied) === BASE + '/?room=' + generated);
+  await roomInput.fill('https://other.invalid/?room=123456&room=ABC');
+  check('拒绝含多个房号的模糊链接', await gate.locator('button[type=submit]').isDisabled());
+  await roomInput.fill('');
+  await gate.locator('button[type=submit]').click();
+  await gate.waitForSelector('.composer-input:enabled');
+  const originalCode = await gate.locator('.side-code').textContent();
+  check('一次点击即可建房', /^[A-Z0-9]{6}$/.test(originalCode));
+  await gate.fill('.composer-input', '只属于原来服务的草稿');
+  const leave = () => gate.locator('.sidebar').getByText('离开房间', { exact: true }).click();
+  await leave();
+  await roomInput.waitFor();
+  check('最近房间需主动选择，不会误入旧房间', !await roomInput.inputValue()
+    && await gate.locator('.chip-code').first().textContent() === originalCode);
+  const guest = 'http://guest.lumen.test:' + PORT;
+  const guestRequests = [];
+  gate.on('request', r => { if (r.url().startsWith(guest)) guestRequests.push(r.url()); });
+  const applied = await gate.evaluate(() => window.applied.length);
+  await roomInput.fill(guest + '/?room=' + originalCode);
+  await gate.locator('.visit-target').waitFor();
+  check('粘贴后先显示目标地址，未确认不联网', (await gate.locator('.visit-target').textContent()).includes(guest)
+    && guestRequests.length === 0);
+  await gate.locator('button[type=submit]').click();
+  await Promise.race([
+    gate.waitForSelector('.composer-input:enabled', { timeout: 12000 }),
+    gate.waitForSelector('.notice.danger', { timeout: 12000 }).then(async el => {
+      throw new Error('访问本机邀请测试服务失败 ' + await el.innerText() + ', ' + guestRequests.join(' '));
+    }),
+  ]);
+  check('桌面从完整邀请临时连接房主，隔离同名草稿，不改默认服务',
+    (await gate.evaluate(() => window.visits.at(-1)))?.origin === guest
+    && await gate.evaluate(() => window.applied.length) === applied
+    && !await gate.inputValue('.composer-input') && guestRequests.includes(guest + '/api/info'));
+  await leave();
+  await gate.locator('.chip').first().click();
+  await gate.locator('button[type=submit]').click();
+  await gate.waitForSelector('.composer-input:enabled');
+  check('退出临时房间恢复原连接及草稿', (await gate.evaluate(() => window.visits.at(-1))) === null
+    && await gate.inputValue('.composer-input') === '只属于原来服务的草稿');
   await desktop.close();
+  const webInvite = await (await mk()).newPage();
+  await webInvite.goto(BASE);
+  await webInvite.fill('.room-input', guest + '/?room=abc-123');
+  const website = webInvite.getByRole('link', { name: '打开邀请网站' });
+  check('浏览器跨站邀请需明确打开目标网站，不自动跳转或发送内容',
+    await website.getAttribute('href') === guest + '/?room=ABC123'
+    && await website.getAttribute('rel') === 'noreferrer noopener' && webInvite.url() === BASE + '/');
+  await webInvite.fill('.room-input', BASE + '/?room=abc-123');
+  await webInvite.locator('button[type=submit]').click();
+  await webInvite.waitForSelector('.composer-input:enabled');
+  check('网页粘贴本站完整链接加入准确房间', await webInvite.locator('.side-code').textContent() === 'ABC123');
+  await webInvite.close();
   async function enter(ctx, name, room) {
     const page = await ctx.newPage();
     await page.goto(BASE, { waitUntil: 'networkidle' });

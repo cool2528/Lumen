@@ -1,6 +1,6 @@
 import { randomId } from '@lumen/shared';
 import { addressScope, diagnostic } from './diagnostics';
-import { DESKTOP_CONNECTION } from './env';
+import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 import { nativeToken, type FileToken, type SendFile } from './fileSource';
 import { nativeCandidate, rtcPorts } from './rtcPorts';
 import type { IncomingMeta, LinkDetailInfo, RtcHooks, RtcSignal, SignalData } from './rtc';
@@ -113,7 +113,7 @@ function changeRoom(bridge: NativeBridge, enabled: boolean): Promise<void> {
 
 export function desktopEngineEnabled(): boolean {
   const config = DESKTOP_CONNECTION;
-  return !!(config?.nativeTransport && window.lumenDesktop?.transport && config.mode !== 'tailnet'
+  return !!(config?.nativeTransport && window.lumenDesktop?.transport && ROOM_MODE !== 'tailnet'
     && (config.nativeRtc || config.nativeQuic));
 }
 
