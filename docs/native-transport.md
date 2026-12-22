@@ -4,10 +4,11 @@
 
 ## 快速试用
 
-1. 打开 **Lumen Native**，在入房页进入「连接与外观设置 → 桌面直连 · 试用」。两个开关首次均关闭。建议试用时同时开启「原生 WebRTC」和「NativeP2P QUIC」，点击「保存」。如果系统 WebView 缺少 WebRTC，需开启「原生 WebRTC」才能与网页直连。
+1. 打开 **Lumen Native**，在入房页进入「连接与外观设置 → 桌面直连 · 试用」。两个开关首次均关闭。建议试用时选「自动选择」并保存，也可以单独打开某个引擎。如果系统 WebView 缺少 WebRTC，需开启「原生 WebRTC」才能与网页直连。
 2. 先用内置的新房间服务验证。第一台电脑选择「局域网」建房，浏览器打开它的邀请链接。第二台桌面选择「云端」，在设置的「服务器地址」填入第一台的局域网地址和端口，例如 `http://192.168.1.23:8787`，以实际邀请链接为准。两台都填相同的房间号。两台各自建房会连接到不同的服务。
 3. 点击发送文件按钮，用系统文件选择器选一个普通文件。首次建立 QUIC 配对时，两端通过当面或电话等独立渠道核对六位安全码。只有完全相同才点击「安全码一致」。不一致或无法确认就拒绝。
-4. 在「成员与链路」查看各成员实际通道，点收到的文件卡片保存。在房间内修改传输设置会中断传输并退出房间，请先保存文件。关闭两个开关再入房即可恢复原路径。
+4. 核实身份后可勾选「本次运行期间信任此设备」。信任与已验证的公钥指纹绑定。双方都记住对方时，跨房间重连无需再次确认。单方信任时仍能核对安全码。设置中可移除信任，下次连接生效。任一端应用重启后需要重新核对，私钥与信任列表不写入配置。
+5. 在「成员与链路」查看各成员实际通道和统计。文件卡片可查看各收件人的进度、送达和失败原因。发送方能暂停和继续普通直连传输，已提交的数据可能继续落盘。房间服务掉线时可点「立即重连」。改传输设置会中断传输并退出房间，请先保存文件。选「系统 WebView」并重新入房可恢复原路径。
 
 自建服务也可以在此版本的 Lumen 根目录运行 `npm ci` 和 `npm run serve`，把所有设备连接到终端打印的同一地址。要只在本机测试，可在启动前将 `LUMEN_HOST` 设为 `127.0.0.1`。桌面进程可通过 `LUMEN_URL` 指定该服务。当前试用包没有更新线上服务。要在自建云端使用 QUIC，需要部署此版本的 Node 或 Worker 房间服务。
 
@@ -22,15 +23,29 @@
 | 手动 TURN | 原生 WebRTC 支持 TURN/UDP，TCP 和 TLS 地址仍需系统 WebRTC。只将凭据传给发起方的独立会话 |
 | Tailscale 模式、内嵌小图、实时转发或暂存 | 沿用原有路径和限制 |
 
-- 原生 WebRTC 使用 `lumen-file` 有序可靠通道。每块 16 KiB，每 1 MiB 或尾块确认。普通浏览器接收上限为 200 MiB，桌面接收流式写入临时文件。系统选择器和桌面拖放直接使用文件令牌。只有 HTML 文件对象的输入会先在主进程分块暂存一次。
-- QUIC 协商在开始身份验证前未能接通时，可改用 WebRTC 直连。密钥交换后认证失败、拒绝、断开或文件传输失败都会停止对应发送，不会自动改用其他协议或上传文件。网络自检与手动配对工具不会切换文件链路。
+- 原生 WebRTC 使用 `lumen-file` 有序可靠通道，每块 16 KiB。新版双方协商每 256 KiB 累计确认，尾块立即确认，发送窗口在 512 KiB 到 4 MiB 之间调整。旧端保持 1 MiB 确认间隔。TURN 与实时转发单独处理。普通浏览器接收上限为 200 MiB，桌面接收流式写入临时文件。
+- 系统选择器和桌面拖放直接使用文件令牌。仅有 HTML 文件对象时，大于等于 512 KiB 的文件优先通过单次本机连接流式暂存，校验 WebView 来源、临时票据、请求方法和长度，不能使用该连接时保留原分块 IPC。多收件人发送共用源令牌，QUIC 可复用一次准备的只读文件清单。
+- QUIC 在身份验证开始前未接通时，如果原生 WebRTC 已打开，2.5 秒后改用它，否则最多等 7 秒再尝试 WebRTC。认证开始后再失败、拒绝、断开或传输失败都会停止对应发送，不会静默降级或上传文件。网络自检与手动配对工具不会切换文件链路。
 - 一次发送固定接收方。中断后在原房间点重试，已确认完成的成员不重复接收。两端支持续传且保留进度时，WebRTC 从连续偏移恢复，QUIC 复验分块后恢复。离房清理未保存的临时内容。跨协议、跨房间和进程重启后的续传不在本版范围内。
 - 原生 WebRTC 可使用手动转发的 UDP 端口范围，支持按候选端口申请 PCP/NAT-PMP 映射。WebView 使用系统分配的端口。QUIC 独立分配 UDP socket。此次没有增加原生 TURN TCP/TLS、音视频或移动端原生绑定。
 - 云端会话按房间解析 STUN 列表，在当前 WebRTC socket 上追加有界采样。诊断记录 IPv4 / IPv6 的映射变化、候选类型、检查与应答数、RTT 和建链时长，不包含 SDP、地址、文件名、摘要和凭据。局域网和手选 TURN 不触发追加采样。
 - 使用 `node scripts/native-desktop-e2e.mjs --turn-only` 可复验直连候选丢失后的手动中继。该测试启动临时认证服务，仅绑定本机一个私有 IPv4 接口，退出即关闭。多网卡机器可用 `LUMEN_TEST_TURN_BIND` 指定浏览器所在的本机接口。Chrome 仅公布网卡的 mDNS 候选时，绑定回环地址的中继可能无法触达浏览器。
-- 新版双方协商流式 SHA-256。续传前双方各自读取已有前缀，摘要不同时自动从零开始，末尾摘要验证通过才完成。旧客户端仍可完整首传，旧断点无法校验时要求重新发送。源文件的长度或修改时间变化会使现有令牌失效。桌面接收和跨盘保存会预检剩余空间。
+- WebRTC 新版双方协商流式 SHA-256。续传前双方各自读取已有前缀，摘要不同时自动从零开始，末尾摘要验证通过才完成。旧客户端仍可完整首传，旧断点无法校验时要求重新发送。源文件的长度或修改时间变化会使现有令牌失效。桌面接收和跨盘保存会预检剩余空间。启动时清理能确认原进程已退出的接收临时目录。
+- QUIC 复验落盘块后返回位图。发送方按文件大小预留 30 至 300 秒等待位图，正常传输的空闲超时保持 120 秒。恢复或收尾校验期间请等待核对完成，进度达到文件大小后仍需等待接收端确认。
 
-## 构建
+## 使用预编译 SDK 构建
+
+从同一批次的试用包取出本机平台对应的 NativeP2P 0.4 SDK ZIP。通过可信渠道核对 `SHA256SUMS.txt` 的来源，取其中对应 SDK 的 64 位十六进制摘要。安装 Python 3.11+、Node.js 22.12+、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 Lumen 根目录执行。
+
+```bash
+npm ci
+bash scripts/fetch-node-sidecar.sh
+python scripts/prepare-native-transport.py --sdk "$SDK_ZIP" --sdk-sha256 "$SDK_SHA256" --test --bundle
+```
+
+脚本先核对 ZIP 的 SHA-256，再核对平台、SDK 版本、库路径和所用文件的长度及摘要。此路径无需 NativeP2P 源码、CMake 或单独安装 OpenSSL。`--test` 验证文件模块和真实 Rust 传输，搭配 `--bundle` 还会运行 Tauri 桥测试。C++ 的 CTest 和浏览器探针在源码构建阶段运行。
+
+## 从源码构建
 
 Lumen 与 [native-p2p](https://github.com/cool2528/native-p2p) 默认放在同一父目录。后者须包含 `include/nativep2p/webrtc.h`、`include/nativep2p/external.h` 和 `scripts/prepare_webrtc.py`。已发布的 v0.3.2 命令行程序不含新 SDK。首次准备依赖需要网络。工具包括 Node.js 22.12+、Git、Python 3、Rust stable、CMake 3.24+、C++17 工具链及 Tauri 2 平台依赖。
 
@@ -38,7 +53,7 @@ Lumen 与 [native-p2p](https://github.com/cool2528/native-p2p) 默认放在同�
 |---|---|
 | Windows x64 | VS 2022 的 C++ 桌面工具链、WebView2、Git Bash。用 vcpkg 安装 `openssl:x64-windows-static-md`，以便静态链接 OpenSSL 并与 Rust 的动态 CRT 匹配 |
 | Linux x64 | GTK 3、WebKitGTK 4.1、Ayatana AppIndicator、librsvg 开发包及 patchelf。Ubuntu 包名见工作流 |
-| macOS arm64 | Xcode 命令行工具，部署目标 12.0。工作流仅做本地签名，尚待真机验证 |
+| macOS arm64、x64 | Xcode 命令行工具，部署目标 12.0。工作流仅做本地签名，尚待真机验证 |
 
 Windows PowerShell 示例，在 Lumen 根目录执行。`bash` 使用 Git Bash。
 
@@ -63,7 +78,8 @@ python3 scripts/prepare-native-transport.py --test --bundle
 - [准备脚本](../scripts/prepare-native-transport.py) 支持 `--source` 指定 NativeP2P 源码目录，`--openssl` 指定静态 OpenSSL 3.5+ 前缀。非标准布局可用 `OPENSSL_LICENSE_FILE` 指向该版本许可。它构建 SDK 和诊断程序，生成链接清单，收集许可，并调用 Tauri。`--test` 运行 CTest 和 Rust 传输测试，构建两个互通测试程序。省略 `--bundle` 可只准备 SDK 和测试。
 - 自行运行 Cargo 时，将 `NATIVEP2P_LINK_MANIFEST` 设为脚本打印的 `build-desktop/nativep2p-Release.txt` 绝对路径。清单只在该构建环境有效。Tauri 的 `native-transport` feature 与 [试用包配置](../apps/desktop/src-tauri/tauri.native.conf.json) 配套使用。
 - 输出位于 `apps/desktop/src-tauri/target/release/bundle/` 下的 `nsis`、`deb` 或 `dmg`。应用标识为 `com.lumen.desktop.native`，主程序及两个子程序使用 `lumen-native` 前缀，许可文件位于资源目录的 `native-notices`。保留原有发行工作流和常规版应用标识。
-- [独立 GitHub Actions 工作流](../.github/workflows/native-transport.yml) 只接受手动触发。两个仓库的改动都提交并可访问后，输入包含新 SDK 的 NativeP2P 完整 40 位提交 SHA。工作流构建、测试并保留试用产物 7 天，不部署 Worker 或创建发行版。本轮未触发远端构建。
+- [独立 GitHub Actions 工作流](../.github/workflows/native-transport.yml) 只接受手动触发。两个仓库的改动都提交并可访问后，输入 NativeP2P 完整 40 位提交 SHA。工作流先验证源码和 SDK，再用 SDK 构建安装包。Windows、Linux 临时运行器还会执行安装和卸载，macOS 挂载并校验应用签名。保留试用产物 7 天，不部署 Worker 或创建发行版。本轮未触发远端构建。
+- 在干净的 Lumen 提交上运行 `python scripts/package-native-preview.py --pair "$SDK_ZIP" "$INSTALLER" --output release/preview` 可收集同一版本的两仓源码、SDK、安装包和校验清单。SDK 旁需有 `native-p2p-source.zip`。多平台时重复传入 `--pair`，使用新的输出目录。
 
 ## 测试与排查
 
@@ -75,6 +91,7 @@ node --import tsx --test scripts/rtc.test.mjs
 npm run smoke -- --bundled
 node scripts/native-webrtc-e2e.mjs
 node scripts/native-desktop-e2e.mjs --large
+node scripts/native-desktop-e2e.mjs --worker
 ```
 
 [浏览器往返测试](../scripts/native-webrtc-e2e.mjs) 通过本地房间交换信令，实际文件走 DataChannel。[混合房间测试](../scripts/native-desktop-e2e.mjs) 用两个真实的 Rust/C++ 进程和一个普通网页端，以测试适配器替代 Tauri 的选择器和事件桥，覆盖拒绝配对、验证前超时、混合投递、双向接收、部分重试及大文件边界。另用真实 Tauri 进程验证系统选择器、IPC、保存和开关。
@@ -84,13 +101,40 @@ node scripts/native-desktop-e2e.mjs --large
 ### 本轮验证范围
 
 - Windows x64 与 Ubuntu 24.04 x64（WSL2）均通过可选 SDK CTest 和 Rust 实传，包括空文件、双向同时发送相同内容、断线续传和取消。两种协议都通过了 Windows ↔ WSL2 私有网卡和 Windows IPv6 回环双向内容核对。
-- Chrome 159、Edge 159、Firefox 159 各完成三组浏览器往返，覆盖双方发起协商、空文件、尾块及完整窗口。Chrome 和 Firefox 通过混合房间测试。Chrome 的大文件用例中，网页拒收 200 MiB + 1 字节，桌面端接收并核对通过。
-- Windows 两个 Tauri 进程与一个网页端实测双开、各开一项、全关及旧服务和旧网页（`9258d8e`）五种组合，核对保存内容。
-- 从 Windows NSIS 和 Linux DEB 解包启动两个 Release 客户端，验证开关、内置 Node 和诊断程序。由 Linux 端在 WSL2 建局域网房间，Windows 客户端和 Chrome 加入。三个发送方各发一个文件，其余两端保存，六次内容核对全部通过。两台桌面间使用 QUIC，双方与 Chrome 使用原生 WebRTC。该 Linux 测试环境的 WebKitGTK 未提供 `RTCPeerConnection`，验证了原生引擎可以独立工作。只测试了解包运行，未执行系统安装或卸载。
-- 两个安装包均已核对内置资源和许可，使用各自包内的 Node 运行服务冒烟测试，各 13/13 通过。Linux 临时测试环境缺少部分 GStreamer 音频插件，出现提示音相关警告，未验证提示音。
-- Windows 版 Playwright WebKit 27.2 没有提供 `RTCPeerConnection`。真实 Safari、macOS 构建、跨运营商、公网 IPv6、受限 UDP 环境尚未实测。原有强制 TURN 测试仅验证已有的中继路径。
+- Chrome 159、Edge 159、Firefox 159 各完成三组浏览器往返，覆盖双方发起协商、空文件、尾块及完整窗口。Firefox 有一次超过 30 秒超时，保留原时限并增加分阶段诊断后，单独复测和连续三轮复测都通过，尚未定位首次超时原因。
+- Chrome 和 Firefox 通过混合房间测试。Chrome 的大文件用例中，网页拒收 200 MiB + 1 字节，桌面端接收并核对通过。禁用桌面系统 WebRTC 并丢弃直连候选后，手选本机 TURN/UDP 令两条发送链路都经过中继，浏览器和桌面分别核对了文件。
+- 本地 Node 服务的源码版和打包版各通过 13 项冒烟测试。`--worker` 用 Wrangler 本地运行 `wrangler.preview.toml` 的 Durable Object，真实创建房间，完成混合互传并确认文件 KV 为空。预览与生产配置都通过 `--dry-run`。没有使用线上资源或部署服务。
+- Windows 两个 Tauri 进程与一个网页端实测双开、各开一项、全关及旧服务和旧网页（`9258d8e`）五种组合，核对保存内容。另在真实 WebView2 中验证了信任勾选、跨房间配对、撤销、单方信任和两个设置预设。
+- Windows NSIS 解包运行。Linux DEB 在 WSL2 的隔离 Ubuntu 24.04 根目录安装，核对依赖、文件和版本后，使用其中的 Release 客户端建局域网房间。Windows 客户端和 Chrome 加入。三个发送方各发一个文件，其余两端保存，六次内容核对全部通过。两台桌面间使用 QUIC，双方与 Chrome 使用原生 WebRTC。该 Linux 环境的 WebKitGTK 未提供 `RTCPeerConnection`，验证了原生引擎可以独立工作。结束后执行 `dpkg --purge`，确认客户端及资源已清除。
+- 两个安装包均已核对内置资源和许可，使用各自包内的 Node 运行服务冒烟测试，各 13/13 通过。Linux 图形测试环境缺少部分 GStreamer 音频插件，未验证提示音。Linux 包使用同一版本的 Web 和 Node 构建产物，桌面程序、SDK 和 DEB 在 WSL2 内编译打包。
+- Windows 版 Playwright WebKit 27.2 没有提供 `RTCPeerConnection`。尚未在实机验证 Windows 安装卸载、macOS 构建、Safari、跨运营商、公网 IPv6、热点切换和真实受限 UDP 网络。各平台的签名和公证尚未进入正式发布流程。
 
-### 本机性能样本
+### 大文件实测
+
+以下数据来自同机的 Release Rust 发送和接收进程，使用实际 C++ SDK。每项单独跑一次，按连接建立后到双方确认完成计时，包括 QUIC 首次准备和接收端收尾校验。另用独立 SHA-256 复核所有落盘文件。峰值为单进程工作集或 RSS，不包含 WebView 和 Node。两平台使用不同的 OpenSSL 构建，不能只按操作系统解释速度差异。
+
+| 平台 | 路径 | 1 GiB（MiB/s） | 10 GiB（MiB/s） | 10 GiB 发送 / 接收峰值（MiB） |
+|---|---|---:|---:|---:|
+| Windows x64 | QUIC | 27.55 | 26.56 | 23.8 / 23.9 |
+| Windows x64 | 原生 WebRTC | 23.57 | 23.92 | 21.7 / 18.2 |
+| Ubuntu 24.04 x64（WSL2） | QUIC | 64.84 | 62.95 | 29.1 / 28.4 |
+| Ubuntu 24.04 x64（WSL2） | 原生 WebRTC | 27.03 | 26.43 | 24.8 / 19.0 |
+
+Windows 两种协议的 10 GiB 用例均在接收进度达到 8000 MiB 后强制断线。旧版 QUIC 等位图 30 秒后失败。修复后复验耗时 46.672 秒，从 8,388,608,000 字节恢复。原生 WebRTC 从 8,390,459,392 字节恢复。两者补传后完整摘要一致。另一次 Windows QUIC 的三个收件人各收 64 MiB，合计 55.6 MiB/s，复用两次清单。
+
+在准备好 `NATIVEP2P_LINK_MANIFEST` 后可独立复现。10 GiB 单收件人场景需要约 21 GiB 可用临时空间。`--interrupt-mib` 会关闭两端会话后重新配对，只允许单收件人，记录恢复偏移和剩余字节的传输速度。
+
+```bash
+cargo build --release --locked --manifest-path apps/desktop/native-transport/Cargo.toml --example room_peer
+python scripts/native-transfer-bench.py --engine quic --mib 10240 --interrupt-mib 8000
+python scripts/native-transfer-bench.py --engine rtc --mib 1024 --interrupt-mib 512
+python scripts/native-transfer-bench.py --engine quic --mib 64 --receivers 3
+bash scripts/native-network-check.sh
+```
+
+最后一项只在支持 `unshare` 和 `tc netem` 的 Linux 上运行。脚本在独立网络命名空间内模拟 IPv4、IPv6、约 40 ms 往返延迟和带抖动丢包的限速链路。16 MiB 样本中，约 40 ms 往返时原生 WebRTC 从 0.77 提升到 2.33 MiB/s，35 ± 4 ms 单向延迟、0.25% 丢包、40 Mbit/s 限速时从 0.33 提升到 0.38 MiB/s。最终预编译 SDK 复测八项均通过，以上两项分别为 4.53 和 0.42 MiB/s。单次结果有波动，弱网吞吐仍有改进空间。该模拟不代表真实跨运营商网络。
+
+### 桌面界面性能样本
 
 两台 Windows Tauri 调试进程运行在同一台电脑，使用 Release C++ 库和 WebView2 159。每轮重启应用，用 65,537 字节预热，随后发送 32 MiB + 37 字节随机文件。每组 3 次直连均成功，中继 0 次。双方卡片完成后点击保存，逐字节核对，保存和核对耗时不计入。表中每列各取三次中位数。
 
@@ -102,7 +146,7 @@ node scripts/native-desktop-e2e.mjs --large
 
 建链时间取发送端 `rtc.channel` 或 `native.open` 的 `elapsedMs`，QUIC 包括测试程序自动核对安全码的时间。传输阶段按发送端 `transfer.start` 到 `transfer.complete` 计时。双端 CPU 秒为两边已有进程树的累计 CPU 时间差。峰值工作集按约 50 ms 加采集开销的间隔采样，包含界面、WebView2 和 Node，共享页可能重复计数。
 
-另将原生两组的输入改成 HTML 文件，触发一次 IPC 暂存，中位耗时分别为 12.137 s 和 11.032 s。直接从系统选择器读取文件是本次加速的重要原因。上述结果只反映这台机器和这条本地链路，不能推断公网速度或打洞成功率。
+早期测试中，将原生两组的输入改成 HTML 文件，触发分块 IPC 暂存，中位耗时分别为 12.137 s 和 11.032 s。随后在同台机器上用 32 MiB 文件各做一次前后对照，流式暂存使原生 WebRTC 从 10.241 s 降到 1.907 s，QUIC 从 10.782 s 降到 1.897 s。两次都核对了本机单次请求和接收内容。上述结果只反映这台机器和本地链路，不能推断公网速度或打洞成功率。
 
 ## 实现入口
 
