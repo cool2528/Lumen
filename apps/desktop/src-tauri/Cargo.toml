@@ -10,11 +10,13 @@ rust-version = "1.77"
 tauri-build = { version = "2", features = [] }
 
 [features]
-native-transport = ["dep:lumen-native-transport"]
+native-transport = ["dep:lumen-native-transport", "dep:httparse", "dep:tempfile"]
 
 [dependencies]
 lumen-file-io = { path = "../file-io" }
 lumen-native-transport = { path = "../native-transport", optional = true }
+httparse = { version = "1", optional = true }
+tempfile = { version = "3", optional = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"

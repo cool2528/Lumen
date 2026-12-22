@@ -29,6 +29,7 @@
     "allow-native-pick",
     "allow-native-read",
     "allow-native-stage",
+    "allow-native-upload",
     "allow-open-saved",
     "allow-native-p2p-status",
     "allow-native-p2p-stun-test",

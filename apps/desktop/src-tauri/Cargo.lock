@@ -2140,6 +2140,7 @@ version = "1.0.0"
 dependencies = [
  "auto-launch",
  "futures-util",
+ "httparse",
  "lumen-file-io",
  "lumen-native-transport",
  "rand 0.8.8",
@@ -2154,6 +2155,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
+ "tempfile",
  "tokio",
  "url",
 ]

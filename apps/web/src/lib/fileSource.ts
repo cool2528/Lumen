@@ -19,7 +19,7 @@ export function releaseSource(file: SendFile): void {
 }
 
 // HTML 输入或剪贴板没有可交给 SDK 的路径。仅当文件确实需要走原生通道时，
-// 复用现有的 IPC 分块写入，一次暂存供同一房间内的多个原生接收方共享。
+// 一次暂存供同一房间内的多个原生接收方共享。优先让系统直接流式读取 Blob。
 export async function nativeToken(file: SendFile): Promise<string> {
   if ('token' in file) return file.token;
   const existing = staged.get(file);
@@ -27,6 +27,11 @@ export async function nativeToken(file: SendFile): Promise<string> {
   const desktop = window.lumenDesktop!;
   const controller = new AbortController();
   const pending = (async () => {
+    if (file.size >= 512 * 1024 && desktop.transport?.upload) {
+      const source = await desktop.transport.upload(file, controller.signal);
+      if (source) return source.token;
+      controller.signal.throwIfAborted();
+    }
     const result = await desktop.receiveStart({ id: 'source-' + randomId(20), size: file.size });
     const token = typeof result === 'string' ? result : result.token;
     try {

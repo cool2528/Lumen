@@ -25,6 +25,7 @@ fn main() {
             "native_pick",
             "native_read",
             "native_stage",
+            "native_upload",
             "open_saved",
             "native_p2p_status",
             "native_p2p_stun_test",

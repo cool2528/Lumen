@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-upload"
+description = "Enables the native_upload command without any pre-configured scope."
+commands.allow = ["native_upload"]
+
+[[permission]]
+identifier = "deny-native-upload"
+description = "Denies the native_upload command without any pre-configured scope."
+commands.deny = ["native_upload"]

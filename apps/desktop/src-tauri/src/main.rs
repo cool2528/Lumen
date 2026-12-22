@@ -2050,6 +2050,8 @@ fn main() {
             native_bridge::native_read,
             #[cfg(feature = "native-transport")]
             native_bridge::native_stage,
+            #[cfg(feature = "native-transport")]
+            native_bridge::upload::native_upload,
         ])
         .on_window_event(|window, event| {
             #[cfg(feature = "native-transport")]

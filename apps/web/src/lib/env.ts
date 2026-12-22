@@ -1,5 +1,5 @@
 /** 运行时环境与端点推导 —— 本地服务端与 Cloudflare 版共用同一套逻辑 */
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -61,6 +61,17 @@ function installTauriShim(): void {
       pick: () => call('native_pick'),
       read: (token: string, offset: number, length: number) => call('native_read', { token, offset, length }),
       stage: (token: string) => call('native_stage', { token }),
+      upload: (file: File, signal: AbortSignal) => {
+        const endpoint = new Channel<string>();
+        endpoint.onmessage = url => {
+          // slice 去除 MIME 类型，使用无需预检的单次 POST。命令在完整落盘后才返回令牌。
+          void fetch(url, { method: 'POST', body: file.slice(), credentials: 'omit',
+            redirect: 'error', referrerPolicy: 'no-referrer', signal }).catch(() => {
+            // 断开和写入错误由同一条原生命令返回。
+          });
+        };
+        return call('native_upload', { size: file.size, endpoint });
+      },
     } : undefined,
     pickDownloadDir: () => call<string | null>('pick_download_dir'),
     openSaved: (path: string, kind: string) => call('open_saved', { path, kind }),

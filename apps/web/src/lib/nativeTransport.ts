@@ -45,6 +45,7 @@ export interface NativeBridge {
   pick(): Promise<FileToken[]>;
   read(token: string, offset: number, length: number): Promise<ArrayBuffer>;
   stage(token: string): Promise<FileToken>;
+  upload?(file: File, signal: AbortSignal): Promise<FileToken | null>;
 }
 
 type Hooks = RtcHooks & {
@@ -476,10 +477,10 @@ export class NativeTransport {
       const meta = { id, name: file.name.slice(0, 180), size: file.size, mime: file.type || 'application/octet-stream' };
       diagnostic('transfer.start', { peer: link.peer, engine: link.engine, transfer: id, direction: 'out', bytes: file.size });
       this.command(link, { op: 'send', token, meta, attempt });
-    }).catch(() => {
+    }).catch(error => {
       if (link.current !== task) return;
       link.current = undefined;
-      task.error(reasonText('source'));
+      task.error(String(error).includes('磁盘空间') ? '本机暂存文件失败，请检查磁盘空间' : reasonText('source'));
       this.pump(link);
     });
   }

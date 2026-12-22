@@ -9,6 +9,8 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+pub(super) mod upload;
+
 #[derive(Default)]
 pub(super) struct Room(Mutex<Option<Arc<Transport>>>);
 

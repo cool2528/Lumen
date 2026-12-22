@@ -218,7 +218,24 @@ test('原生 WebRTC 接收方就绪后固定协议，聚合进度只计算每人
   assert.equal(delivery.directOnly, false);
 });
 
-test('原生多路发送共享一次暂存，取消后停止写入并丢弃半成品', async t => {
+test('大 Blob 多路发送只暂存一次，取消与令牌返回同时发生仍释放源', async t => {
+  const previous = globalThis.window;
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  const file = new File([new Uint8Array(512 * 1024)], 'paste.bin');
+  const calls = [];
+  let signal;
+  globalThis.window = { lumenDesktop: { transport: {
+    upload: async (blob, abort) => { assert.equal(blob, file); signal = abort; calls.push('upload'); return { token: 'staged' }; },
+    command: async action => calls.push(action),
+  } } };
+  const result = Promise.all([nativeToken(file), nativeToken(file)]);
+  releaseSource(file);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(await result, ['staged', 'staged']);
+  assert.deepEqual(calls, ['upload', { op: 'release', token: 'staged' }]);
+});
+
+test('回环不可用时复用分块暂存，取消后停止写入并丢弃半成品', async t => {
   const previous = globalThis.window;
   t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
   const file = new File([new Uint8Array(3 * 1024 * 1024)], 'clip.bin');
@@ -227,7 +244,7 @@ test('原生多路发送共享一次暂存，取消后停止写入并丢弃半�
     receiveStart: async () => { calls.push('start'); return { token: 'writing' }; },
     receiveWrite: async () => { calls.push('write'); releaseSource(file); },
     receiveDiscard: async token => { calls.push('discard-' + token); },
-    transport: {},
+    transport: { upload: async () => null },
   } };
   const results = await Promise.allSettled([nativeToken(file), nativeToken(file)]);
   for (const result of results) assert.equal(result.reason.name, 'AbortError');
