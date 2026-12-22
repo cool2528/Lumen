@@ -332,6 +332,7 @@ wss.on('connection', (ws: WebSocket) => {
           joinedAt: Date.now(),
           liveFiles: incoming.liveFiles,
           nativeFiles: incoming.nativeFiles,
+          receiveLimit: incoming.receiveLimit,
         };
         const ok = hub.join(ws, room, peer);
         if (!ok) {

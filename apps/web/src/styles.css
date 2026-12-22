@@ -1725,6 +1725,7 @@ button.link-row-main:hover .link-name { color: var(--accent); }
 .attach-meta { justify-content: space-between; }
 .attach-meta strong { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-meta span { flex: none; }
+.attach-limit { grid-column: 1 / -1; color: var(--text-2); background: var(--hover); border-radius: 10px; padding: 10px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .attach-option { flex-wrap: wrap; gap: 0; }
 .attach-option .link-btn { padding-left: 4px; }
 .attach-chips { max-height: 108px; overflow-y: auto; }

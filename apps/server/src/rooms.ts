@@ -9,6 +9,7 @@
 import type { WebSocket } from 'ws';
 import {
   MAX_TEXT,
+  validReceiveLimit,
   decodeLiveFrame,
   encodeLiveFrame,
   isDataUrl,
@@ -87,6 +88,7 @@ export class RoomHub {
       joinedAt: Date.now(),
       liveFiles: this.tailnet && incoming.liveFiles === true && isLivePeerId(id) ? true : undefined,
       nativeFiles: !this.tailnet && incoming.nativeFiles === 1 ? 1 : undefined,
+      receiveLimit: validReceiveLimit(incoming.receiveLimit),
     };
 
     const conn: Conn = { ws, peer, room: roomCode, alive: true };

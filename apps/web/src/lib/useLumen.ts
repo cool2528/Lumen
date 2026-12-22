@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   INLINE_LIMIT,
+  BROWSER_RECEIVE_LIMIT,
   MAX_TEXT,
   P2P_TIMEOUT,
   colorFromId,
@@ -248,7 +249,7 @@ export function useLumen() {
         },
       };
     }
-    if (meta.size > 200 * 1024 * 1024) {
+    if (meta.size > BROWSER_RECEIVE_LIMIT) {
       throw new Error('浏览器接收文件上限为 200 MiB，请使用新版桌面端接收更大的文件');
     }
     const chunks: BlobPart[] = [];
@@ -623,6 +624,7 @@ export function useLumen() {
         name: (nickname || '我').slice(0, 32),
         color: colorFromId(id),
         platform: detectPlatform(),
+        receiveLimit: IS_DESKTOP_APP && window.lumenDesktop?.receiveStart ? undefined : BROWSER_RECEIVE_LIMIT,
         liveFiles: true,
         joinedAt: Date.now(),
       };

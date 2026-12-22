@@ -59,6 +59,9 @@ export default function Composer({
   const canStore = alone && !tailnet && staged.every(file => file.size <= MAX_STORAGE_RELAY);
   const canPost = !alone && !tailnet && staged.length === 1 && staged[0].size <= INLINE_LIMIT && isImageMime(staged[0].type);
   const recipientNames = recipients.map(peer => peer.name).join('、');
+  const largest = staged.reduce((size, file) => Math.max(size, file.size), 0);
+  const limited = recipients.filter(peer => peer.receiveLimit != null && largest > peer.receiveLimit);
+  const blocked = !alone && limited.length === recipients.length;
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef<HTMLInputElement>(null);
@@ -123,7 +126,7 @@ export default function Composer({
   };
 
   const sendStaged = async (mode: 'p2p' | 'relay' | 'inline' = 'p2p') => {
-    if (!online || busy || !staged.length) return;
+    if (!online || busy || !staged.length || (mode === 'p2p' && blocked)) return;
     if (mode === 'p2p' && alone) {
       if (locked) onFileError('请先解锁房间，再邀请另一台设备。');
       else onInvite();
@@ -143,7 +146,7 @@ export default function Composer({
   };
 
   const submit = () => {
-    if (!online || (busy && staged.length)) return;
+    if (!online || ((busy || blocked) && staged.length)) return;
     if (staged.length && alone) {
       void sendStaged();
       return;
@@ -196,6 +199,10 @@ export default function Composer({
               : `发给${recipients.length > 1 ? ' ' + recipients.length + ' 人' : ''} · ${recipientNames}`}</strong>
             <span>{staged.length} 个文件 · {formatBytes(totalBytes)}</span>
           </div>
+          {limited.length > 0 && <div className="attach-limit" role="alert">
+            {limited.map(peer => `${peer.name}（上限 ${formatBytes(peer.receiveLimit!)}）`).join('、')} 无法接收较大的附件。
+            {blocked ? '请移除超出上限的文件，或让对方用桌面端重新加入。' : '继续发送时，部分成员可能无法收到大文件。'}
+          </div>}
           <div className="attach-chips">
             {staged.map((f, i) => (
               <span className="attach-chip" key={`${f.name}-${f.lastModified}-${i}`}>
@@ -222,7 +229,7 @@ export default function Composer({
               staged.forEach(releaseSource);
               setStaged([]);
             }} disabled={busy}>清空</button>
-            <button type="button" className="btn primary attach-send" onClick={() => void sendStaged()} disabled={!online || busy}>
+            <button type="button" className="btn primary attach-send" onClick={() => void sendStaged()} disabled={!online || busy || blocked}>
               {alone ? '邀请对方加入' : text.trim() ? '仅发附件' : `发送 (${staged.length})`}
             </button>
           </div>
@@ -315,7 +322,7 @@ export default function Composer({
         <button
           className={`send-btn ${text.trim() || staged.length ? 'active' : ''}`}
           onClick={submit}
-          disabled={!online || (busy && !!staged.length) || (!text.trim() && (!staged.length || alone))}
+          disabled={!online || ((busy || blocked) && !!staged.length) || (!text.trim() && (!staged.length || alone))}
           title="发送"
           aria-label="发送"
         >

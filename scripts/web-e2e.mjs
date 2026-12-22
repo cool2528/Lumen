@@ -353,6 +353,13 @@ try {
   await shared.getByText('作为聊天图片发送', { exact: false }).click();
   await shareReceiver.locator('.bubble.image img').waitFor();
   check('明确选择聊天图片后才内嵌', await shared.evaluate(() => window.chatFrames[1].file.mode === 'inline'));
+  const oversize = path.join(dataDir, 'oversize.bin');
+  fs.writeFileSync(oversize, '');
+  fs.truncateSync(oversize, 200 * 1024 * 1024 + 1);
+  await shared.locator('input[type=file][multiple]').setInputFiles(oversize);
+  await shared.locator('.attach-limit').waitFor({ timeout: 3000 });
+  check('发送前说明接收上限，保留超限文件且不尝试发送', await shared.locator('.attach-send').isDisabled()
+    && (await shared.locator('.attach-limit').textContent()).includes('小林') && await shared.evaluate(() => window.chatFrames.length) === 2);
   await shared.close();
   await shareReceiver.close();
 

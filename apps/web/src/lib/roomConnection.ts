@@ -1,4 +1,4 @@
-import type { ServerMsg } from '@lumen/shared';
+import { HEARTBEAT, type ServerMsg } from '@lumen/shared';
 import { diagnostic } from './diagnostics';
 
 type RoomEvents = {
@@ -95,7 +95,7 @@ export class RoomConnection {
   private schedulePing() {
     window.clearTimeout(this.deadline);
     window.clearTimeout(this.heartbeat);
-    this.heartbeat = window.setTimeout(() => this.ping(), 20_000);
+    this.heartbeat = window.setTimeout(() => this.ping(), HEARTBEAT);
   }
 
   private ping() {

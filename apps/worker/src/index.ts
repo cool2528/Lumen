@@ -11,6 +11,7 @@
  */
 import {
   MAX_TEXT,
+  validReceiveLimit,
   colorFromId,
   decodeLiveFrame,
   encodeLiveFrame,
@@ -427,6 +428,7 @@ export class ChatRoom implements DurableObject {
       joinedAt: Date.now(),
       liveFiles: incoming?.liveFiles === true && isLivePeerId(id) ? true : undefined,
       nativeFiles: incoming?.nativeFiles === 1 ? 1 : undefined,
+      receiveLimit: validReceiveLimit(incoming?.receiveLimit),
     };
     const history = await this.history();
     if (ws.readyState !== WebSocket.OPEN) return;

@@ -11,13 +11,20 @@ export { LIVE_CHUNK_SIZE, decodeLiveFrame, encodeLiveFrame, isLivePeerId } from 
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
 
-/** 小于该体积的文件/图片直接 base64 内嵌进聊天消息，零额外请求 */
+/** 用户明确选择在聊天中内嵌图片时的大小上限 */
 export const INLINE_LIMIT = 512 * 1024; // 512 KB
+
+/** 没有桌面落盘能力的接收端使用内存组装文件。 */
+export const BROWSER_RECEIVE_LIMIT = 200 * 1024 * 1024;
+
+export function validReceiveLimit(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
 
 /** WebRTC DataChannel 分片大小（16 KB 在大多数 MTU 下表现最优） */
 export const CHUNK_SIZE = 16 * 1024;
 
-/** P2P 建链超时，超时后回退到服务端中转 */
+/** P2P 建链超时，其他传输方式由用户选择 */
 export const P2P_TIMEOUT = 12_000;
 
 /** 中转文件默认有效期（毫秒） */
@@ -62,6 +69,8 @@ export type Peer = {
   liveFiles?: true;
   /** 仅声明可尝试通过外部信令配对，传输前仍需两端核对安全码。 */
   nativeFiles?: 1;
+  /** 仅用于发送前提示。未声明时由接收方按原有协议校验。 */
+  receiveLimit?: number;
   joinedAt: number;
 };
 

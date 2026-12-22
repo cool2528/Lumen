@@ -1,5 +1,6 @@
 /** 小文件中转通道：本地服务或 Cloudflare KV。 */
 import { fileUrl, ORIGIN } from './env';
+import { BROWSER_RECEIVE_LIMIT } from '@lumen/shared';
 
 export type UploadResult = {
   id: string;
@@ -63,7 +64,7 @@ export function uploadFile(
 
 /** 浏览器端先读取中转文件并显示进度，再交给系统保存。 */
 export async function downloadFile(path: string, name: string, size: number, onProgress?: (received: number, total: number) => void): Promise<void> {
-  if (size > 200 * 1024 * 1024) throw new Error('浏览器端下载上限为 200 MiB，请使用桌面端下载');
+  if (size > BROWSER_RECEIVE_LIMIT) throw new Error('浏览器端下载上限为 200 MiB，请使用桌面端下载');
   let response: Response;
   try {
     response = await fetch(fileUrl(path), { cache: 'no-store' });
