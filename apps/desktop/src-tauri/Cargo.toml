@@ -9,7 +9,11 @@ rust-version = "1.77"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+native-transport = ["dep:lumen-native-transport"]
+
 [dependencies]
+lumen-native-transport = { path = "../native-transport", optional = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"

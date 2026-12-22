@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-read"
+description = "Enables the native_read command without any pre-configured scope."
+commands.allow = ["native_read"]
+
+[[permission]]
+identifier = "deny-native-read"
+description = "Denies the native_read command without any pre-configured scope."
+commands.deny = ["native_read"]

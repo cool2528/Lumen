@@ -33,6 +33,9 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::AsyncWriteExt;
 
+#[cfg(feature = "native-transport")]
+mod native_bridge;
+
 const DEFAULT_CLOUD_URL: &str = "https://glmd.de5.net";
 const AUTO_UDP_MIN: u16 = 48328;
 const AUTO_UDP_MAX: u16 = 48583;
@@ -53,6 +56,10 @@ struct ConnectionSettings {
     auto_save: bool,
     #[serde(default)]
     download_dir: String,
+    #[serde(default)]
+    native_rtc: bool,
+    #[serde(default)]
+    native_quic: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -66,6 +73,8 @@ struct ConnectionSettingsInput {
     auto_map_ports: Option<bool>,
     auto_save: Option<bool>,
     download_dir: Option<String>,
+    native_rtc: Option<bool>,
+    native_quic: Option<bool>,
 }
 
 fn sanitize_download_name(name: &str) -> String {
@@ -782,6 +791,8 @@ fn read_connection(settings_path: &Path) -> ConnectionSettings {
         auto_map_ports: true,
         auto_save: false,
         download_dir: String::new(),
+        native_rtc: false,
+        native_quic: false,
     };
     if let Ok(text) = std::fs::read_to_string(settings_path) {
         if let Ok(saved) = serde_json::from_str::<ConnectionSettings>(&text) {
@@ -829,6 +840,9 @@ fn connection_info(app: &AppHandle, shared: &Shared) -> Value {
         "forwardedPorts": s.forwarded_ports,
         "autoMapPorts": s.auto_map_ports,
         "autoSave": s.auto_save,
+        "nativeTransport": cfg!(feature = "native-transport"),
+        "nativeRtc": cfg!(feature = "native-transport") && s.native_rtc,
+        "nativeQuic": cfg!(feature = "native-transport") && s.native_quic,
         "downloadDir": s.download_dir,
         "defaultDownloadDir": default_download_dir,
         "webrtcUdpRange": { "min": min, "max": max },
@@ -1090,6 +1104,8 @@ async fn set_connection(app: AppHandle, shared: State<'_, Shared>, settings: Con
         forwarded_ports: settings.forwarded_ports.clone().unwrap_or_default(),
         auto_map_ports: settings.auto_map_ports.unwrap_or(true),
         auto_save: settings.auto_save.unwrap_or(prev_settings.auto_save),
+        native_rtc: settings.native_rtc.unwrap_or(prev_settings.native_rtc),
+        native_quic: settings.native_quic.unwrap_or(prev_settings.native_quic),
         download_dir: settings
             .download_dir
             .clone()
@@ -1979,8 +1995,22 @@ fn main() {
             native_p2p_manual_start,
             native_p2p_manual_submit,
             native_p2p_manual_cancel,
+            #[cfg(feature = "native-transport")]
+            native_bridge::native_room,
+            #[cfg(feature = "native-transport")]
+            native_bridge::native_transport,
+            #[cfg(feature = "native-transport")]
+            native_bridge::native_pick,
+            #[cfg(feature = "native-transport")]
+            native_bridge::native_read,
+            #[cfg(feature = "native-transport")]
+            native_bridge::native_stage,
         ])
         .on_window_event(|window, event| {
+            #[cfg(feature = "native-transport")]
+            if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                native_bridge::files_dropped(window.app_handle(), paths);
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if !cfg!(debug_assertions) {
                     api.prevent_close();
@@ -2013,6 +2043,8 @@ fn main() {
                 incoming_session_dir: incoming_root.join(&session_dir_name),
             };
             app.manage(shared.clone());
+            #[cfg(feature = "native-transport")]
+            app.manage(native_bridge::Room::default());
             let _ = std::fs::create_dir_all(&app_data);
 
             // Windows：WebView2 在创建环境时读取该环境变量，自定义/直连代理在浏览器层生效（需重启应用切换）
@@ -2108,6 +2140,8 @@ fn main() {
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(shared) = app_handle.try_state::<Shared>() {
                     stop_native_session(&shared);
+                    #[cfg(feature = "native-transport")]
+                    app_handle.state::<native_bridge::Room>().shutdown();
                     if let Some(mut child) = shared.child.lock().unwrap().take() {
                         let _ = child.kill();
                         let _ = child.wait();

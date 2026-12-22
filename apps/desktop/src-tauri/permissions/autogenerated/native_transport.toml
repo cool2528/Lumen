@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-transport"
+description = "Enables the native_transport command without any pre-configured scope."
+commands.allow = ["native_transport"]
+
+[[permission]]
+identifier = "deny-native-transport"
+description = "Denies the native_transport command without any pre-configured scope."
+commands.deny = ["native_transport"]
