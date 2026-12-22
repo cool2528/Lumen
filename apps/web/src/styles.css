@@ -1334,6 +1334,11 @@ button.status-pill:hover { filter: brightness(1.15); }
 }
 .sheet-actions .btn { flex: 1; }
 .pair-mask { z-index: 500; }
+.device-list { margin-top: 14px; }
+.device-list .link-btn { flex: none; }
+.device-list .set-switch-row > span { overflow-wrap: anywhere; }
+.pair-remember { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 12px 0 4px; }
+.pair-remember input { accent-color: var(--accent); }
 .pair-sas {
   padding: 18px 0;
   font-size: 36px;

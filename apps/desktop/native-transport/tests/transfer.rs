@@ -1,6 +1,11 @@
-use lumen_native_transport::{Config, Host, Transport};
+use lumen_native_transport::{Config, Devices, Host, Transport};
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{mpsc, Arc},
+    time::Duration,
+};
 
 struct Pair {
     peers: [Transport; 2],
@@ -11,22 +16,29 @@ struct Pair {
 
 impl Pair {
     fn new() -> Self {
+        Self::with_devices(Default::default())
+    }
+
+    fn with_devices(devices: [Arc<Devices>; 2]) -> Self {
         let (tx, events) = mpsc::channel();
         let root = std::env::temp_dir().join(format!("lumen-测试-{:016x}", rand::random::<u64>()));
         let peers = [0, 1].map(|side| {
             let tx = tx.clone();
-            Transport::new(Host {
-                config: Config {
-                    root: root.join(side.to_string()),
-                    stun: vec![],
-                    bind_address: Some("127.0.0.1".into()),
-                    ports: None,
+            Transport::with_devices(
+                Host {
+                    config: Config {
+                        root: root.join(side.to_string()),
+                        stun: vec![],
+                        bind_address: Some("127.0.0.1".into()),
+                        ports: None,
+                    },
+                    emit: Box::new(move |event| tx.send((side, event)).unwrap()),
+                    register: Box::new(|_, path, size| {
+                        assert_eq!(path.metadata().unwrap().len(), size)
+                    }),
                 },
-                emit: Box::new(move |event| tx.send((side, event)).unwrap()),
-                register: Box::new(|_, path, size| {
-                    assert_eq!(path.metadata().unwrap().len(), size)
-                }),
-            })
+                devices[side].clone(),
+            )
         });
         Self {
             peers,
@@ -64,6 +76,10 @@ impl Pair {
     }
 
     fn connect(&mut self, engine: &str) {
+        self.pair(engine, false, [false; 2]);
+    }
+
+    fn pair(&mut self, engine: &str, remember: bool, trusted: [bool; 2]) {
         self.session = format!("{:016x}", rand::random::<u64>());
         for side in [0, 1] {
             self.command(
@@ -77,11 +93,19 @@ impl Pair {
             let (side, event) = self.next();
             match event["kind"].as_str().unwrap() {
                 "pair" => {
+                    assert_eq!(event["fingerprint"].as_str().unwrap().len(), 64);
+                    assert_eq!(event["trustedName"].is_string(), trusted[side]);
                     codes[side] = event["sas"].clone();
                     if codes.iter().all(|sas| sas.is_string()) {
                         assert!(codes[0] == codes[1]);
                         for i in [0, 1] {
-                            self.command(i, json!({"op":"confirm","accept":true}));
+                            if !trusted[i] {
+                                self.command(
+                                    i,
+                                    json!({"op":"confirm","accept":true,
+                                    "remember":remember.then_some("工作电脑")}),
+                                );
+                            }
                         }
                     }
                 }
@@ -287,5 +311,24 @@ fn real_transports() {
         }
         pair.close();
     }
+    // Re-enter the room with the same process identities. Trust must follow
+    // the authenticated public key, even when the name and scope are reused.
+    let devices: [Arc<Devices>; 2] = Default::default();
+    let mut first = Pair::with_devices(devices.clone());
+    first.pair("quic", true, [false; 2]);
+    first.close();
+    let saved = &devices[0].list()[0];
+    assert_eq!(saved.name, "工作电脑");
+    let mut again = Pair::with_devices(devices.clone());
+    again.pair("quic", false, [true; 2]);
+    again.close();
+    devices[1].forget(&devices[1].list()[0].fingerprint);
+    again.pair("quic", false, [true, false]);
+    again.close();
+    let mut replaced = Pair::with_devices([devices[0].clone(), Arc::default()]);
+    replaced.pair("quic", false, [false; 2]);
+    replaced.close();
+    devices[0].forget(&saved.fingerprint);
+    assert!(devices[0].list().is_empty());
     pair.peers[0].shutdown();
 }

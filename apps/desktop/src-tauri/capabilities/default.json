@@ -25,6 +25,7 @@
     "allow-receive-save",
     "allow-pick-download-dir",
     "allow-native-room",
+    "allow-native-devices",
     "allow-native-transport",
     "allow-native-pick",
     "allow-native-read",

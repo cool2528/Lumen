@@ -7,7 +7,7 @@ mod rtc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     net::{SocketAddr, ToSocketAddrs},
@@ -32,6 +32,38 @@ pub struct Host {
     pub config: Config,
     pub emit: Box<dyn Fn(Value) + Send + Sync>,
     pub register: Box<dyn Fn(String, PathBuf, u64) + Send + Sync>,
+}
+
+/// Shared by this desktop process only. The WebView can list or forget
+/// verified devices, but never supply a public key to trust.
+#[derive(Default)]
+pub struct Devices {
+    identity: OnceLock<Result<ffi::Identity, &'static str>>,
+    trusted: Mutex<BTreeMap<String, String>>,
+}
+
+#[derive(Serialize)]
+pub struct TrustedDevice {
+    pub fingerprint: String,
+    pub name: String,
+}
+
+impl Devices {
+    pub fn list(&self) -> Vec<TrustedDevice> {
+        self.trusted
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(fingerprint, name)| TrustedDevice {
+                fingerprint: fingerprint.clone(),
+                name: name.clone(),
+            })
+            .collect()
+    }
+
+    pub fn forget(&self, fingerprint: &str) {
+        self.trusted.lock().unwrap().remove(fingerprint);
+    }
 }
 
 #[derive(Deserialize)]
@@ -93,6 +125,7 @@ pub enum Action {
     Confirm {
         session: String,
         accept: bool,
+        remember: Option<String>,
     },
     Send {
         session: String,
@@ -216,12 +249,19 @@ enum Message {
     Stop,
 }
 
+struct Decision {
+    accepted: bool,
+    remember: Option<String>,
+}
+
 struct Bus {
     folder: PathBuf,
     tx: SyncSender<Message>,
     stopping: AtomicBool,
     overloaded: AtomicBool,
-    decision: Mutex<Option<bool>>,
+    devices: Arc<Devices>,
+    fingerprint: OnceLock<String>,
+    decision: Mutex<Option<Decision>>,
     confirm: Condvar,
     cancelled: Mutex<HashSet<String>>,
 }
@@ -234,8 +274,11 @@ impl Bus {
         }
     }
 
-    fn decide(&self, accept: bool) {
-        *self.decision.lock().unwrap() = Some(accept);
+    fn decide(&self, accepted: bool, remember: Option<String>) {
+        self.decision
+            .lock()
+            .unwrap()
+            .get_or_insert(Decision { accepted, remember });
         self.confirm.notify_one();
     }
 
@@ -307,7 +350,7 @@ struct Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.bus.stopping.store(true, Ordering::Release);
-        self.bus.decide(false);
+        self.bus.decide(false, None);
         self.bus.post(Message::Stop);
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -317,6 +360,7 @@ impl Drop for Worker {
 
 pub struct Transport {
     host: Arc<Host>,
+    devices: Arc<Devices>,
     partials: PathBuf,
     peers: Mutex<HashMap<String, Worker>>,
     sources: Mutex<HashMap<String, Arc<Source>>>,
@@ -325,7 +369,12 @@ pub struct Transport {
 
 impl Transport {
     pub fn new(host: Host) -> Self {
+        Self::with_devices(host, Arc::new(Devices::default()))
+    }
+
+    pub fn with_devices(host: Host, devices: Arc<Devices>) -> Self {
         Self {
+            devices,
             partials: host.config.root.join(format!("partial-{}", random_token())),
             host: Arc::new(host),
             peers: Mutex::new(HashMap::new()),
@@ -422,6 +471,8 @@ impl Transport {
                     tx,
                     stopping: AtomicBool::new(false),
                     overloaded: AtomicBool::new(false),
+                    devices: self.devices.clone(),
+                    fingerprint: OnceLock::new(),
                     decision: Mutex::new(None),
                     confirm: Condvar::new(),
                     cancelled: Mutex::new(HashSet::new()),
@@ -463,7 +514,14 @@ impl Transport {
                 self.sources.lock().unwrap().remove(&token);
             }
             Action::Signal { session, data } => self.bus(&session)?.post(Message::Signal(data)),
-            Action::Confirm { session, accept } => self.bus(&session)?.decide(accept),
+            Action::Confirm {
+                session,
+                accept,
+                remember,
+            } => {
+                let label = remember.filter(|s| accept && !s.is_empty() && s.len() <= 160);
+                self.bus(&session)?.decide(accept, label);
+            }
             Action::Pause {
                 session,
                 id,

@@ -22,7 +22,8 @@ export type NativeSignal = {
   op: 'request' | 'open' | 'signal' | 'reject' | 'close';
   data?: QuicData;
 };
-export type PairRequest = { peer: string; session: string; sas: string };
+export type TrustedDevice = { name: string; fingerprint: string };
+export type PairRequest = { peer: string; session: string; sas: string; fingerprint?: string; trustedName?: string };
 type NativeEvent = { session: string } & (
   | IceStats
   | { kind: 'quic-stats'; rttMs: number; bytesSent: number; bytesReceived: number }
@@ -31,7 +32,7 @@ type NativeEvent = { session: string } & (
   | { kind: 'pause'; id: string; paused: boolean }
   | { kind: 'state'; state: 'open'; elapsedMs: number }
   | { kind: 'signal'; data: RtcSignal | QuicData }
-  | { kind: 'pair'; sas: string }
+  | { kind: 'pair'; sas: string; fingerprint: string; trustedName?: string }
   | { kind: 'error'; reason: string }
   | { kind: 'incoming'; meta: IncomingMeta; offset: number }
   | { kind: 'progress'; direction: 'in' | 'out'; id: string; bytes: number; total: number }
@@ -41,6 +42,7 @@ type NativeEvent = { session: string } & (
 );
 export interface NativeBridge {
   room(enabled: boolean): Promise<void>;
+  devices?(forget?: string): Promise<TrustedDevice[]>;
   command(action: Record<string, unknown>): Promise<void>;
   listen(callback: (event: NativeEvent) => void): Promise<() => void>;
   listenFiles(callback: (files: FileToken[] | { error: string }) => void): Promise<() => void>;
@@ -69,6 +71,7 @@ class Link {
   readonly ready = new Promise<Result>(resolve => { this.resolve = resolve; });
   commands = Promise.resolve();
   timer?: number;
+  trustTimer?: number;
   generation?: string;
   ports?: ReturnType<typeof rtcPorts>;
   port?: number;
@@ -247,15 +250,24 @@ export class NativeTransport {
         if (link.open && !link.turn && !this.isOpen(peer, 'quic')) this.detail(link);
         break;
       }
-      case 'pair':
+      case 'pair': {
         link.authenticating = true;
         window.clearTimeout(link.timer);
         link.timer = window.setTimeout(() => this.close(link, 'timeout', true), 125_000);
-        this.hooks.onPair({ peer, session: link.session, sas: event.sas });
+        const show = () => this.hooks.onPair({ peer, session: link.session, sas: event.sas,
+          fingerprint: event.fingerprint, trustedName: event.trustedName });
+        // 如果只有本端记住了设备，仍需给对方查看本次安全码。
+        if (event.trustedName) link.trustTimer = window.setTimeout(show, 900);
+        else show();
         break;
+      }
       case 'state':
         if (event.state !== 'open' || link.open) break;
         window.clearTimeout(link.timer);
+        if (link.trustTimer) {
+          window.clearTimeout(link.trustTimer);
+          this.hooks.onPair({ peer, session: link.session, sas: '' });
+        }
         link.open = true;
         if (!link.ports?.announced) link.ports?.release();
         link.resolve('open');
@@ -424,12 +436,12 @@ export class NativeTransport {
     }
   }
 
-  confirm(session: string, accept: boolean): void {
+  confirm(session: string, accept: boolean, remember?: string): void {
     const link = this.sessions.get(session);
     if (!link || link.engine !== 'quic') return;
     if (!accept) return this.close(link, 'rejected', true);
     this.hooks.onPair({ peer: link.peer, session, sas: '' });
-    this.command(link, { op: 'confirm', accept });
+    this.command(link, { op: 'confirm', accept, remember });
   }
 
   private createTurn(peer: string, turn: Turn, server?: TurnServer): Link {
@@ -542,6 +554,7 @@ export class NativeTransport {
       this.hooks.onTurnState?.(link.turn.session, peer, false);
     } else this.links[engine].delete(peer);
     window.clearTimeout(link.timer);
+    window.clearTimeout(link.trustTimer);
     link.ports?.release();
     const denied = link.authenticating || ['authentication', 'rejected', 'cancelled'].includes(reason);
     if (engine === 'quic') {

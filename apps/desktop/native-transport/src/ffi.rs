@@ -97,7 +97,9 @@ extern "C" {
     fn np2p_rtc_send(peer: Handle, data: *const u8, size: usize, binary: c_int) -> c_int;
     fn np2p_rtc_destroy(peer: Handle);
     fn np2p_rtc_cleanup();
-    fn np2p_external_create(config: &ExternalConfig) -> Handle;
+    fn np2p_identity_create() -> Handle;
+    fn np2p_identity_destroy(identity: Handle);
+    fn np2p_external_create_with_identity(config: &ExternalConfig, identity: Handle) -> Handle;
     fn np2p_identity_public_key(engine: Handle, key: *mut u8) -> c_int;
     fn np2p_external_start(engine: Handle, key: *const u8) -> c_int;
     fn np2p_external_submit(engine: Handle, frame: *const u8, size: usize) -> c_int;
@@ -305,7 +307,7 @@ impl Drop for Rtc<'_> {
 
 pub enum QuicEvent {
     Frame(Vec<u8>),
-    Pair(String),
+    Pair(String, Option<String>),
     State(String),
     Error(c_int),
     Offer(u64, String, u64, u64),
@@ -323,8 +325,22 @@ extern "C" fn quic_frame(user: User, data: *const u8, size: usize) {
 }
 extern "C" fn quic_confirm(user: User, sas: Str) -> c_int {
     let bus = unsafe { &*user };
+    // Only here has Session verified the signature against the pinned key.
+    // A key received over the room WebSocket alone never authorizes a peer.
+    let fingerprint = bus.fingerprint.get().unwrap();
+    let trusted = bus
+        .devices
+        .trusted
+        .lock()
+        .unwrap()
+        .get(fingerprint)
+        .cloned();
+    let known = trusted.is_some();
     let sas = unsafe { CStr::from_ptr(sas) }.to_string_lossy();
-    bus.post(Message::Quic(QuicEvent::Pair(sas.into_owned())));
+    bus.post(Message::Quic(QuicEvent::Pair(sas.into_owned(), trusted)));
+    if known {
+        return (!bus.stopping.load(Ordering::Acquire)).into();
+    }
     let (decision, _) = bus
         .confirm
         .wait_timeout_while(
@@ -333,7 +349,7 @@ extern "C" fn quic_confirm(user: User, sas: Str) -> c_int {
             |answer| answer.is_none(),
         )
         .unwrap();
-    (*decision == Some(true) && !bus.stopping.load(Ordering::Acquire)).into()
+    (decision.as_ref().is_some_and(|d| d.accepted) && !bus.stopping.load(Ordering::Acquire)).into()
 }
 extern "C" fn quic_state(user: User, state: Str) {
     let state = unsafe { CStr::from_ptr(state) }
@@ -398,6 +414,29 @@ extern "C" fn check_cancel(ptr: *const c_void) -> c_int {
     check.bus.cancelled(check.id).into()
 }
 
+pub struct Identity(Handle);
+
+// The SDK copies the immutable identity during engine creation. The last
+// Devices reference releases it after every consuming worker has stopped.
+unsafe impl Send for Identity {}
+unsafe impl Sync for Identity {}
+
+impl Identity {
+    fn new() -> Result<Self, &'static str> {
+        let handle = unsafe { np2p_identity_create() };
+        if handle.is_null() {
+            return Err("quic-start");
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for Identity {
+    fn drop(&mut self) {
+        unsafe { np2p_identity_destroy(self.0) }
+    }
+}
+
 pub struct PreparedFile(Handle);
 
 // The SDK handle owns only an immutable manifest. It is independent of the
@@ -454,8 +493,15 @@ impl<'a> Quic<'a> {
             error: quic_failed,
             user: &*session.bus,
         };
+        let identity = session
+            .bus
+            .devices
+            .identity
+            .get_or_init(Identity::new)
+            .as_ref()
+            .map_err(|e| *e)?;
         let mut peer = Self {
-            engine: unsafe { np2p_external_create(&cfg) },
+            engine: unsafe { np2p_external_create_with_identity(&cfg, identity.0) },
             transfer: ptr::null_mut(),
             bus: &session.bus,
         };
@@ -476,7 +522,15 @@ impl<'a> Quic<'a> {
     pub fn signal(&self, signal: Signal) -> Result<(), &'static str> {
         let code = unsafe {
             match signal {
-                Signal::Key { key } => np2p_external_start(self.engine, key.as_ptr()),
+                Signal::Key { key } => {
+                    let mut digest = lumen_file_io::Digest::new();
+                    digest.update(&key);
+                    self.bus
+                        .fingerprint
+                        .set(digest.hex())
+                        .map_err(|_| "quic-signal")?;
+                    np2p_external_start(self.engine, key.as_ptr())
+                }
                 Signal::Frame { frame } => {
                     np2p_external_submit(self.engine, frame.as_ptr(), frame.len())
                 }

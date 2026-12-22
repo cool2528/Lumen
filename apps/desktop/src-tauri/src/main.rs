@@ -2043,6 +2043,8 @@ fn main() {
             #[cfg(feature = "native-transport")]
             native_bridge::native_room,
             #[cfg(feature = "native-transport")]
+            native_bridge::native_devices,
+            #[cfg(feature = "native-transport")]
             native_bridge::native_transport,
             #[cfg(feature = "native-transport")]
             native_bridge::native_pick,
@@ -2092,6 +2094,8 @@ fn main() {
             app.manage(shared.clone());
             #[cfg(feature = "native-transport")]
             app.manage(native_bridge::Room::default());
+            #[cfg(feature = "native-transport")]
+            app.manage(Arc::new(lumen_native_transport::Devices::default()));
             let _ = std::fs::create_dir_all(&app_data);
 
             // Windows：WebView2 在创建环境时读取该环境变量，自定义/直连代理在浏览器层生效（需重启应用切换）

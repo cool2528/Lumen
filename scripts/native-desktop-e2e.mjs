@@ -66,6 +66,7 @@ async function desktop(page, folder, sources) {
     }
     const event = msg.event;
     if (closing) return;
+    if (event.kind === 'pair' && event.trustedName) host.trustedConnections++;
     const engine = engines.get(event.session);
     if (event.kind === 'received') {
       received.push({ id: event.meta.id, engine, file: path.join(folder, 'ready-' + event.token) });
@@ -76,7 +77,7 @@ async function desktop(page, folder, sources) {
     });
   });
   const host = {
-    received, sent, pid: child.pid,
+    received, sent, pid: child.pid, trustedConnections: 0,
     breakNextQuicSend() { failQuicSend = true; },
     async stop() {
       closing = true;
@@ -172,11 +173,12 @@ async function choose(page) {
   await page.locator('.attach-send').click();
 }
 
-async function pair(a, b, agree) {
+async function pair(a, b, agree, remember = false) {
   const prompt = page => page.getByRole('dialog', { name: '核对安全码' });
   await Promise.all([prompt(a).waitFor(), prompt(b).waitFor()]);
   const [left, right] = await Promise.all([a.locator('.pair-sas').textContent(), b.locator('.pair-sas').textContent()]);
   assert.ok(/^\d{6}$/.test(left) && left === right, '安全码不一致');
+  if (remember) await Promise.all([a,b].map(page => prompt(page).getByRole('checkbox', { name: '本次运行期间信任此设备' }).check()));
   if (agree) await Promise.all([a,b].map(page => prompt(page).getByText('安全码一致').click()));
   else await prompt(b).getByRole('button', { name: '拒绝' }).click();
   await Promise.all([prompt(a).waitFor({ state: 'hidden' }), prompt(b).waitFor({ state: 'hidden' })]);
@@ -307,7 +309,7 @@ async function checkDirect() {
   console.log('✓ 配对请求在密钥交换前丢失，超时后走原生 WebRTC 直连');
 
   await choose(a.page);
-  await pair(a.page,b.page,true);
+  await pair(a.page,b.page,true,large);
   if (large) await pauseResume(a.page, [b.page, c.page], '双协议.bin');
   await Promise.all(pages.map(page => fileCard(page,'双协议.bin')));
   const [first] = await a.page.evaluate(() => window.announced);
@@ -333,8 +335,9 @@ async function checkDirect() {
   await failed.locator('.filecard-members li').filter({ hasText: 'zznative02' }).filter({ hasText: '未完成' }).waitFor();
   await verifyBrowser(c.page,sources[2]);
   await failed.getByText('重试直连', { exact:true }).click();
-  await pair(a.page,b.page,true);
+  if (!large) await pair(a.page,b.page,true);
   await Promise.all(pages.map(page => fileCard(page,'retry.bin')));
+  for (const client of [a, b]) assert.equal(client.host.trustedConnections, large ? 1 : 0);
   const cards = await a.page.evaluate(() => window.announced);
   assert.equal(cards.length,2);
   const second = cards[1];
@@ -342,7 +345,8 @@ async function checkDirect() {
   await verifyNative(b.host,sources[2],second.id,'quic');
   assert.match(await (await fileCard(a.page, 'retry.bin')).textContent(), /已送达 2 \/ 2/);
   await a.page.locator('.sidebar .network-metrics summary').filter({ hasText: '直连成功率' }).waitFor();
-  console.log('✓ 单个成员发送失败后重新配对，只补发未完成的成员');
+  console.log(large ? '✓ 双方显式信任后凭已验证的设备身份重连，仅补发未完成的成员'
+    : '✓ 未勾选信任时重新核对安全码，仅补发未完成的成员');
 
   if (large) {
     await choose(a.page);

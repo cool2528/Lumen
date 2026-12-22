@@ -1222,7 +1222,8 @@ export function useLumen() {
     status,
     nativeEnabled,
     pair: pairs[0],
-    confirmPair: (session: string, accept: boolean) => nativeRef.current?.confirm(session, accept),
+    confirmPair: (session: string, accept: boolean, remember?: string) =>
+      nativeRef.current?.confirm(session, accept, remember),
     room,
     me,
     peers,

@@ -32,6 +32,37 @@ type Props = {
   onThemeChange: (theme: Theme) => void;
 };
 
+function PairPrompt({ pair, name, confirm }: {
+  pair: Lumen['pair']; name: string; confirm: Lumen['confirmPair'];
+}) {
+  const [remember, setRemember] = useState(false);
+  const trusted = pair.trustedName;
+  const title = trusted ? '等待对方确认' : '核对安全码';
+  return (
+    <div className="sheet-mask pair-mask">
+      <section className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+        <h2>{title}</h2>
+        <p className="sheet-sub">与 {name} 建立 NativeP2P QUIC 直连</p>
+        <div className="pair-sas" dir="ltr">{pair.sas}</div>
+        <p className="sheet-sub">{trusted
+          ? `已验证可信设备「${trusted}」。如果对方需要核对，请当面或通过电话告知上方数字。`
+          : '请当面或通过电话核对两端的六位数字。数字不同或不认识对方时，请拒绝。'}</p>
+        {!trusted && pair.fingerprint && <>
+          <label className="pair-remember">
+            <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />
+            本次运行期间信任此设备
+          </label>
+          <p className="field-hint">指纹 {pair.fingerprint.slice(0, 16)} · 本次运行内跨房间有效，可在设置中移除。重启后需重新验证。</p>
+        </>}
+        <div className="sheet-actions">
+          <button className="btn ghost" autoFocus onClick={() => confirm(pair.session, false)}>{trusted ? '取消连接' : '拒绝'}</button>
+          {!trusted && <button className="btn primary" onClick={() => confirm(pair.session, true, remember ? name : undefined)}>安全码一致</button>}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, onToggleTheme, onThemeChange }: Props) {
   const [qrOpen, setQrOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -662,18 +693,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       )}
 
       {lumen.pair && (
-        <div className="sheet-mask pair-mask" key={lumen.pair.session}>
-          <section className="sheet" role="dialog" aria-modal="true" aria-label="核对安全码">
-            <h2>核对安全码</h2>
-            <p className="sheet-sub">与 {others.find(p => p.id === lumen.pair.peer)?.name || '对方'} 建立 NativeP2P QUIC 直连</p>
-            <div className="pair-sas" dir="ltr">{lumen.pair.sas}</div>
-            <p className="sheet-sub">请当面或通过电话核对两端的六位数字。两端都确认后才会传输文件。数字不同或不认识对方时，请拒绝。</p>
-            <div className="sheet-actions">
-              <button className="btn ghost" autoFocus onClick={() => lumen.confirmPair(lumen.pair.session, false)}>拒绝</button>
-              <button className="btn primary" onClick={() => lumen.confirmPair(lumen.pair.session, true)}>安全码一致</button>
-            </div>
-          </section>
-        </div>
+        <PairPrompt key={lumen.pair.session} pair={lumen.pair} confirm={lumen.confirmPair}
+          name={others.find(p => p.id === lumen.pair.peer)?.name || '对方'} />
       )}
 
       {dragOver && (

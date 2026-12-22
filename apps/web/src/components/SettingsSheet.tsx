@@ -3,6 +3,7 @@ import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP } from '../lib/env';
 import { getSoundOn, setSoundOn } from '../lib/session';
 import { downloadBrowserDiagnostics } from '../lib/diagnostics';
 import type { ConnectionSettings } from '../lib/useConnectionSettings';
+import type { TrustedDevice } from '../lib/nativeTransport';
 import type { Theme } from '../lib/theme';
 import { IconMoon, IconSun, IconX } from './icons';
 
@@ -28,8 +29,14 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
   const [error, setError] = useState('');
   const [loginItem, setLoginItem] = useState<boolean | null>(null);
   const [loginError, setLoginError] = useState('');
+  const [devices, setDevices] = useState<TrustedDevice[]>([]);
+  const deviceList = window.lumenDesktop?.transport?.devices;
   const showLoginItem = IS_DESKTOP_APP && Boolean(window.lumenDesktop?.loginItemSupported);
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+  useEffect(() => {
+    if (deviceList) void deviceList().then(setDevices).catch(() => setError('读取可信设备失败'));
+  }, [deviceList]);
 
   useEffect(() => {
     if (!showLoginItem) return;
@@ -287,6 +294,22 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                 </span>
               </label>
               <p className="field-hint">仅在普通房间生效。保存后重新入房，TURN 和实时转发仍需手动选择。</p>
+              {deviceList && (
+                <div className="device-list">
+                  <h3>可信设备 · 本次运行</h3>
+                  <p className="field-hint">QUIC 在本次运行中使用同一设备公钥。双方任一应用重启后需重新核对。移除信任在下次连接时生效。</p>
+                  {devices.length === 0 && <span className="field-hint">尚未信任设备</span>}
+                  {devices.map(device => (
+                    <div key={device.fingerprint} className="set-switch-row">
+                      <span>{device.name}<small title={device.fingerprint}>指纹 {device.fingerprint.slice(0, 16)}</small></span>
+                      <button type="button" className="link-btn" aria-label={`移除信任 ${device.name}`}
+                        onClick={() => void deviceList(device.fingerprint).then(setDevices).catch(() => setError('移除信任失败'))}>
+                        移除信任
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 

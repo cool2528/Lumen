@@ -1,6 +1,6 @@
 //! 桌面原生文件桥。WebView 只能提交令牌，源路径来自系统选择器、拖放或已有的暂存句柄。
 use super::{effective_udp_range, random_hex, Incoming, Shared};
-use lumen_native_transport::{Action, Config, Engine, Host, Transport};
+use lumen_native_transport::{Action, Config, Devices, Engine, Host, Transport, TrustedDevice};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -32,10 +32,22 @@ impl Room {
 }
 
 #[tauri::command]
+pub(super) fn native_devices(
+    devices: State<'_, Arc<Devices>>,
+    forget: Option<String>,
+) -> Vec<TrustedDevice> {
+    if let Some(key) = forget {
+        devices.forget(&key);
+    }
+    devices.list()
+}
+
+#[tauri::command]
 pub(super) async fn native_room(
     app: AppHandle,
     shared: State<'_, Shared>,
     room: State<'_, Room>,
+    devices: State<'_, Arc<Devices>>,
     enabled: bool,
 ) -> Result<(), String> {
     let previous = room.0.lock().unwrap().take();
@@ -61,32 +73,35 @@ pub(super) async fn native_room(
         Vec::new()
     };
     let incoming = shared.incoming.clone();
-    let transport = Transport::new(Host {
-        config: Config {
-            root: shared
-                .incoming_session_dir
-                .join(format!("native-{}", random_hex(8))),
-            stun,
-            bind_address: None,
-            ports: Some(effective_udp_range(&settings)),
+    let transport = Transport::with_devices(
+        Host {
+            config: Config {
+                root: shared
+                    .incoming_session_dir
+                    .join(format!("native-{}", random_hex(8))),
+                stun,
+                bind_address: None,
+                ports: Some(effective_udp_range(&settings)),
+            },
+            emit: Box::new(move |event| {
+                let _ = app.emit_to("main", "lumen:transport", event);
+            }),
+            register: Box::new(move |token, temp, size| {
+                incoming.blocking_lock().insert(
+                    token,
+                    Incoming {
+                        digest: None,
+                        file: None,
+                        temp,
+                        size,
+                        written: size,
+                        complete: true,
+                    },
+                );
+            }),
         },
-        emit: Box::new(move |event| {
-            let _ = app.emit_to("main", "lumen:transport", event);
-        }),
-        register: Box::new(move |token, temp, size| {
-            incoming.blocking_lock().insert(
-                token,
-                Incoming {
-                    digest: None,
-                    file: None,
-                    temp,
-                    size,
-                    written: size,
-                    complete: true,
-                },
-            );
-        }),
-    });
+        devices.inner().clone(),
+    );
     *room.0.lock().unwrap() = Some(Arc::new(transport));
     Ok(())
 }

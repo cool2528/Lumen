@@ -53,6 +53,7 @@ function installTauriShim(): void {
     receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
     transport: connection?.nativeTransport ? {
       room: (enabled: boolean) => call('native_room', { enabled }),
+      devices: (forget?: string) => call('native_devices', { forget }),
       command: (action: unknown) => call('native_transport', { action }),
       listen: (callback: (payload: unknown) => void) =>
         listen('lumen:transport', event => callback(event.payload)),

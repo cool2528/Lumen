@@ -54,9 +54,25 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                 Q::Frame(frame) => {
                     session.emit(json!({"kind":"signal","data":{"kind":"frame","frame":frame}}))
                 }
-                Q::Pair(sas) => session.emit(json!({"kind":"pair","sas":sas})),
+                Q::Pair(sas, trusted) => session.emit(json!({"kind":"pair","sas":sas,
+                    "fingerprint":session.bus.fingerprint.get(),"trustedName":trusted})),
                 Q::State(state) => match state.as_str() {
                     "connected" => {
+                        let bus = &session.bus;
+                        // Commit only once both ends completed the authenticated session.
+                        if let Some(name) = bus
+                            .decision
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .and_then(|d| d.remember.take())
+                        {
+                            bus.devices
+                                .trusted
+                                .lock()
+                                .unwrap()
+                                .insert(bus.fingerprint.get().unwrap().clone(), name);
+                        }
                         open = true;
                         session.state("open");
                     }
