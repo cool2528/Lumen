@@ -1,132 +1,80 @@
 name: Lumen Deploy
 
 on:
-  # 手动触发（推荐，可控发布节奏）
   workflow_dispatch:
     inputs:
       environment:
         description: '部署环境'
         required: true
-        default: 'production'
+        default: preview
         type: choice
-        options: [production, preview]
-  # main 分支 push 自动部署（不需要可删除此段）
+        options: [preview, production]
   push:
     branches: [main]
     paths:
-      - 'apps/**'
+      - 'apps/worker/**'
+      - 'apps/web/**'
       - 'packages/**'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/deploy.yml'
 
+permissions:
+  contents: read
+
 concurrency:
-  group: deploy-lumen
+  group: deploy-lumen-${{ inputs.environment || 'preview' }}
   cancel-in-progress: false
 
 jobs:
   deploy:
-    name: 部署到 Cloudflare Workers
+    if: github.ref == 'refs/heads/main'
+    name: 部署到 ${{ inputs.environment || 'preview' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: ${{ github.event.inputs.environment || 'production' }}
-
+    environment: ${{ inputs.environment || 'preview' }}
+    env:
+      DEPLOY_TARGET: ${{ inputs.environment || 'preview' }}
+      TOKEN_KEY: ${{ inputs.environment == 'production' && 'CLOUDFLARE_API_TOKEN' || 'PREVIEW_CLOUDFLARE_API_TOKEN' }}
+      ACCOUNT_KEY: ${{ inputs.environment == 'production' && 'CLOUDFLARE_ACCOUNT_ID' || 'PREVIEW_CLOUDFLARE_ACCOUNT_ID' }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
-
-      - name: 安装 Node.js 22
-        uses: actions/setup-node@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
-
-      - name: 安装依赖
-        run: npm ci
-
-      - name: 构建前端
-        run: npm run build:web
-
-      - name: 校验 Cloudflare 凭据
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: 验证部署环境并构建前端
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::缺少 CLOUDFLARE_API_TOKEN 或 CLOUDFLARE_ACCOUNT_ID，请在仓库 Secrets 中配置。"
-            exit 1
-          fi
-          echo "凭据已配置（Token 长度 ${#CLOUDFLARE_API_TOKEN}，账户 ID 长度 ${#CLOUDFLARE_ACCOUNT_ID}）"
-
-      - name: 准备 KV 命名空间（自动创建或复用）
+          npm ci
+          node --test apps/worker/scripts/prepare-deploy.test.mjs
+          npx tsc --noEmit -p apps/worker/tsconfig.json
+          npm run build:web
+          node --import tsx --test scripts/rtc.test.mjs
+      - name: 准备当前环境的 KV
+        id: prepare
         working-directory: apps/worker
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets[env.TOKEN_KEY] }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets[env.ACCOUNT_KEY] }}
+          CLOUDFLARE_KV_NAMESPACE_ID: ${{ inputs.environment == 'production' && secrets.CLOUDFLARE_KV_NAMESPACE_ID || '' }}
         run: |
-          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces"
-          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
-
-          # 优先使用手动指定的 namespace ID
-          KV_ID="$CLOUDFLARE_KV_NAMESPACE_ID"
-
-          if [ -z "$KV_ID" ]; then
-            # 查询是否已有 LUMEN_FILES 命名空间
-            LIST=$(curl -s -H "$AUTH" "$API?per_page=100")
-            KV_ID=$(echo "$LIST" | node -e "
-              let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
-                try{const j=JSON.parse(s);const x=(j.result||[]).find(o=>o.title==='LUMEN_FILES');process.stdout.write(x?.id||'')}catch(e){}
-              })")
+          if [[ "$GITHUB_EVENT_NAME" == push && -z "$CLOUDFLARE_API_TOKEN" && -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "未配置预览环境，已完成构建和检查，跳过部署。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
-
-          if [ -z "$KV_ID" ]; then
-            # 不存在则创建
-            echo "未找到 LUMEN_FILES 命名空间，正在创建…"
-            CREATED=$(curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" "$API" -d '{"title":"LUMEN_FILES"}')
-            KV_ID=$(echo "$CREATED" | node -e "
-              let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
-                try{const j=JSON.parse(s);process.stdout.write(j.result?.id||'')}catch(e){}
-              })")
-            echo "$CREATED" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          if [ -z "$KV_ID" ]; then
-            echo "::error::无法获取或创建 KV 命名空间。请检查 Token 是否包含 Workers KV Storage:Edit 权限，以及 ACCOUNT_ID 是否正确。"
-            exit 1
-          fi
-
-          sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/$KV_ID/" wrangler.toml
-          echo "✅ KV 命名空间: $KV_ID"
-          echo "KV 命名空间 ID: $KV_ID" >> "$GITHUB_STEP_SUMMARY"
-
+          node scripts/prepare-deploy.mjs
       - name: 部署 Worker
-        id: deploy
+        if: steps.prepare.outputs.config != ''
         working-directory: apps/worker
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets[env.TOKEN_KEY] }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets[env.ACCOUNT_KEY] }}
+          CONFIG: ${{ steps.prepare.outputs.config }}
+          WORKER: ${{ steps.prepare.outputs.worker }}
         run: |
-          set +e
-          npx wrangler deploy > /tmp/lumen-deploy.log 2>&1
-          CODE=$?
-          set -e
-          echo "===== WRANGLER OUTPUT BEGIN ====="
-          cat /tmp/lumen-deploy.log
-          echo "===== WRANGLER OUTPUT END ====="
-          # 把全部输出（去特殊字符）写入 annotation，API 可直接读取诊断
-          ERR=$(tr '\n' '|' < /tmp/lumen-deploy.log | head -c 1200)
-          if [ $CODE -ne 0 ]; then
-            echo "::error::DEPLOY_FAILED_CODE_${CODE}_OUT_${ERR}"
-            exit $CODE
-          fi
-
-      - name: 输出部署信息
-        run: |
-          echo "### Lumen 部署完成 :rocket:" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Worker 名称: lumen" >> $GITHUB_STEP_SUMMARY
-          echo "默认地址形如: https://lumen.<你的 workers.dev 子域>.workers.dev" >> $GITHUB_STEP_SUMMARY
-          echo "（精确地址见上方 wrangler 输出，或 Cloudflare 控制台 Workers 页面。）" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "中转文件由 KV expirationTtl 自动过期，无需手动配置生命周期。" >> $GITHUB_STEP_SUMMARY
+          npx wrangler deploy --config "$CONFIG" --dry-run
+          npx wrangler deploy --config "$CONFIG"
+          echo "已部署 $WORKER，提交 $GITHUB_SHA。" >> "$GITHUB_STEP_SUMMARY"

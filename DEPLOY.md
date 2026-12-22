@@ -2,11 +2,18 @@
 
 仓库地址：`https://github.com/cool2528/Lumen.git`
 
-把项目推上去后，按下表配置即可让 GitHub Actions 自动构建 + 部署。
+在 GitHub Actions 中创建 `preview` 和 `production` 两个环境，分别设置下表中的凭据。生产环境建议启用审批并限制到 `main` 分支。
+
+| 环境 | 触发方式 | Worker | KV | 凭据名 |
+|---|---|---|---|---|
+| 预览 | `main` 上的 Web、Worker 或共享包变动，或手动选择 `preview` | `lumen-preview` | `LUMEN_FILES_PREVIEW` | `PREVIEW_CLOUDFLARE_API_TOKEN` 和 `PREVIEW_CLOUDFLARE_ACCOUNT_ID` |
+| 生产 | 在 `main` 手动运行 Lumen Deploy 并选择 `production` | `lumen` | `LUMEN_FILES` 或指定的生产 ID | `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID` |
+
+预览凭据均未设置时，推送只构建和检查。预览配置独立存放在 `apps/worker/wrangler.preview.toml`，使用独立的房间、默认域名和 1 小时文件有效期，关闭托管 TURN。生产仍使用 `wrangler.toml`。本地 `npm run deploy:worker` 直接面向生产，验证打包请在 `apps/worker` 运行 `npx wrangler deploy --config wrangler.preview.toml --dry-run`。
 
 ## 一、必填 Secrets（部署到 Cloudflare 用）
 
-在 GitHub 仓库 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret** 添加：
+在 GitHub 仓库的 **Settings → Environments** 中打开对应环境，添加上述同名 Secret。
 
 | Secret 名称 | 怎么获取 | 用途 |
 |-------------|----------|------|
@@ -34,7 +41,7 @@ npx wrangler secret put RSTREAM_API_TOKEN
 
 ## 二、KV 命名空间（首次部署自动创建）
 
-deploy workflow 会通过 Cloudflare API 自动查询/创建 `LUMEN_FILES` 命名空间，并把 ID 注入 `wrangler.toml`。你无需手动操作。
+部署会按环境查询或创建对应命名空间。只有生产接受 `CLOUDFLARE_KV_NAMESPACE_ID`，配置的 ID 必须存在，且不得指向预览命名空间。
 
 如需手动创建（可选）：
 
@@ -87,5 +94,5 @@ npm run serve
 ## 快速对照表
 
 - ✅ **只推代码 + CI 构建测试**：零配置，push 到 main 即自动跑 ci.yml
-- ✅ **自动部署到 Cloudflare**：填 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`
+- ✅ **自动预览**使用 `PREVIEW_` 前缀凭据，**生产**需要在 Actions 手动选择 `production`。
 - ✅ **自动打包桌面端与 Android Release**：push `v*` 标签或手动触发 release.yml；构建成功后发布安装包。Android 默认连接 `https://glmd.de5.net`，可用 Actions 变量 `LUMEN_SERVER_URL` 修改，App 内也可修改。

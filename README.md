@@ -81,7 +81,7 @@ npx wrangler kv namespace create LUMEN_FILES
 npm run deploy:worker
 ```
 
-> GitHub Actions 部署时更省事：只需配置 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` 两个 Secret，workflow 会自动创建 KV 命名空间并注入配置。详见 [DEPLOY.md](DEPLOY.md)。
+> GitHub Actions 会为预览和生产分别创建 KV。主分支推送仅部署已配置的预览环境，生产部署需从主分支手动触发。详见 [DEPLOY.md](DEPLOY.md)。
 >
 > **不需要 R2、不需要绑信用卡。** 中转存储用的是 KV 免费层。
 

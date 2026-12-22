@@ -49,7 +49,10 @@ jobs:
 
       - name: 验证 Worker 部署打包
         working-directory: apps/worker
-        run: npx wrangler deploy --dry-run
+        run: |
+          node --test scripts/prepare-deploy.test.mjs
+          npx wrangler deploy --config wrangler.preview.toml --dry-run
+          npx wrangler deploy --config wrangler.toml --dry-run
 
       - name: 端到端冒烟测试
         run: |
