@@ -1,0 +1,299 @@
+// Two real native transports controlled by the built web UI, plus one ordinary
+// browser. The adapter replaces Tauri's picker/event IPC only. No SDP, QUIC
+// frame, safety code or file contents are printed.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, createReadStream } from 'node:fs';
+import { mkdtemp, mkdir, readdir, rm, writeFile, open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { root, launchBrowser, startRoom } from './native-room.mjs';
+
+const fixture = process.env.LUMEN_ROOM_PEER || path.join(root,
+  'apps/desktop/native-transport/target/debug/examples/room_peer' + (process.platform === 'win32' ? '.exe' : ''));
+assert.ok(existsSync(fixture), '请先构建 native-transport 的 room_peer 示例');
+const temp = await mkdtemp(path.join(tmpdir(), 'lumen-native-'));
+const errors = [];
+const hosts = [];
+const room = 'P2P123';
+const large = process.argv.includes('--large');
+
+async function digest(file) {
+  const hash = createHash('sha256');
+  for await (const bytes of createReadStream(file)) hash.update(bytes);
+  return hash.digest('hex');
+}
+
+async function desktop(page, folder, sources) {
+  await mkdir(folder);
+  const child = spawn(fixture, [folder, ...sources], {
+    stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+    env: { ...process.env, LUMEN_TEST_BIND: process.env.LUMEN_TEST_BIND ??
+      (process.env.LUMEN_BROWSER === 'firefox' ? '' : '127.0.0.1') },
+  });
+  const lines = createInterface({ input: child.stdout });
+  const ready = Promise.withResolvers();
+  const pending = new Map();
+  const engines = new Map();
+  const received = [];
+  const sent = [];
+  let request = 0;
+  let closing = false;
+  let delivery = Promise.resolve();
+  let failQuicSend = false;
+  const exited = new Promise(resolve => child.once('close', code => {
+    if (!closing) {
+      const error = new Error('Rust host exited ' + code);
+      errors.push(error);
+      ready.reject(error);
+      for (const p of pending.values()) p.reject(error);
+    }
+    resolve(code);
+  }));
+  child.on('error', e => ready.reject(e));
+  lines.on('line', line => {
+    const msg = JSON.parse(line);
+    if (msg.files) return ready.resolve(msg.files);
+    if (msg.ack) {
+      const p = pending.get(msg.ack);
+      pending.delete(msg.ack);
+      return msg.error ? p.reject(new Error(msg.error)) : p.resolve();
+    }
+    const event = msg.event;
+    if (closing) return;
+    const engine = engines.get(event.session);
+    if (event.kind === 'received') {
+      received.push({ id: event.meta.id, engine, file: path.join(folder, 'ready-' + event.token) });
+    }
+    if (event.kind === 'sent') sent.push({ id: event.id, engine });
+    delivery = delivery.then(() => page.evaluate(e => window.dispatchNative(e), event)).catch(e => {
+      if (!closing) errors.push(e);
+    });
+  });
+  const host = {
+    received, sent, pid: child.pid,
+    breakNextQuicSend() { failQuicSend = true; },
+    async stop() {
+      closing = true;
+      lines.close();
+      child.stdin.end();
+      const timer = setTimeout(() => child.kill(), 5000);
+      const result = await exited;
+      clearTimeout(timer);
+      if (result !== 0) errors.push(new Error('Rust host did not exit cleanly'));
+    },
+  };
+  hosts.push(host);
+  await page.exposeFunction('nativeCommand', action => {
+    if (action.op === 'open') engines.set(action.session, action.engine);
+    if (action.op === 'send' && engines.get(action.session) === 'quic' && failQuicSend) {
+      failQuicSend = false;
+      throw new Error('injected disconnect before file send');
+    }
+    const p = Promise.withResolvers();
+    pending.set(++request, p);
+    child.stdin.write(JSON.stringify({ request, action }) + '\n');
+    return p.promise;
+  });
+  return { host, files: await ready.promise };
+}
+
+async function join(browser, url, id, sources, options = {}) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(25000);
+  page.on('pageerror', error => errors.push(error));
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === '/api/upload') errors.push(new Error('unexpected upload'));
+  });
+  const native = sources ? await desktop(page, path.join(temp, id), sources) : null;
+  await page.addInitScript(({ url, id, files, options }) => {
+    localStorage.setItem('lumen.peerId', id);
+    const BrowserRtc = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends BrowserRtc {
+      constructor(config) { super({ ...config, iceServers: [] }); }
+    };
+    const send = WebSocket.prototype.send;
+    window.announced = [];
+    window.wire = [];
+    window.liveFrames = 0;
+    WebSocket.prototype.send = function (data) {
+      if (typeof data !== 'string') window.liveFrames++;
+      else {
+        const msg = JSON.parse(data);
+        if (msg.t === 'chat' && msg.file) window.announced.push(msg.file);
+        if (msg.t === 'signal') window.wire.push(msg.data.kind);
+        if (window.dropQuicRequest && msg.t === 'signal' && msg.data.kind === 'native-file' && msg.data.op === 'request') {
+          window.dropQuicRequest = false;
+          return;
+        }
+      }
+      send.call(this, data);
+    };
+    if (!files) return;
+    const connection = { mode: 'cloud', cloudUrl: url, localOrigin: url, proxyMode: 'system',
+      nativeTransport: true, nativeRtc: true, nativeQuic: true, ...options };
+    window.nativeDiagnostics = [];
+    window.lumenDesktop = {
+      isDesktop: true, platform: 'windows', connection,
+      setConnection: async settings => ({ ...connection, ...settings }),
+      recordDiagnostic: (name, fields) => window.nativeDiagnostics.push({ name, ...fields }),
+      transport: {
+        room: async () => {},
+        command: action => window.nativeCommand(action),
+        listen: async cb => { window.dispatchNative = cb; return () => {}; },
+        listenFiles: async cb => { window.dropNative = cb; return () => {}; },
+        pick: async () => [files.shift()],
+      },
+    };
+  }, { url, id, files: native?.files, options });
+  await page.goto(url + '/?room=' + room);
+  await page.fill('input[placeholder*="MacBook"]', id);
+  await page.click('button[type="submit"]');
+  await page.waitForSelector('.composer-input');
+  return { page, host: native?.host };
+}
+
+async function choose(page) {
+  await page.getByRole('button', { name: '发送文件', exact: true }).click();
+  await page.locator('.attach-send').click();
+}
+
+async function pair(a, b, agree) {
+  const prompt = page => page.getByRole('dialog', { name: '核对安全码' });
+  await Promise.all([prompt(a).waitFor(), prompt(b).waitFor()]);
+  const [left, right] = await Promise.all([a.locator('.pair-sas').textContent(), b.locator('.pair-sas').textContent()]);
+  assert.ok(/^\d{6}$/.test(left) && left === right, '安全码不一致');
+  if (agree) await Promise.all([a,b].map(page => prompt(page).getByText('安全码一致').click()));
+  else await prompt(b).getByRole('button', { name: '拒绝' }).click();
+  await Promise.all([prompt(a).waitFor({ state: 'hidden' }), prompt(b).waitFor({ state: 'hidden' })]);
+}
+
+async function fileCard(page, name, state = 'done', timeout = 30000) {
+  const card = page.locator('.filecard.' + state).filter({ hasText: name });
+  await card.waitFor({ timeout });
+  assert.equal(await page.locator('.filecard').filter({hasText:name}).count(), 1, '文件卡片重复');
+  return card;
+}
+
+async function verifyNative(host, source, id, engine) {
+  const matches = host.received.filter(r => r.id === id);
+  assert.equal(matches.length, 1, '原生接收次数不符');
+  assert.equal(matches[0].engine, engine);
+  assert.equal(await digest(matches[0].file), await digest(source));
+}
+
+async function verifyBrowser(page, source) {
+  const card = await fileCard(page, path.basename(source));
+  const [download] = await Promise.all([page.waitForEvent('download'),card.locator('a[download]').click()]);
+  assert.equal(await digest(await download.path()),await digest(source));
+}
+
+const sources = ['reject.bin', '双协议.bin', 'retry.bin', 'limit.bin'].map(name => path.join(temp,name));
+await writeFile(sources[0], randomBytes(256));
+await writeFile(sources[1], randomBytes(3 * 1024 * 1024 + 57));
+await writeFile(sources[2], randomBytes(1024 * 1024 + 9));
+const sparse = await open(sources[3], 'w');
+await sparse.truncate(200 * 1024 * 1024 + 1);
+await sparse.close();
+const fromBrowser = path.join(temp,'from-web.bin');
+await writeFile(fromBrowser,randomBytes(1049000));
+const fallback = path.join(temp, 'before-key.bin');
+await writeFile(fallback, randomBytes(65539));
+const data = path.join(temp, 'server');
+const { url, server } = await startRoom(data);
+const browser = await launchBrowser();
+const pages = [];
+try {
+  const a = await join(browser, url, 'aanative01', sources);
+  const b = await join(browser, url, 'zznative02', [fallback]);
+  const c = await join(browser, url, 'middleweb');
+  pages.push(a.page,b.page,c.page);
+  await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
+  await choose(a.page);
+  await pair(a.page,b.page,false);
+  await fileCard(a.page,'reject.bin','failed');
+  assert.equal(await a.page.evaluate(() => window.announced.length),0);
+  assert.equal(await c.page.locator('.filecard').count(),0);
+  console.log('✓ 拒绝配对后停止整笔发送，未降级或发布文件卡片');
+
+  // The higher peer ID requests the session. Drop only this first request,
+  // before either party sees a key or a pairing prompt.
+  await b.page.evaluate(() => { window.dropQuicRequest = true; });
+  await choose(b.page);
+  await Promise.all(pages.map(page => fileCard(page, 'before-key.bin')));
+  const [beforeKey] = await b.page.evaluate(() => window.announced);
+  assert.equal(await b.page.evaluate(() => window.dropQuicRequest), false);
+  assert.deepEqual(b.host.sent.map(e => e.engine), ['rtc', 'rtc']);
+  await verifyNative(a.host, fallback, beforeKey.id, 'rtc');
+  await verifyBrowser(c.page, fallback);
+  console.log('✓ 配对请求在密钥交换前丢失，超时后走原生 WebRTC 直连');
+
+  await choose(a.page);
+  await pair(a.page,b.page,true);
+  await Promise.all(pages.map(page => fileCard(page,'双协议.bin')));
+  const [first] = await a.page.evaluate(() => window.announced);
+  assert.equal(first.mode, 'p2p');
+  assert.deepEqual(a.host.sent.map(e => e.engine).sort(),['quic','rtc']);
+  await verifyNative(b.host,sources[1],first.id,'quic');
+  await verifyBrowser(c.page,sources[1]);
+  console.log('✓ 三人同房，一张卡片同时经 QUIC 与原生 WebRTC 送达，落盘内容一致');
+
+  await c.page.locator('input[type=file][multiple]').setInputFiles(fromBrowser);
+  await c.page.locator('.attach-send').click();
+  await Promise.all(pages.map(page => fileCard(page,'from-web.bin')));
+  const [webFile] = await c.page.evaluate(() => window.announced);
+  for (const h of hosts) await verifyNative(h,fromBrowser,webFile.id,'rtc');
+  console.log('✓ 网页向两台桌面发送，两个协商方向均通过');
+
+  a.host.breakNextQuicSend();
+  await choose(a.page);
+  const failed = await fileCard(a.page,'retry.bin','failed');
+  await verifyBrowser(c.page,sources[2]);
+  await failed.getByText('重试直连', { exact:true }).click();
+  await pair(a.page,b.page,true);
+  await Promise.all(pages.map(page => fileCard(page,'retry.bin')));
+  const cards = await a.page.evaluate(() => window.announced);
+  assert.equal(cards.length,2);
+  const second = cards[1];
+  assert.deepEqual(a.host.sent.filter(e => e.id===second.id).map(e => e.engine),['rtc','quic']);
+  await verifyNative(b.host,sources[2],second.id,'quic');
+  console.log('✓ 单个成员发送失败后重新配对，只补发未完成的成员');
+
+  if (large) {
+    await choose(a.page);
+    const failure = await fileCard(a.page,'limit.bin','failed',180000);
+    assert.match(await failure.textContent(),/200 MiB/);
+    await fileCard(c.page,'limit.bin','failed');
+    const big = await a.page.evaluate(() => window.announced.at(-1));
+    await verifyNative(b.host,sources[3],big.id,'quic');
+    console.log('✓ 200 MiB + 1 字节的文件，浏览器拒绝，桌面端完成并核对一致');
+  }
+  for (const page of pages) {
+    assert.equal(await page.evaluate(() => window.liveFrames),0);
+    const diagnostics = await page.evaluate(() => window.nativeDiagnostics || []);
+    assert.doesNotMatch(JSON.stringify(diagnostics), /fingerprint|ice-pwd|"sas"|\.bin/);
+  }
+  assert.deepEqual(await readdir(path.join(data,'files')),[]);
+} catch (err) {
+  for (const page of pages) {
+    console.error(await page.evaluate(() => ({
+      errors:[...document.querySelectorAll('.filecard-err, .toast')].map(e=>e.textContent),
+      links:document.querySelector('.link-head')?.textContent,
+      wire:window.wire.slice(-10),
+      events:window.nativeDiagnostics?.slice(-12).map(e=>[e.name,e.engine,e.reason]),
+    })).catch(()=>null));
+  }
+  throw err;
+} finally {
+  await Promise.all(hosts.map(h=>h.stop()));
+  await browser.close();
+  server.kill();
+  if (server.exitCode === null && server.signalCode === null) await once(server,'exit');
+  if (path.dirname(temp) === tmpdir() && path.basename(temp).startsWith('lumen-native-')) {
+    await rm(temp, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+assert.deepEqual(errors, []);
