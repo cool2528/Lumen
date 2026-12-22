@@ -112,8 +112,14 @@ def build_sdk(args):
     source = args.source.resolve()
     openssl = args.openssl.resolve()
     build = source / "build-desktop"
-    if not (source / "include/nativep2p/webrtc.h").is_file():
+    include = source / "include/nativep2p"
+    if not (include / "webrtc.h").is_file():
         raise SystemExit("--source must contain a NativeP2P checkout with the WebRTC SDK")
+    transfer = include / "transfer.h"
+    required = ("np2p_file_preparation_step", "np2p_transfer_create_with_events")
+    header = transfer.read_text(encoding="utf-8") if transfer.is_file() else ""
+    if not all(api in header for api in required):
+        raise SystemExit("--source requires NativeP2P 0.4.1+ with file preparation and verification events")
     run(sys.executable, source / "scripts/prepare_webrtc.py", *([] if args.test else ["--sdk-only"]))
     extra = []
     if WINDOWS:
