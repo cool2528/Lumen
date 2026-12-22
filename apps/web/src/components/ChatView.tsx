@@ -389,7 +389,9 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   )}
                 </>
               ) : (
-                lumen.reconnectIn > 0
+                lumen.status === 'blocked'
+                  ? <button className="status-pill warn" onClick={lumen.reconnectNow}>解锁后重新加入</button>
+                  : lumen.reconnectIn > 0
                   ? <button className="status-pill warn" onClick={lumen.reconnectNow}>
                       {lumen.reconnectIn}s 后重连 · 立即重连
                     </button>

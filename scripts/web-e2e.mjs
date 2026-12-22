@@ -66,6 +66,10 @@ try {
   await desktop.addInitScript(() => {
     window.applied = [];
     window.visits = [];
+    window.roomSockets = [];
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) { super(...args); window.roomSockets.push(this); }
+    };
     Object.defineProperty(navigator, 'clipboard', { value: {
       writeText: async text => { window.copied = text; },
     } });
@@ -127,6 +131,21 @@ try {
   const originalCode = await gate.locator('.side-code').textContent();
   check('一次点击即可建房', /^[A-Z0-9]{6}$/.test(originalCode));
   await gate.fill('.composer-input', '只属于原来服务的草稿');
+  await gate.evaluate(() => window.roomSockets.at(-1).close(4000, 'test join timeout'));
+  await gate.waitForSelector('.composer-input:disabled');
+  await gate.evaluate(() => window.dispatchEvent(new Event('online')));
+  await gate.waitForSelector('.composer-input:enabled');
+  check('网络恢复自动重入，保留草稿且没有并行的房间连接',
+    await gate.inputValue('.composer-input') === '只属于原来服务的草稿'
+    && await gate.evaluate(() => window.roomSockets.filter(ws => ws.readyState === WebSocket.OPEN).length) === 1);
+  await gate.evaluate(() => window.roomSockets.at(-1).close(4003, 'room locked'));
+  const retryUnlock = gate.getByText('解锁后重新加入');
+  await retryUnlock.waitFor();
+  await gate.evaluate(() => window.dispatchEvent(new Event('online')));
+  check('重连遇到锁房不反复尝试，保留内容供用户处理', await retryUnlock.isVisible()
+    && await gate.evaluate(() => window.roomSockets.length) === 2);
+  await retryUnlock.click();
+  await gate.waitForSelector('.composer-input:enabled');
   const leave = () => gate.locator('.sidebar').getByText('离开房间', { exact: true }).click();
   await leave();
   await roomInput.waitFor();

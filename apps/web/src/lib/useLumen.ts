@@ -18,10 +18,10 @@ import {
   type ChatRecord,
   type ClientMsg,
   type Peer,
-  type ServerMsg,
   type TurnResult,
 } from '@lumen/shared';
 import { detectPlatform, endRoomVisit, fileUrl, IS_DESKTOP_APP, visitingRoom, wsUrl } from './env';
+import { RoomConnection } from './roomConnection';
 import { diagnostic, failureKind } from './diagnostics';
 import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type LinkDetailInfo, type RtcHooks, type SignalData, type StreamMode } from './rtc';
 import { NativeTransport, desktopEngineEnabled, type PairRequest } from './nativeTransport';
@@ -82,7 +82,7 @@ const turnErrors = {
 };
 
 export function useLumen() {
-  const [status, setStatus] = useState<'idle' | 'connecting' | 'online' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'connecting' | 'online' | 'blocked'>('idle');
   const [room, setRoom] = useState('');
   const [me, setMe] = useState<Peer | null>(null);
   const [peers, setPeers] = useState<Peer[]>([]);
@@ -103,20 +103,15 @@ export function useLumen() {
   const [pairs, setPairs] = useState<PairRequest[]>([]);
   const [nativeEnabled, setNativeEnabled] = useState(false);
 
-  const wsRef = useRef<WebSocket | null>(null);
+  const connectionRef = useRef<RoomConnection | null>(null);
   const nativeRef = useRef<NativeTransport | null>(null);
   const rtcRef = useRef<RtcManager | null>(null);
   const meRef = useRef<Peer | null>(null);
   const peersRef = useRef<Peer[]>([]);
   const liveEnabledRef = useRef(false);
   const tailnetRef = useRef(false);
-  const roomRef = useRef('');
   const metrics = useRef(new NetworkMetrics());
   const msgIdsRef = useRef<Set<string>>(new Set());
-  const closedByUserRef = useRef(false);
-  const retryRef = useRef(0);
-  const reconnectTimer = useRef<number | null>(null);
-  const heartbeatTimer = useRef<number | null>(null);
   const typingTimers = useRef<Map<string, number>>(new Map());
   const lastTypingSent = useRef(0);
   /** 发送中的原始 File，用于失败后重试。 */
@@ -170,7 +165,7 @@ export function useLumen() {
   }, []);
 
   const sendRaw = useCallback((msg: ClientMsg): boolean => {
-    const ws = wsRef.current;
+    const ws = connectionRef.current?.socket;
     if (!ws || ws.readyState !== 1) return false;
     try {
       ws.send(JSON.stringify(msg));
@@ -323,36 +318,89 @@ export function useLumen() {
     else rtcRef.current?.connectPeer(peerId);
   }, []);
 
-  const bindSocket = useCallback(
-    (ws: WebSocket, peer: Peer, roomCode: string) => {
-      ws.onopen = () => {
-        if (wsRef.current !== ws) return;
-        retryRef.current = 0;
-        setReconnectIn(0);
-        const sent = sendRaw({ t: 'join', room: roomCode, peer });
-        diagnostic('socket.open', { self: peer.id, sent });
-      };
+  const disconnect = useCallback(() => {
+    diagnostic('room.leave');
+    generation.current++;
+    for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
+    for (const controller of activeUploads.current.values()) controller.abort();
+    activeUploads.current.clear();
+    sendRaw({ t: 'leave' });
+    connectionRef.current?.stop();
+    connectionRef.current = null;
+    meRef.current = null;
+    peersRef.current = [];
+    setReconnectIn(0);
+    setError(null);
+    for (const timer of typingTimers.current.values()) window.clearTimeout(timer);
+    typingTimers.current.clear();
+    rtcRef.current?.destroyAll();
+    rtcRef.current?.dispose();
+    rtcRef.current = null;
+    nativeRef.current?.dispose();
+    nativeRef.current = null;
+    setNativeEnabled(false);
+    setPairs([]);
+    cancelledIds.current.clear();
+    for (const url of blobUrls.current) URL.revokeObjectURL(url);
+    blobUrls.current.clear();
+    for (const token of diskTokens.current) void window.lumenDesktop?.receiveDiscard(token).catch(() => {});
+    diskTokens.current.clear();
+    diskTokenById.current.clear();
+    pendingFiles.current.forEach(releaseSource);
+    pendingFiles.current.clear();
+    incomingMeta.current.clear();
+    deliveries.current.clear();
+    setStatus('idle');
+    setPeers([]);
+    setLinks({});
+    setLinkDetails({});
+    setMessages([]);
+    setTransfers({});
+    setDownloads({});
+    setMe(null);
+    setRoom('');
+    endRoomVisit();
+  }, [sendRaw]);
 
-      ws.onmessage = (ev) => {
-        if (wsRef.current !== ws) return;
-        if (ev.data instanceof ArrayBuffer) {
+  const updatePeers = useCallback((incoming: Peer[]) => {
+    const live = new Set(incoming.filter(p => p.liveFiles).map(p => p.id));
+    for (const old of peersRef.current) {
+      if (!live.has(old.id)) rtcRef.current?.closeLivePeer(old.id, '接收方已离开房间，请重试');
+      if (!incoming.some(p => p.id === old.id)) {
+        rtcRef.current?.destroy(old.id);
+        nativeRef.current?.destroy(old.id);
+      }
+    }
+    peersRef.current = incoming;
+    setPeers(incoming);
+    for (const p of incoming) {
+      if (!tailnetRef.current && p.id !== meRef.current?.id) connectPeer(p.id);
+    }
+  }, [connectPeer]);
+
+  const openSocket = useCallback((peer: Peer, roomCode: string) => {
+    let entered = false;
+    const connection = new RoomConnection(wsUrl(roomCode), {
+      join(retry) {
+        const current = meRef.current || peer;
+        diagnostic('socket.connect', { self: current.id, retry, supported: rtcSupported });
+        const sent = sendRaw({ t: 'join', room: roomCode, peer: current });
+        diagnostic('socket.open', { self: current.id, sent });
+      },
+      message(ws, msg) {
+        if (msg instanceof ArrayBuffer) {
           if (!liveEnabledRef.current) return;
-          const frame = decodeLiveFrame(ev.data);
-          if (frame && peersRef.current.some((p) => p.id === frame.peerId && p.liveFiles)) {
+          const frame = decodeLiveFrame(msg);
+          if (frame && peersRef.current.some(p => p.id === frame.peerId && p.liveFiles)) {
             rtcRef.current?.handleLiveFrame(frame.peerId, frame.data, ws);
           }
-          return;
-        }
-        let msg: ServerMsg;
-        try {
-          msg = JSON.parse(ev.data);
-        } catch {
           return;
         }
 
         switch (msg.t) {
           case 'welcome': {
-            if (!visitingRoom()) pushRoom(roomCode, peer.name);
+            if (!entered && !visitingRoom()) pushRoom(roomCode, peer.name);
+            entered = true;
             diagnostic('room.welcome', { self: msg.you?.id ?? peer.id, peers: msg.peers?.length, liveFiles: msg.liveFiles === true });
             setStatus('online');
             setError(null);
@@ -368,11 +416,7 @@ export function useLumen() {
               rtcRef.current?.setMyId(msg.you.id);
               nativeRef.current?.setMyId(msg.you.id);
             }
-            peersRef.current = msg.peers || [];
-            setPeers(msg.peers || []);
-            for (const p of msg.peers || []) {
-              if (!tailnetRef.current && p.id !== meRef.current?.id) connectPeer(p.id);
-            }
+            updatePeers(msg.peers || []);
             const history = msg.history || [];
             for (const record of history) msgIdsRef.current.add(record.id);
             setMessages((prev) => {
@@ -403,19 +447,7 @@ export function useLumen() {
           case 'peers': {
             const incoming = msg.peers || [];
             diagnostic('room.peers', { peers: incoming.length });
-            const livePeers = new Set(incoming.filter((p) => p.liveFiles).map((p) => p.id));
-            for (const old of peersRef.current) {
-              if (!livePeers.has(old.id)) rtcRef.current?.closeLivePeer(old.id, '接收方已离开房间，请重试');
-              if (!incoming.some(p => p.id === old.id)) {
-                rtcRef.current?.destroy(old.id);
-                nativeRef.current?.destroy(old.id);
-              }
-            }
-            peersRef.current = msg.peers || [];
-            setPeers(msg.peers || []);
-            for (const p of msg.peers || []) {
-              if (!tailnetRef.current && p.id !== meRef.current?.id) connectPeer(p.id);
-            }
+            updatePeers(incoming);
             break;
           }
 
@@ -545,101 +577,36 @@ export function useLumen() {
             break;
           }
         }
-      };
-
-      ws.onclose = (ev) => {
-        if (wsRef.current !== ws) return;
-        diagnostic('socket.close', { code: ev.code, clean: ev.wasClean });
+      },
+      countdown: setReconnectIn,
+      interrupted(code) {
         setManagedTurn(false);
         for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
         rtcRef.current?.closeLivePeers();
         liveEnabledRef.current = false;
         setLiveEnabled(false);
-        if (closedByUserRef.current) {
-          setStatus('idle');
-          return;
-        }
-        if (ev.code === 4000) {
-          setStatus('error');
-          setError('加入房间超时，请重试');
-          return;
-        }
-        if (ev.code === 4003) {
-          endRoomVisit();
-          setStatus('idle');
-          setError('该房间已被锁定，暂不允许新成员加入');
+        if (code === 4003) {
+          if (entered) setStatus('blocked');
+          else disconnect();
+          setError('房间已锁定，请让房间内的成员解锁后再加入。');
           return;
         }
         setStatus('connecting');
-        setError('无法连接服务器，正在重试。请检查网络或返回修改连接方式。');
-        scheduleReconnect(peer, roomCode);
-      };
-
-      ws.onerror = () => { if (wsRef.current === ws) diagnostic('socket.error'); };
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [addTransfer, connectPeer, patchTransfer, pushMessage, sendRaw],
-  );
-
-  const reconnectTickTimer = useRef<number | null>(null);
-  const scheduleReconnect = useCallback((peer: Peer, roomCode: string) => {
-    if (closedByUserRef.current) return;
-    const attempt = Math.min(retryRef.current + 1, 8);
-    retryRef.current = attempt;
-    const delay = Math.min(1000 * Math.pow(1.7, attempt - 1), 15000);
-    diagnostic('socket.reconnect', { retry: attempt, delayMs: delay });
-    const deadline = Date.now() + delay;
-    setReconnectIn(Math.max(1, Math.ceil(delay / 1000)));
-    if (reconnectTickTimer.current) window.clearInterval(reconnectTickTimer.current);
-    reconnectTickTimer.current = window.setInterval(() => {
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setReconnectIn(left);
-      if (left <= 0 && reconnectTickTimer.current) {
-        window.clearInterval(reconnectTickTimer.current);
-        reconnectTickTimer.current = null;
-      }
-    }, 500);
-    if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
-    reconnectTimer.current = window.setTimeout(() => {
-      if (reconnectTickTimer.current) {
-        window.clearInterval(reconnectTickTimer.current);
-        reconnectTickTimer.current = null;
-      }
-      setReconnectIn(0);
-      openSocket(meRef.current || peer, roomCode);
-    }, delay);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const openSocket = useCallback(
-    (peer: Peer, roomCode: string) => {
-      setManagedTurn(false);
-      for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
-      wsRef.current?.close(1000, 'replace');
-      diagnostic('socket.connect', { self: peer.id, retry: retryRef.current, supported: rtcSupported });
-      const ws = new WebSocket(wsUrl(roomCode));
-      ws.binaryType = 'arraybuffer';
-      wsRef.current = ws;
-      bindSocket(ws, peer, roomCode);
-
-      if (heartbeatTimer.current) window.clearInterval(heartbeatTimer.current);
-      heartbeatTimer.current = window.setInterval(() => {
-        if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'ping', ts: Date.now() }));
-      }, 20_000);
-    },
-    [bindSocket],
-  );
-
-  /* ───────────── 对外动作 ───────────── */
+        setError(navigator.onLine === false
+          ? '网络已断开，恢复后会自动重连。'
+          : entered ? '正在重新连接，已选文件和聊天草稿会保留。'
+          : '暂时连不上房间，正在自动重试。请确认邀请方仍在线。');
+      },
+    });
+    connectionRef.current = connection;
+    connection.start();
+  }, [addTransfer, disconnect, patchTransfer, pushMessage, sendRaw, updatePeers]);
 
   const reconnectNow = useCallback(() => {
-    const peer = meRef.current;
-    if (!peer || closedByUserRef.current || wsRef.current?.readyState !== WebSocket.CLOSED) return;
-    if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
-    if (reconnectTickTimer.current) window.clearInterval(reconnectTickTimer.current);
-    setReconnectIn(0);
-    openSocket(peer, roomRef.current);
-  }, [openSocket]);
+    if (!connectionRef.current?.reconnect()) return;
+    setStatus('connecting');
+    setError(null);
+  }, []);
 
   const reconnectPeer = useCallback((peerId: string) => {
     if (nativeRef.current?.rtc) void nativeRef.current.waitRtc(peerId, 8000, true);
@@ -649,8 +616,6 @@ export function useLumen() {
   const connect = useCallback(
     (roomCode: string, nickname: string) => {
       generation.current++;
-      closedByUserRef.current = false;
-      retryRef.current = 0;
       msgIdsRef.current = new Set();
       const id = getPeerId();
       const peer: Peer = {
@@ -667,7 +632,6 @@ export function useLumen() {
       setLiveEnabled(false);
       tailnetRef.current = false;
       setTailnet(false);
-      roomRef.current = roomCode;
       metrics.current = new NetworkMetrics();
 
       setMe(peer);
@@ -763,47 +727,6 @@ export function useLumen() {
     [addTransfer, handleIncomingDone, handleIncomingError, handleIncomingProgress, handleIncomingStart, openSocket, sendRaw],
   );
 
-  const disconnect = useCallback(() => {
-    diagnostic('room.leave');
-    generation.current++;
-    for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
-    for (const controller of activeUploads.current.values()) controller.abort();
-    activeUploads.current.clear();
-    closedByUserRef.current = true;
-    if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
-    if (heartbeatTimer.current) window.clearInterval(heartbeatTimer.current);
-    sendRaw({ t: 'leave' });
-    wsRef.current?.close(1000, 'bye');
-    wsRef.current = null;
-    rtcRef.current?.destroyAll();
-    rtcRef.current?.dispose();
-    rtcRef.current = null;
-    nativeRef.current?.dispose();
-    nativeRef.current = null;
-    setNativeEnabled(false);
-    setPairs([]);
-    cancelledIds.current.clear();
-    for (const url of blobUrls.current) URL.revokeObjectURL(url);
-    blobUrls.current.clear();
-    for (const token of diskTokens.current) void window.lumenDesktop?.receiveDiscard(token).catch(() => {});
-    diskTokens.current.clear();
-    diskTokenById.current.clear();
-    pendingFiles.current.forEach(releaseSource);
-    pendingFiles.current.clear();
-    incomingMeta.current.clear();
-    deliveries.current.clear();
-    setStatus('idle');
-    setPeers([]);
-    setLinks({});
-    setLinkDetails({});
-    setMessages([]);
-    setTransfers({});
-    setDownloads({});
-    setMe(null);
-    setRoom('');
-    endRoomVisit();
-  }, [sendRaw]);
-
   const sendText = useCallback(
     (text: string) => {
       const body = text.trim();
@@ -892,7 +815,7 @@ export function useLumen() {
       };
       let reachable: string[] = [];
       if (mode === 'live') {
-        const socket = wsRef.current;
+        const socket = connectionRef.current?.socket;
         if (!liveEnabledRef.current || !socket || !targets.length || targets.some((p) => !p.liveFiles)) {
           diagnostic('transfer.unavailable', { transfer: fileId, mode, stage: 'connect', peers: targets.length, liveFiles: liveEnabledRef.current });
           patchTransfer(fileId, { status: 'failed', error: '文件传输需双方在线并使用支持该功能的客户端' });
@@ -978,7 +901,7 @@ export function useLumen() {
             if (rtc.isOpen(p.id) || await rtc.waitOpen(p.id, wait, fileId)) return 'open';
           }
           if (retryId || !active() || !peersRef.current.some(peer => peer.id === p.id)
-            || wsRef.current?.readyState !== WebSocket.OPEN) return 'unavailable';
+            || connectionRef.current?.socket?.readyState !== WebSocket.OPEN) return 'unavailable';
           diagnostic('rtc.auto-retry', { transfer: fileId, peer: p.id, retry: 1 });
           patchTransfer(fileId, { retryingDirect: true });
           const ready = direct ? await direct.waitRtc(p.id, 8000, true) : await rtc.retryOpen(p.id, fileId);
@@ -1201,11 +1124,8 @@ export function useLumen() {
       for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
       for (const controller of activeUploads.current.values()) controller.abort();
       activeUploads.current.clear();
-      closedByUserRef.current = true;
-      if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
-      if (reconnectTickTimer.current) window.clearInterval(reconnectTickTimer.current);
-      if (heartbeatTimer.current) window.clearInterval(heartbeatTimer.current);
-      wsRef.current?.close();
+      connectionRef.current?.stop();
+      connectionRef.current = null;
       rtcRef.current?.dispose();
       rtcRef.current?.destroyAll();
       pendingFiles.current.forEach(releaseSource);
@@ -1241,13 +1161,13 @@ export function useLumen() {
     nativeSignal,
     clearNativeSignal: () => setNativeSignal(null),
     sendNativeSignal: (to: string, kind: 'native-offer' | 'native-answer', code: string) => {
-      const ws = wsRef.current;
+      const ws = connectionRef.current?.socket;
       if (!ws || ws.readyState !== 1) return false;
       ws.send(JSON.stringify({ t: 'signal', to, data: { kind, code } } satisfies ClientMsg));
       return true;
     },
     toggleLock: () => {
-      const ws = wsRef.current;
+      const ws = connectionRef.current?.socket;
       if (!ws || ws.readyState !== 1) return;
       ws.send(JSON.stringify({ t: 'lock', locked: !locked } satisfies ClientMsg));
     },

@@ -10,7 +10,65 @@ import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, TURN_WINDOW, FlowWindow } from '../a
 import { nativeTurnServer, turnServer } from '../apps/web/src/lib/turn.ts';
 import { NetworkMetrics } from '../apps/web/src/lib/networkMetrics.ts';
 import { invitationUrl, parseRoomTarget } from '../apps/web/src/lib/invitation.ts';
+import { RoomConnection } from '../apps/web/src/lib/roomConnection.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
+
+test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和主动离开后停止重连', t => {
+  const saved = { window: globalThis.window, document: globalThis.document, WebSocket: globalThis.WebSocket };
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const tick = ms => t.mock.timers.tick(ms);
+  globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout, setInterval, clearInterval });
+  globalThis.document = new EventTarget();
+  const sockets = [];
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    sent = [];
+    constructor() { sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data).t); }
+    message(t) { this.onmessage({ data: JSON.stringify({ t }) }); }
+    close(code) { this.readyState = 3; this.onclose({ code }); }
+  };
+  const lost = [], delivered = [];
+  const room = new RoomConnection('ws://fixture.invalid', {
+    join() {}, countdown() {}, interrupted: code => lost.push(code), message: (_, msg) => delivered.push(msg.t),
+  });
+  room.start();
+  tick(12_000);
+  assert.deepEqual(lost, [4000]);
+  tick(1000);
+  assert.equal(sockets.length, 2);
+  sockets[0].message('welcome');
+  assert.deepEqual(delivered, []);
+  sockets[1].message('welcome');
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(sockets[1].sent, ['ping']);
+  sockets[1].message('pong');
+  tick(20_000);
+  assert.deepEqual(sockets[1].sent, ['ping', 'ping']);
+  tick(12_000);
+  assert.deepEqual(lost, [4000, 4000]);
+  window.dispatchEvent(new Event('online'));
+  tick(2000);
+  assert.equal(sockets.length, 3);
+  sockets[2].close(4003);
+  window.dispatchEvent(new Event('online'));
+  tick(30_000);
+  assert.equal(sockets.length, 3);
+  assert.equal(room.reconnect(), true);
+  assert.equal(room.reconnect(), false);
+  sockets[3].close(1006);
+  room.stop();
+  window.dispatchEvent(new Event('online'));
+  tick(30_000);
+  assert.equal(sockets.length, 4);
+});
 
 test('房间号和完整邀请保留目的地，错误输入不会被截成别的房间', () => {
   assert.deepEqual(parseRoomTarget(' ab c-123 '), { room: 'ABC123' });
