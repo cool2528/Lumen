@@ -57,10 +57,14 @@ struct ConnectionSettings {
     auto_save: bool,
     #[serde(default)]
     download_dir: String,
-    #[serde(default)]
+    #[serde(default = "native_default")]
     native_rtc: bool,
-    #[serde(default)]
+    #[serde(default = "native_default")]
     native_quic: bool,
+}
+
+fn native_default() -> bool {
+    cfg!(feature = "native-transport")
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -270,7 +274,7 @@ async fn find_tailnet_address() -> Option<String> {
     let bins = tailnet_candidates();
     tokio::task::spawn_blocking(move || {
         for bin in bins {
-            let output = Command::new(&bin)
+            let output = hide_window_std(&mut Command::new(&bin))
                 .args(["ip", "-4"])
                 .env("TERM", "dumb")
                 .stdin(Stdio::null())
@@ -793,8 +797,8 @@ fn read_connection(settings_path: &Path) -> ConnectionSettings {
         auto_map_ports: true,
         auto_save: false,
         download_dir: String::new(),
-        native_rtc: false,
-        native_quic: false,
+        native_rtc: native_default(),
+        native_quic: native_default(),
     };
     if let Ok(text) = std::fs::read_to_string(settings_path) {
         if let Ok(saved) = serde_json::from_str::<ConnectionSettings>(&text) {
@@ -905,6 +909,22 @@ fn diagnostic_snapshot(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_transport_respects_saved_choices() {
+        let fresh = read_connection(&std::env::temp_dir().join(random_hex(12)));
+        let expected = cfg!(feature = "native-transport");
+        assert_eq!((fresh.native_rtc, fresh.native_quic), (expected, expected));
+        let mut legacy = serde_json::to_value(fresh).unwrap();
+        legacy.as_object_mut().unwrap().remove("nativeRtc");
+        legacy.as_object_mut().unwrap().remove("nativeQuic");
+        let migrated: ConnectionSettings = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!((migrated.native_rtc, migrated.native_quic), (expected, expected));
+        legacy["nativeRtc"] = json!(false);
+        legacy["nativeQuic"] = json!(false);
+        let saved: ConnectionSettings = serde_json::from_value(legacy).unwrap();
+        assert!(!saved.native_rtc && !saved.native_quic);
+    }
 
     #[test]
     fn diagnostics_export_one_record_per_line() {
@@ -1928,7 +1948,8 @@ async fn init_and_show(app: &AppHandle) -> Result<(), String> {
     let shared = app.state::<Shared>().inner().clone();
     cleanup_old_incoming(&shared.incoming_root, &shared.incoming_session_dir);
 
-    let detected_tailnet = find_tailnet_address().await;
+    let uses_tailnet = shared.conn.lock().unwrap().settings.mode == "tailnet";
+    let detected_tailnet = if uses_tailnet { find_tailnet_address().await } else { None };
     {
         let mut conn = shared.conn.lock().unwrap();
         conn.tailnet_available = detected_tailnet.is_some();

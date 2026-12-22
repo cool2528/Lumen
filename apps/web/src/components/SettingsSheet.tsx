@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP } from '../lib/env';
+import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, ORIGIN } from '../lib/env';
 import { getSoundOn, setSoundOn } from '../lib/session';
 import { downloadBrowserDiagnostics } from '../lib/diagnostics';
 import type { ConnectionSettings } from '../lib/useConnectionSettings';
@@ -21,7 +21,7 @@ type Props = {
 /**
  * 设置中心：外观 / 连接 / 代理 / P2P 端口 / 提示音统一在此编辑。
  * 外观与提示音即时生效；连接类设置点「保存」后由调用方决定重连时机。
- * 由父组件条件挂载（打开时新建、关闭即卸载），内部状态天然回到最新持久化值。
+ * 关闭时丢弃未保存的连接设置，避免下次入房误用。
  */
 export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, onApplied, onClose }: Props) {
   const [sound, setSound] = useState(() => getSoundOn());
@@ -63,20 +63,28 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
   const showDesktopCloud = IS_DESKTOP_APP && s.connectionMode === 'cloud';
   const showPortField = showDesktopCloud && Boolean(DESKTOP_CONNECTION?.webrtcUdpRange);
   const hasConnectionFields = showServerField || showDesktopCloud || showPortField;
-
-  const save = async () => {
-    setBusy(true);
-    setError('');
-    const prev = DESKTOP_CONNECTION;
-    const connectionChanged = !prev
-      || prev.mode !== s.connectionMode
+  const prev = DESKTOP_CONNECTION;
+  const connectionChanged = prev
+    ? prev.mode !== s.connectionMode
       || prev.cloudUrl !== s.serverUrl.trim()
       || prev.proxyMode !== s.proxyMode
       || prev.proxyUrl !== s.proxyUrl.trim()
       || (prev.forwardedPorts || '') !== s.forwardedPorts.trim()
       || (prev.autoMapPorts ?? true) !== s.autoMapPorts
       || (prev.nativeRtc ?? false) !== s.nativeRtc
-      || (prev.nativeQuic ?? false) !== s.nativeQuic;
+      || (prev.nativeQuic ?? false) !== s.nativeQuic
+    : IS_NATIVE_APP && s.serverUrl.trim() !== ORIGIN;
+  const leaveOnSave = inRoom && connectionChanged;
+
+  const close = () => {
+    if (busy) return;
+    s.resetEdits();
+    onClose();
+  };
+
+  const save = async () => {
+    setBusy(true);
+    setError('');
     try {
       await s.apply();
       if (connectionChanged) onApplied?.();
@@ -97,15 +105,15 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
   };
 
   return (
-    <div className="sheet-mask" onClick={onClose}>
+    <div className="sheet-mask" onClick={close}>
       <div className="sheet settings-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="设置">
         <div className="sheet-grab" />
-        <button className="sheet-close" onClick={onClose} aria-label="关闭">
+        <button className="sheet-close" onClick={close} disabled={busy} aria-label="关闭">
           <IconX />
         </button>
 
         <h2>设置</h2>
-        <p className="sheet-sub">{inRoom ? '修改连接或传输设置将退出房间并中断当前传输。外观、提示音与自动保存即时生效。' : '连接服务器、代理、下载与外观偏好'}</p>
+        <p className="sheet-sub">外观和提示音立即生效</p>
 
         <div className="set-body">
           <section className="set-section">
@@ -137,12 +145,12 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
             </label>
           </section>
 
-          {inRoom && IS_DESKTOP_APP && (
+          {inRoom && IS_DESKTOP_APP && s.connectionMode === 'tailnet' && (
             <section className="set-section">
               <h3>Tailscale 跨网传输</h3>
               <div className="tailnet-guide">
                 <span>{s.checkingTailnet ? '正在检测本机地址…' : s.tailnetAvailable ? '已检测到本机 Tailscale 地址。' : '尚未检测到本机 Tailscale 地址。'}
-                  {s.connectionMode === 'tailnet' ? '同一 Tailnet 的设备可通过邀请链接加入。' : '点房间顶部的模式按钮返回入房页，即可选择 Tailscale 并查看安装指引。'}</span>
+                  同一 Tailnet 的设备可通过邀请链接加入。</span>
                 <div><button type="button" className="link-btn" disabled={s.checkingTailnet} onClick={() => void s.refreshTailnet()}>重新检测</button></div>
               </div>
             </section>
@@ -174,7 +182,8 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
             </section>
           )}
 
-          {hasConnectionFields && (
+          {hasConnectionFields && <details className="settings-more">
+            <summary>高级网络设置</summary>
             <fieldset className="set-fieldset" disabled={busy}>
               {showServerField && (
                 <section className="set-section">
@@ -265,35 +274,38 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                 </section>
               )}
             </fieldset>
-          )}
+          </details>}
 
           {DESKTOP_CONNECTION?.nativeTransport && (
             <section className="set-section">
-              <h3>桌面直连 · 试用</h3>
+              <h3>文件传输</h3>
               <div className="engine-presets" role="group" aria-label="直连协议预设">
                 <button type="button" aria-pressed={s.nativeRtc && s.nativeQuic}
                   onClick={() => { s.setNativeRtc(true); s.setNativeQuic(true); }}>自动选择</button>
                 <button type="button" aria-pressed={!s.nativeRtc && !s.nativeQuic}
-                  onClick={() => { s.setNativeRtc(false); s.setNativeQuic(false); }}>系统 WebView</button>
+                  onClick={() => { s.setNativeRtc(false); s.setNativeQuic(false); }}>系统兼容模式</button>
               </div>
               <p className="field-hint">{s.nativeRtc && s.nativeQuic
-                ? '按收件人自动选择。支持 QUIC 的桌面优先配对，网页和旧客户端使用原生 WebRTC。配对被拒绝时停止发送。'
-                : s.nativeRtc || s.nativeQuic ? '当前使用下方的自定义组合。' : '使用系统自带的 WebRTC 传输文件。'}</p>
+                ? '推荐。电脑之间优先配对直传，手机浏览器也能接收。拒绝配对后会停止发送。'
+                : s.nativeRtc || s.nativeQuic ? '正在使用自定义协议。选择「自动选择」可恢复推荐设置。' : '使用系统自带的 WebView 传输文件。'}</p>
               {!s.nativeRtc && typeof RTCPeerConnection === 'undefined' &&
-                <p className="field-hint">当前系统没有 WebRTC，请选择自动模式或开启原生 WebRTC 与网页互传。</p>}
-              <label className="set-switch-row">
-                <span>原生 WebRTC<small>与网页和旧客户端互传，文件在桌面端分块读写。</small></span>
-                <span className="switch">
-                  <input type="checkbox" checked={s.nativeRtc} onChange={e => s.setNativeRtc(e.target.checked)} />
-                </span>
-              </label>
-              <label className="set-switch-row">
-                <span>NativeP2P QUIC<small>两端都开启时优先使用。发送前请通过独立渠道核对六位安全码。</small></span>
-                <span className="switch">
-                  <input type="checkbox" checked={s.nativeQuic} onChange={e => s.setNativeQuic(e.target.checked)} />
-                </span>
-              </label>
-              <p className="field-hint">仅在普通房间生效。保存后重新入房，TURN 和实时转发仍需手动选择。</p>
+                <p className="set-inline-error">当前系统无法与网页直传，请选择「自动选择」。</p>}
+              <details className="settings-more">
+                <summary>自定义直连协议</summary>
+                <label className="set-switch-row">
+                  <span>原生 WebRTC<small>与网页和旧客户端互传，文件在桌面端分块读写。</small></span>
+                  <span className="switch">
+                    <input type="checkbox" checked={s.nativeRtc} onChange={e => s.setNativeRtc(e.target.checked)} />
+                  </span>
+                </label>
+                <label className="set-switch-row">
+                  <span>NativeP2P QUIC<small>两端都开启时优先使用。发送前请通过独立渠道核对六位安全码。</small></span>
+                  <span className="switch">
+                    <input type="checkbox" checked={s.nativeQuic} onChange={e => s.setNativeQuic(e.target.checked)} />
+                  </span>
+                </label>
+                <p className="field-hint">仅在普通房间生效。保存后重新入房，TURN 和实时转发仍需手动选择。</p>
+              </details>
               {deviceList && (
                 <div className="device-list">
                   <h3>可信设备 · 本次运行</h3>
@@ -317,7 +329,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
             <section className="set-section">
               <h3>文件保存</h3>
               <label className="set-switch-row">
-                <span>自动保存到下载目录<small>点击保存时不再反复弹系统窗口，重名自动编号</small></span>
+                <span>保存时使用固定目录<small>仍需点击保存，重名文件会自动编号</small></span>
                 <span className="switch">
                   <input
                     type="checkbox"
@@ -349,11 +361,12 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
           )}
 
           {error && <div className="notice danger">{error}</div>}
+          {leaveOnSave && <div className="notice" role="status">更改连接方式会退出房间并中断传输。请先保存收到的文件。</div>}
 
           <div className="sheet-actions set-actions">
-            <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>取消</button>
+            <button type="button" className="btn ghost" onClick={close} disabled={busy}>取消</button>
             <button type="button" className="btn primary" onClick={() => void save()} disabled={busy}>
-              {busy ? '保存中…' : '保存'}
+              {busy ? '保存中…' : leaveOnSave ? '保存并退出房间' : '保存'}
             </button>
           </div>
         </div>

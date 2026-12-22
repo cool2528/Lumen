@@ -1426,6 +1426,16 @@ button.status-pill:hover { filter: brightness(1.15); }
 }
 .set-proxy-fields { padding: 0; }
 .set-actions { margin-top: 2px; }
+.settings-more { min-width: 0; }
+.settings-more > summary {
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 0;
+}
+.settings-more[open] > summary { margin-bottom: 8px; color: var(--accent); }
+.settings-more > summary:hover { color: var(--accent); }
 
 .seg-control {
   display: grid;

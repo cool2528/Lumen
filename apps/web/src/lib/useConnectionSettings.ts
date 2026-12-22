@@ -34,14 +34,28 @@ export function useConnectionSettings() {
   }, []);
 
   useEffect(() => {
-    if (!window.lumenDesktop?.checkTailnet) return;
+    if (connectionMode !== 'tailnet' || !window.lumenDesktop?.checkTailnet) return;
     void refreshTailnet();
     window.addEventListener('focus', refreshTailnet);
     return () => {
       latestCheck.current++;
       window.removeEventListener('focus', refreshTailnet);
     };
-  }, [refreshTailnet]);
+  }, [connectionMode, refreshTailnet]);
+
+  // 连接模式由入房页选择，弹窗里的编辑只有点击保存才生效。
+  const resetEdits = () => {
+    const saved = DESKTOP_CONNECTION;
+    setServerUrl(saved?.cloudUrl || ORIGIN);
+    setProxyMode(saved?.proxyMode || 'system');
+    setProxyUrl(saved?.proxyUrl || '');
+    setForwardedPorts(saved?.forwardedPorts || '');
+    setAutoMapPorts(saved?.autoMapPorts ?? true);
+    setAutoSave(saved?.autoSave ?? false);
+    setNativeRtc(saved?.nativeRtc ?? false);
+    setNativeQuic(saved?.nativeQuic ?? false);
+    setDownloadDir(saved?.downloadDir || '');
+  };
 
   const apply = async () => {
     if (IS_DESKTOP_APP) {
@@ -63,7 +77,7 @@ export function useConnectionSettings() {
     nativeRtc, setNativeRtc,
     nativeQuic, setNativeQuic,
     downloadDir, setDownloadDir,
-    apply,
+    apply, resetEdits,
   };
 }
 

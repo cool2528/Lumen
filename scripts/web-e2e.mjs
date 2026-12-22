@@ -66,12 +66,27 @@ try {
   await desktop.addInitScript(() => {
     window.lumenDesktop = {
       isDesktop: true,
-      connection: { mode: 'cloud', cloudUrl: location.origin },
+      connection: { mode: 'cloud', cloudUrl: location.origin, proxyMode: 'system', proxyUrl: '',
+        nativeTransport: true, nativeRtc: true, nativeQuic: true },
       checkTailnet: async () => !!window.tailnetReady,
     };
   });
   const gate = await desktop.newPage();
   await gate.goto(BASE, { waitUntil: 'networkidle' });
+  await gate.locator('.settings-entry').click();
+  const settings = gate.getByRole('dialog', { name: '设置' });
+  const address = settings.locator('input[type=url]');
+  check('首次使用自动选路，隐藏服务器和协议细节', !await address.isVisible()
+    && await settings.getByRole('button', { name: '自动选择' }).getAttribute('aria-pressed') === 'true'
+    && !await settings.getByText('原生 WebRTC', { exact: true }).isVisible());
+  await settings.getByText('高级网络设置').click();
+  await address.fill('https://example.invalid');
+  await settings.getByText('系统兼容模式').click();
+  await settings.getByText('取消', { exact: true }).click();
+  await gate.locator('.settings-entry').click();
+  check('取消设置后不会在下一次入房时偷偷生效', await address.inputValue() === BASE
+    && await settings.getByRole('button', { name: '自动选择' }).getAttribute('aria-pressed') === 'true');
+  await settings.getByText('取消', { exact: true }).click();
   await gate.locator('.connection-option').filter({ hasText: 'Tailscale' }).click();
   check('未连接时仍可找到 Tailscale 指引，禁止生成无效邀请',
     await gate.locator('.tailnet-guide').isVisible() && await gate.locator('.room-row button').isDisabled()
@@ -101,6 +116,10 @@ try {
     null, { timeout: 15000 },
   ).catch(() => undefined);
   check('双端入房互见', (await pageA.locator('.link-head span').textContent().catch(() => ''))?.includes('2 人') ?? false);
+
+  await pageA.locator('.sidebar').getByText('设置', { exact: true }).click();
+  await pageA.locator('.settings-sheet').getByText('保存', { exact: true }).click();
+  check('网页保存外观设置保持房间连接', await pageA.locator('.composer-input').isVisible());
 
   await pageA.fill('.composer-input', 'e2e 文本消息');
   await pageA.press('.composer-input', 'Enter');
