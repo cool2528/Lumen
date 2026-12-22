@@ -60,6 +60,7 @@ export type TransferState = {
   rate?: Rate;
   route?: Route;
   recipients?: Recipient[];
+  skipped?: Delivery['skipped'];
   /** 用户主动取消（用于抑制待发送卡片与区分失败原因） */
   cancelled?: boolean;
   ts: number;
@@ -820,7 +821,7 @@ export function useLumen() {
       cancelledIds.current.delete(fileId);
       const mime = file.type || 'application/octet-stream';
       pendingFiles.current.set(fileId, file);
-      const delivery = deliveries.current.get(fileId) ?? new Delivery(selected);
+      const delivery = deliveries.current.get(fileId) ?? new Delivery(selected, file.size);
       deliveries.current.set(fileId, delivery);
       if (mode !== 'p2p' && delivery.directOnly) {
         patchTransfer(fileId, { error: '文件已开始直连传输，请通过原通道重试', directOnly: true });
@@ -836,7 +837,7 @@ export function useLumen() {
       addTransfer({
         id: fileId, name: file.name, size: file.size, mime,
         dir: 'out', progress: delivery.fraction, recipients: delivery.snapshot(), status: 'pending', mode, ts: Date.now(),
-        managedTurn: server === 'managed', requestingTurn: server === 'managed',
+        skipped: delivery.skipped, managedTurn: server === 'managed', requestingTurn: server === 'managed',
       });
       if (deniedPeers?.size) {
         for (const id of deniedPeers) {

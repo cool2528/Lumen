@@ -623,6 +623,11 @@ function FileCard({
         )}
 
         {transfer && <DeliveryDetails transfer={transfer} />}
+        {!!transfer?.skipped?.length && (
+          <div className="filecard-skip">
+            因接收上限未发送给{transfer.skipped.map(p => `${p.name}（${formatBytes(p.limit)}）`).join('、')}
+          </div>
+        )}
 
         {download?.status === 'starting' && <div className="filecard-wait">请选择保存位置…</div>}
         {download?.status === 'done' && (

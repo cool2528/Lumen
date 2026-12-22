@@ -1131,6 +1131,7 @@ button.status-pill:hover { filter: brightness(1.15); }
 .filecard-live .free-turn { font-weight: 700; }
 .filecard-live button:hover { text-decoration: underline; }
 .filecard-saved { margin-top: 5px; font-size: 10px; color: var(--mint); }
+.filecard-skip { margin-top: 6px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .filecard-wait {
   margin-top: 5px; font-size: 10px; color: var(--amber);
   display: flex; align-items: center; gap: 5px;

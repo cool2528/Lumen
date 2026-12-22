@@ -49,16 +49,20 @@ export class Delivery {
   private readonly progress = new Map<string, number>();
   private readonly failures = new Map<string, string>();
   private readonly phases = new Map<string, TransferPhase>();
+  readonly skipped: { name: string; limit: number }[] = [];
   readonly routes = new Map<string, Route>();
   attempt = 0;
   announced = false;
 
-  constructor(selected: Peer[] = []) {
-    this.recipients = selected.map(({ id, name }) => ({ id, name }));
+  constructor(selected: Peer[] = [], size = 0) {
+    for (const { id, name, receiveLimit } of selected) {
+      if (receiveLimit != null && size > receiveLimit) this.skipped.push({ name, limit: receiveLimit });
+      else this.recipients.push({ id, name });
+    }
   }
 
   pending(online: Peer[]): Peer[] | null {
-    if (!this.recipients.length) this.recipients = online.map(({ id, name }) => ({ id, name }));
+    if (!this.recipients.length && !this.skipped.length) this.recipients = online.map(({ id, name }) => ({ id, name }));
     this.failures.clear();
     this.phases.clear();
     const pending = this.recipients.map(p => p.id).filter(id => !this.delivered.has(id));

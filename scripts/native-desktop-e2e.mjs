@@ -128,6 +128,10 @@ async function join(browser, url, id, sources, options = {}) {
       if (typeof data !== 'string') window.liveFrames++;
       else {
         const msg = JSON.parse(data);
+        if (options.legacyLimit && msg.t === 'join') {
+          delete msg.peer.receiveLimit;
+          data = JSON.stringify(msg);
+        }
         if (msg.t === 'chat' && msg.file) window.announced.push(msg.file);
         if (msg.t === 'signal') window.wire.push(msg.data.kind);
         if (options.dropDirect && msg.t === 'signal' && msg.data.kind === 'ice') return;
@@ -304,7 +308,7 @@ const pages = [];
 async function checkDirect() {
   const a = await join(browser, url, 'aanative01', sources);
   const b = await join(browser, url, 'zznative02', [fallback]);
-  const c = await join(browser, url, 'middleweb');
+  const c = await join(browser, url, 'middleweb', null, { legacyLimit: large });
   pages.push(a.page,b.page,c.page);
   await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
   const queued = ['second.txt', 'third.txt', 'fourth.txt'];
@@ -389,7 +393,7 @@ async function checkDirect() {
     await fileCard(c.page,'limit.bin','failed');
     const big = await a.page.evaluate(() => window.announced.at(-1));
     await verifyNative(b.host,sources[3],big.id,'quic');
-    console.log('✓ 200 MiB + 1 字节的文件，浏览器拒绝，桌面端完成并核对一致');
+    console.log('✓ 200 MiB + 1 字节的文件，未声明上限的旧网页拒绝，桌面端完成并核对一致');
     await checkSaveAll(b);
   }
 }
@@ -429,16 +433,21 @@ async function checkPreparation() {
   const options = { room: 'PRE123' };
   const a = await join(browser, url, 'prepclient01', [sources[3], sources[2]], options);
   const b = await join(browser, url, 'prepclient02', [], options);
-  pages.push(a.page, b.page);
-  await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('2 人'));
+  const c = await join(browser, url, 'prepweb', null, options);
+  pages.push(a.page, b.page, c.page);
+  await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
   await choose(a.page);
   await pair(a.page, b.page, true);
   const file = a.page.locator('.filecard').filter({ hasText: 'limit.bin' });
   await file.getByRole('progressbar', { name: '正在检查文件' }).waitFor();
   await file.getByRole('button', { name: '暂停传输 limit.bin' }).click();
   await b.page.locator('.filecard.pending').filter({ hasText: '对方已暂停' }).waitFor();
+  assert.match(await file.locator('.filecard-skip').textContent(), /prepweb.*200 MiB/);
   await choose(a.page);
-  await Promise.all([a.page, b.page].map(page => fileCard(page, 'retry.bin')));
+  await Promise.all([a.page, b.page, c.page].map(page => fileCard(page, 'retry.bin')));
+  assert.equal(await c.page.locator('.filecard').filter({ hasText: 'limit.bin' }).count(), 0);
+  await verifyBrowser(c.page, sources[2]);
+  console.log('✓ 预先跳过接收上限不足的网页端，仍能发给电脑，下一份小文件两端都收到');
   assert.equal(b.host.received.length, 1);
   await verifyNative(b.host, sources[2], b.host.received[0].id, 'quic');
   await file.getByRole('button', { name: '继续传输 limit.bin' }).click();
@@ -446,7 +455,8 @@ async function checkPreparation() {
   await file.getByRole('button', { name: '取消传输 limit.bin' }).click();
   await b.page.locator('.filecard.failed').filter({ hasText: '对方已取消发送' }).waitFor();
   assert.equal(b.host.received.length, 1);
-  assert.equal(a.host.sent.length, 1);
+  assert.deepEqual(a.host.sent.map(e => e.engine).sort(), ['quic', 'rtc']);
+  assert.ok(a.host.sent.every(e => e.id === b.host.received[0].id), '仅小文件能完成两条发送');
   console.log('✓ 大文件准备中可暂停，让小文件先发，继续和取消同步到收件方');
 }
 

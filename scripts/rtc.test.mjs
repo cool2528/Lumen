@@ -77,6 +77,21 @@ test('批量发送以点击时看到的收件人为准，后加入者不能替�
   assert.deepEqual(batch.pending([first, stranger]), [first]);
 });
 
+test('按文件大小筛选收件人，恰好达到上限或未声明时仍可发送，重试不扩大范围', () => {
+  const group = [
+    { id: 'web', name: '网页', receiveLimit: 20 },
+    { id: 'mobile', name: '手机', receiveLimit: 21 },
+    { id: 'desktop', name: '电脑' },
+  ];
+  const batch = new Delivery(group, 21);
+  assert.deepEqual(batch.skipped, [{ name: '网页', limit: 20 }]);
+  assert.deepEqual(batch.pending(group).map(p => p.id), ['mobile', 'desktop']);
+  batch.update('mobile', 21, 21);
+  assert.equal(batch.fraction, 0.5);
+  assert.deepEqual(batch.pending(group).map(p => p.id), ['desktop']);
+  assert.deepEqual(new Delivery([group[0]], 21).pending(group), []);
+});
+
 test('房间号和完整邀请保留目的地，错误输入不会被截成别的房间', () => {
   assert.deepEqual(parseRoomTarget(' ab c-123 '), { room: 'ABC123' });
   for (const origin of ['http://192.168.1.7:8888', 'https://lumen.example', 'http://[fd00::2]:8080']) {
