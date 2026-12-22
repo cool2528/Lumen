@@ -960,6 +960,13 @@ fn node_binary(app: &AppHandle) -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_default();
+    #[cfg(feature = "native-transport")]
+    {
+        let bundled = exe_dir.join(format!("lumen-native-node{}", std::env::consts::EXE_SUFFIX));
+        if bundled.is_file() {
+            return bundled;
+        }
+    }
     for name in [format!("node-{triple}.exe"), format!("node-{triple}"), format!("node.exe"), "node".to_string()] {
         let candidate = exe_dir.join(&name);
         if candidate.exists() {
@@ -1546,6 +1553,13 @@ fn resolve_native_peer() -> Option<PathBuf> {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let triple = native_triple();
     if let Some(dir) = exe_dir {
+        #[cfg(feature = "native-transport")]
+        {
+            let bundled = dir.join(format!("lumen-native-peer{}", std::env::consts::EXE_SUFFIX));
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
         for name in [format!("p2p-peer-{triple}.exe"), format!("p2p-peer-{triple}"), "p2p-peer.exe".to_string(), "p2p-peer".to_string()] {
             let candidate = dir.join(&name);
             if candidate.exists() {

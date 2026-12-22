@@ -1,0 +1,14 @@
+{
+  "productName": "Lumen Native",
+  "identifier": "com.lumen.desktop.native",
+  "mainBinaryName": "lumen-native",
+  "bundle": {
+    "externalBin": ["binaries/lumen-native-node", "binaries/lumen-native-peer"],
+    "resources": {
+      "binaries/native-notices": "native-notices"
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
+  }
+}

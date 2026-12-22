@@ -15,3 +15,5 @@ apps/desktop/native-transport/target/
 apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/binaries/node-*
 apps/desktop/src-tauri/binaries/p2p-peer-*
+apps/desktop/src-tauri/binaries/native-notices/
+apps/desktop/src-tauri/binaries/lumen-native-*

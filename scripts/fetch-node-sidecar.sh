@@ -32,7 +32,7 @@ esac
 EXT=""
 [ "$OS" = "win" ] && EXT=".exe"
 DEST="$DEST_DIR/node-${TRIPLE}${EXT}"
-if [ -x "$DEST" ]; then
+if [ -x "$DEST" ] && [ -s "$DEST.LICENSE" ]; then
   echo "sidecar exists: $DEST"
   exit 0
 fi
@@ -53,11 +53,22 @@ if [ "$OS" = "win" ]; then
 else
   tar -xf "$TMP/pkg.zip" -C "$TMP"
 fi
+SRC="$TMP/node-v${VERSION}-${OS}-${ARCH}"
 if [ "$OS" = "win" ]; then
-  cp "$TMP/node-v${VERSION}-win-x64/node.exe" "$DEST"
+  BIN="$SRC/node.exe"
 else
-  cp "$TMP/node-v${VERSION}-${OS}-${ARCH}/bin/node" "$DEST"
+  BIN="$SRC/bin/node"
 fi
-chmod +x "$DEST"
+if [ -x "$DEST" ]; then
+  # Older checkouts cached the executable without its accompanying license.
+  if ! cmp -s "$BIN" "$DEST"; then
+    echo "Cached Node differs from $PKG. Supply its matching license at $DEST.LICENSE." >&2
+    exit 1
+  fi
+else
+  cp "$BIN" "$DEST"
+  chmod +x "$DEST"
+fi
+cp "$SRC/LICENSE" "$DEST.LICENSE"
 "$DEST" --version
 echo "sidecar ready: $DEST"
