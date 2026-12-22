@@ -249,6 +249,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           links={lumen.links}
           turnPeers={lumen.turnPeers}
           linkDetails={lumen.linkDetails}
+          metrics={lumen.networkMetrics}
+          onReconnect={lumen.reconnectPeer}
           modeLabel={modeLabel}
           online={online}
           onSelfTest={() => void runSelfTest()}
@@ -356,10 +358,11 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   )}
                 </>
               ) : (
-                <span className="status-pill warn">
-                  <IconSpinner width={13} height={13} />
-                  {lumen.reconnectIn > 0 ? `${lumen.reconnectIn}s 后重连` : '连接中…'}
-                </span>
+                lumen.reconnectIn > 0
+                  ? <button className="status-pill warn" onClick={lumen.reconnectNow}>
+                      {lumen.reconnectIn}s 后重连 · 立即重连
+                    </button>
+                  : <span className="status-pill warn"><IconSpinner width={13} height={13} />连接中…</span>
               )}
             </div>
           </div>
@@ -570,6 +573,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                 links={lumen.links}
                 turnPeers={lumen.turnPeers}
                 linkDetails={lumen.linkDetails}
+                metrics={lumen.networkMetrics}
+                onReconnect={lumen.reconnectPeer}
                 nativeDetail={nativeDetail}
                 online={online}
                 modeLabel={modeLabel}

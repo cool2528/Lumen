@@ -329,6 +329,8 @@ async function checkDirect() {
   a.host.breakNextQuicSend();
   await choose(a.page);
   const failed = await fileCard(a.page,'retry.bin','failed');
+  await failed.locator('.filecard-members').filter({ hasText: '已送达 1 / 2' }).waitFor();
+  await failed.locator('.filecard-members li').filter({ hasText: 'zznative02' }).filter({ hasText: '未完成' }).waitFor();
   await verifyBrowser(c.page,sources[2]);
   await failed.getByText('重试直连', { exact:true }).click();
   await pair(a.page,b.page,true);
@@ -338,6 +340,8 @@ async function checkDirect() {
   const second = cards[1];
   assert.deepEqual(a.host.sent.filter(e => e.id===second.id).map(e => e.engine),['rtc','quic']);
   await verifyNative(b.host,sources[2],second.id,'quic');
+  assert.match(await (await fileCard(a.page, 'retry.bin')).textContent(), /已送达 2 \/ 2/);
+  await a.page.locator('.sidebar .network-metrics summary').filter({ hasText: '直连成功率' }).waitFor();
   console.log('✓ 单个成员发送失败后重新配对，只补发未完成的成员');
 
   if (large) {

@@ -4,6 +4,7 @@ import { PLATFORM_LABEL } from '../lib/env';
 import type { LinkDetailInfo, LinkState } from '../lib/useLumen';
 import { PlatformIcon, IconShield, IconBolt, IconLink } from './icons';
 import type { SelfTestResult } from '../lib/selftest';
+import type { NetworkMetrics } from '../lib/networkMetrics';
 
 type Props = {
   me: Peer | null;
@@ -12,6 +13,8 @@ type Props = {
   turnPeers: string[];
   /** 当前优先文件通道，浏览器还可显示所选 ICE 候选对的统计数据。 */
   linkDetails: Record<string, LinkDetailInfo>;
+  metrics: ReturnType<NetworkMetrics['snapshot']>;
+  onReconnect?: (id: string) => void;
   /** 当前房间的服务端模式：云端 / 局域网 / Tailscale */
   modeLabel: string;
   online: boolean;
@@ -26,7 +29,7 @@ type Props = {
  * 「成员与链路」面板（桌面侧边栏）。
  * 每位成员展示平台与实际建链协议。浏览器提供候选类型和 RTT 时可展开查看。
  */
-export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult, onOpenNativePair, nativeDetail }: Props) {
+export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, metrics, onReconnect, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult, onOpenNativePair, nativeDetail }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const everyone = (me ? [me, ...peers.filter((p) => p.id !== me.id)] : peers);
   const directCount = peers.filter((p) => p.id !== me?.id && links[p.id] === 'open').length;
@@ -90,11 +93,30 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, mo
               {isOpen && (turnPeers.includes(p.id)
                 ? <p className="link-detail-note">正在通过发送方选择的 TURN 服务器传输文件。</p>
                 : <LinkDetailRows detail={detail} state={links[p.id]} online={online} />)}
+              {isOpen && online && onReconnect && links[p.id] === 'closed' && !turnPeers.includes(p.id) &&
+                <button className="link-btn" type="button" onClick={() => onReconnect(p.id)}>重新建立直连</button>}
             </li>
           );
         })}
         {everyone.length === 0 && <li className="link-empty">暂无成员</li>}
       </ul>
+
+      {(metrics.attempts > 0 || metrics.relayPercent != null) && (
+        <details className="network-metrics">
+          <summary>本次发送{metrics.successPercent != null && ` · 直连成功率 ${metrics.successPercent}%`}</summary>
+          <dl className="link-detail">
+            <div className="link-detail-row"><dt>直连成功 / 尝试</dt><dd>{metrics.opened} / {metrics.attempts}</dd></div>
+            {metrics.meanWaitMs != null && <div className="link-detail-row"><dt>平均连接等待</dt><dd>{metrics.meanWaitMs} ms</dd></div>}
+            {!!metrics.failures.unavailable && <div className="link-detail-row"><dt>直连不可用</dt><dd>{metrics.failures.unavailable} 次</dd></div>}
+            {!!metrics.failures.denied && <div className="link-detail-row"><dt>配对未完成</dt><dd>{metrics.failures.denied} 次</dd></div>}
+            {metrics.relayPercent != null && <>
+              <div className="link-detail-row"><dt>直连 / 转发送达</dt><dd>{metrics.direct} / {metrics.relayed}</dd></div>
+              <div className="link-detail-row"><dt>转发占比</dt><dd>{metrics.relayPercent}%</dd></div>
+            </>}
+            <p className="link-detail-note">按本次入房后每次发送的收件人计数。转发包括 TURN 和实时转发，只统计已确认送达的文件。</p>
+          </dl>
+        </details>
+      )}
 
       {(onSelfTest || onOpenNativePair) && (
         <div className="link-actions">
@@ -164,6 +186,7 @@ function LinkDetailRows({ detail, state, online }: { detail?: LinkDetailInfo; st
     ['已接收', detail?.bytesReceived != null ? formatBytes(detail.bytesReceived) : '—'],
   ];
   if (detail?.protocol) rows.splice(1, 0, ['传输协议', detail.protocol]);
+  if (detail?.family) rows.splice(2, 0, ['连接地址族', `IPv${detail.family}`]);
   if (detail?.natProfile) rows.push(['NAT 画像', detail.natProfile]);
   if (detail?.pairType === 'predicted') rows.push(['配对方式', '端口预测命中']);
   if (detail?.pairType === 'manual') rows.push(['配对方式', '手动配对码']);
@@ -177,7 +200,7 @@ function LinkDetailRows({ detail, state, online }: { detail?: LinkDetailInfo; st
       ))}
       {!online && <p className="link-detail-note">连接中断，详情为最后一次采样</p>}
       {online && state === 'open' && !detail && <p className="link-detail-note">统计采集中…</p>}
-      {online && state !== 'open' && <p className="link-detail-note">直连尚未建立，当前经服务端通道传输</p>}
+      {online && state !== 'open' && <p className="link-detail-note">直连尚未建立，聊天仍可使用。文件转发需手动选择。</p>}
     </dl>
   );
 }

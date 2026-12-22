@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
 import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../lib/useLumen';
+import type { Route } from '../lib/delivery';
 import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
 import { IconArchive, IconArrowDown, IconCheck, IconCode, IconCopy, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
 
@@ -422,6 +423,36 @@ function Row({
 
 /* ───────────────────── 文件卡片 ───────────────────── */
 
+const routeLabels: Record<Route, string> = {
+  quic: 'QUIC', rtc: '原生 WebRTC', webview: 'WebRTC', turn: 'TURN',
+  'native-turn': 'TURN / UDP', live: '实时转发',
+};
+
+function DeliveryDetails({ transfer }: { transfer: TransferState }) {
+  const members = transfer.recipients ?? [];
+  if (members.length < 2) {
+    const route = transfer.route ?? members[0]?.route;
+    return route && transfer.mode === 'p2p' ? <div className="filecard-engine">{routeLabels[route]}</div> : null;
+  }
+  const delivered = members.filter(m => m.delivered).length;
+  const failed = members.filter(m => m.error).length;
+  return (
+    <details className="filecard-members" open={transfer.status !== 'done' && members.length <= 4}>
+      <summary>已送达 {delivered} / {members.length}{failed > 0 && ` · ${failed} 人未完成`}</summary>
+      <ul>
+        {members.map(m => (
+          <li key={m.id}>
+            <span className="receipt-name" title={m.name}>{m.name}</span>
+            <span>{m.route ? routeLabels[m.route] : '待连接'}</span>
+            <span>{m.delivered ? '已送达' : m.error ? '未完成' : `${Math.floor(m.progress * 100)}%`}</span>
+            {m.error && <span className="receipt-error">{m.error}</span>}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function FileCard({
   file,
   transfer,
@@ -478,7 +509,8 @@ function FileCard({
       : undefined;
   const cancellable = Boolean(onCancel) && !downloadActive && (status === 'pending' || status === 'active');
   const speedBps = transfer?.speedBps;
-  const etaSeconds = speedBps && speedBps > 0 && progress < 1 ? (file.size * (1 - progress)) / speedBps : undefined;
+  const copies = transfer?.recipients?.length || 1;
+  const etaSeconds = speedBps && speedBps > 0 && progress < 1 ? (file.size * copies * (1 - progress)) / speedBps : undefined;
 
   return (
     <div className={`filecard ${mine ? 'mine' : ''} ${status}`} id={`filecard-${file.id}`}>
@@ -548,10 +580,12 @@ function FileCard({
 
         {showProgress && speedBps != null && speedBps > 0 && (
           <div className="filecard-speed">
-            {formatBytes(speedBps)}/s
+            {copies > 1 && '合计 '}{formatBytes(speedBps)}/s
             {etaSeconds != null && etaSeconds > 0 && <span> · 剩余约 {formatEta(etaSeconds)}</span>}
           </div>
         )}
+
+        {transfer && <DeliveryDetails transfer={transfer} />}
 
         {download?.status === 'starting' && <div className="filecard-wait">请选择保存位置…</div>}
         {(download?.status === 'done' || blobSaved) && (

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
-import { Delivery } from '../apps/web/src/lib/delivery.ts';
+import { Delivery, sampleRate } from '../apps/web/src/lib/delivery.ts';
 import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
 import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, TURN_WINDOW, FlowWindow } from '../apps/web/src/lib/flowWindow.ts';
 import { nativeTurnServer, turnServer } from '../apps/web/src/lib/turn.ts';
@@ -209,6 +209,13 @@ test('按发送尝试和已确认成员分别统计直连和中继', t => {
   });
 });
 
+test('频繁的 ACK 仍能显示速度，重新开始时不会把旧断点计入速度', () => {
+  let sample = sampleRate(undefined, 9000, 0);
+  for (let i = 1; i <= 3; i++) sample = sampleRate(sample, 9000 + i * 100, i * 100);
+  assert.equal(sample.speedBps, 1000);
+  assert.equal(sampleRate(sample, 0, 400).speedBps, undefined);
+});
+
 test('混合房间固定原收件人，重试只补发未确认成员，空文件也要等确认', () => {
   const delivery = new Delivery();
   const a = { id: 'desktop' }, b = { id: 'browser' }, late = { id: 'new' };
@@ -220,7 +227,10 @@ test('混合房间固定原收件人，重试只补发未确认成员，空文�
   assert.deepEqual(delivery.update(a.id, 0, 0), { progress: 0.5, complete: false });
   assert.equal(delivery.directOnly, false);
   assert.equal(delivery.pending([a, late]), null);
+  assert.deepEqual(delivery.snapshot().map(p => [p.route, p.delivered, p.error]),
+    [['quic', true, undefined], ['rtc', false, '已离线']]);
   assert.deepEqual(delivery.pending([late, b]), [b]);
+  assert.equal(delivery.snapshot()[1].error, undefined);
   assert.deepEqual(delivery.update(b.id, 0, 0), { progress: 1, complete: true });
   assert.deepEqual(delivery.pending([a, b, late]), []);
 });

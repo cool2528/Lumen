@@ -102,6 +102,7 @@ extern "C" {
     fn np2p_external_start(engine: Handle, key: *const u8) -> c_int;
     fn np2p_external_submit(engine: Handle, frame: *const u8, size: usize) -> c_int;
     fn np2p_engine_destroy(engine: Handle);
+    fn np2p_diagnostics_json(engine: Handle, buffer: *mut c_char, capacity: usize) -> c_int;
     fn np2p_transfer_create_with_pause(
         engine: Handle,
         config: &TransferConfig,
@@ -528,6 +529,16 @@ impl<'a> Quic<'a> {
         } else {
             Err("quic-source")
         }
+    }
+
+    pub fn stats(&self) -> Option<Value> {
+        // Keep addresses and the full diagnostics snapshot inside the host.
+        let mut buf = [0u8; 4096];
+        let size =
+            unsafe { np2p_diagnostics_json(self.engine, buf.as_mut_ptr().cast(), buf.len()) };
+        let d: Value = serde_json::from_slice(buf.get(..size as usize)?).ok()?;
+        Some(json!({"kind":"quic-stats","rttMs":d["rtt_ema_ms"],
+            "bytesSent":d["stream_bytes_sent"],"bytesReceived":d["stream_bytes_received"]}))
     }
 
     pub fn pause(&self, tid: u64, paused: bool) -> bool {

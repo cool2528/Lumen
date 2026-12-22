@@ -26,7 +26,7 @@ import { diagnostic, failureKind } from './diagnostics';
 import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type LinkDetailInfo, type RtcHooks, type SignalData, type StreamMode } from './rtc';
 import { NativeTransport, desktopEngineEnabled, type PairRequest } from './nativeTransport';
 import { releaseSource, smallWebFile, type SendFile } from './fileSource';
-import { Delivery, type Route } from './delivery';
+import { Delivery, sampleRate, type Rate, type Recipient, type Route } from './delivery';
 import { NetworkMetrics } from './networkMetrics';
 import { nativeTurnServer } from './turn';
 import { downloadFile, uploadFile } from './relay';
@@ -53,7 +53,9 @@ export type TransferState = {
   error?: string;
   /** 平滑后的传输速度（bytes/s），由 patchTransfer 按进度采样计算 */
   speedBps?: number;
-  progressAt?: number;
+  rate?: Rate;
+  route?: Route;
+  recipients?: Recipient[];
   /** 用户主动取消（用于抑制待发送卡片与区分失败原因） */
   cancelled?: boolean;
   ts: number;
@@ -151,30 +153,15 @@ export function useLumen() {
     setTransfers((prev) => {
       const cur = prev[id];
       if (!cur || (from && cur.peer !== from)) return prev;
-      // 按进度增量采样速度（EMA 平滑），供卡片展示速率与剩余时间
-      let speedBps = cur.speedBps;
-      const finished = patch.status === 'done' || patch.status === 'failed';
-      if (finished || patch.paused != null || cur.paused) {
-        speedBps = undefined;
-      } else if (patch.progress != null && cur.size > 0) {
-        const now = Date.now();
-        const dt = (now - (cur.progressAt ?? cur.ts)) / 1000;
-        const delta = patch.progress - cur.progress;
-        if (dt >= 0.12 && delta > 0) {
-          const instant = (delta * cur.size) / dt;
-          speedBps = cur.speedBps != null ? cur.speedBps * 0.65 + instant * 0.35 : instant;
-        }
+      const status = patch.status ?? cur.status;
+      const paused = status === 'active' && (patch.paused ?? cur.paused);
+      let rate = cur.rate;
+      if (status !== 'active' || paused || patch.paused != null) rate = undefined;
+      else if (patch.progress != null && cur.size > 0) {
+        const count = (patch.recipients ?? cur.recipients)?.length || 1;
+        rate = sampleRate(rate, patch.progress * cur.size * count, performance.now());
       }
-      return {
-        ...prev,
-        [id]: {
-          ...cur,
-          ...patch,
-          paused: !finished && (patch.paused ?? cur.paused),
-          speedBps,
-          progressAt: patch.progress != null || patch.paused != null ? Date.now() : cur.progressAt,
-        },
-      };
+      return { ...prev, [id]: { ...cur, ...patch, paused, rate, speedBps: rate?.speedBps } };
     });
   }, []);
 
@@ -216,6 +203,7 @@ export function useLumen() {
       mime: meta.mime,
       dir: 'in',
       peer: from,
+      route: mode === 'p2p' ? 'webview' : mode,
       progress: 0,
       status: 'active',
       mode,
@@ -642,6 +630,20 @@ export function useLumen() {
 
   /* ───────────── 对外动作 ───────────── */
 
+  const reconnectNow = useCallback(() => {
+    const peer = meRef.current;
+    if (!peer || closedByUserRef.current || wsRef.current?.readyState !== WebSocket.CLOSED) return;
+    if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
+    if (reconnectTickTimer.current) window.clearInterval(reconnectTickTimer.current);
+    setReconnectIn(0);
+    openSocket(peer, roomRef.current);
+  }, [openSocket]);
+
+  const reconnectPeer = useCallback((peerId: string) => {
+    if (nativeRef.current?.rtc) void nativeRef.current.waitRtc(peerId, 8000, true);
+    else if (rtcSupported) void rtcRef.current?.retryOpen(peerId, 'manual');
+  }, []);
+
   const connect = useCallback(
     (roomCode: string, nickname: string) => {
       generation.current++;
@@ -732,12 +734,12 @@ export function useLumen() {
           const others = previous.filter(p => p.session !== pair.session);
           return pair.sas ? [...others, pair] : others;
         }),
-        onNativeStart: (from, meta, offset, mode) => {
+        onNativeStart: (from, meta, offset, mode, route) => {
           const card = incomingMeta.current.get(meta.id);
           const display = card?.peer === from ? card.meta : meta;
           addTransfer({
             id: meta.id, peer: from, name: display.name, mime: display.mime, size: meta.size,
-            status: 'active', dir: 'in', mode, ts: Date.now(),
+            status: 'active', dir: 'in', mode, route, ts: Date.now(),
             progress: meta.size ? offset / meta.size : 0,
           });
         },
@@ -870,12 +872,12 @@ export function useLumen() {
         : undefined;
       /* 2. Tailnet 房间直接使用私有连接。普通房间优先尝试 WebRTC。 */
       if (!active() || turnRequests.current.has(fileId)) return;
+      const targets = delivery.pending(peersRef.current.filter(p => p.id !== meRef.current?.id));
       addTransfer({
         id: fileId, name: file.name, size: file.size, mime,
-        dir: 'out', progress: 0, status: 'pending', mode, ts: Date.now(),
+        dir: 'out', progress: delivery.fraction, recipients: delivery.snapshot(), status: 'pending', mode, ts: Date.now(),
         managedTurn: server === 'managed', requestingTurn: server === 'managed',
       });
-      const targets = delivery.pending(peersRef.current.filter(p => p.id !== meRef.current?.id));
       if (!targets) {
         patchTransfer(fileId, { status: 'failed', error: '原接收方已离线，请等对方重新入房后重试', directOnly: delivery.directOnly });
         return;
@@ -983,12 +985,15 @@ export function useLumen() {
         const results = await Promise.all(targets.map(async p => {
           const started = performance.now();
           const outcome = await connect(p);
-          if (active()) metrics.current.connection(outcome, Math.round(performance.now() - started));
+          if (active()) {
+            metrics.current.connection(outcome, Math.round(performance.now() - started));
+            if (outcome !== 'open') delivery.fail(p.id, outcome === 'denied' ? '配对未完成' : '直连未建立');
+          }
           return outcome;
         }));
         if (!active()) return;
         if (results.includes('denied')) {
-          patchTransfer(fileId, { status: 'failed', directOnly: true,
+          patchTransfer(fileId, { status: 'failed', directOnly: true, recipients: delivery.snapshot(),
             error: 'NativeP2P 安全配对未完成，已停止发送。请重新核对安全码后重试' });
           return;
         }
@@ -1012,13 +1017,18 @@ export function useLumen() {
           }
           delivery.announced = true;
         }
-        patchTransfer(fileId, { progress: 0, status: 'active', mode });
+        for (const id of reachable) delivery.routes.set(id, routes.get(id) ?? (mode === 'turn' ? 'turn' : 'live'));
+        patchTransfer(fileId, { progress: delivery.fraction, recipients: delivery.snapshot(), status: 'active', mode });
         const remaining = new Set(reachable);
         let failure = '';
         let lastUpdate = 0;
         const settle = (peer: string, error?: string) => {
           remaining.delete(peer);
-          if (error) failure ||= error;
+          if (error) {
+            failure ||= error;
+            delivery.fail(peer, error);
+          }
+          patchTransfer(fileId, { progress: delivery.fraction, recipients: delivery.snapshot() });
           if (remaining.size) return;
           if (mode === 'turn') closeTurn();
           if (failure) {
@@ -1031,14 +1041,13 @@ export function useLumen() {
         };
 
         for (const peerId of reachable) {
-          const route = routes.get(peerId) ?? (mode === 'turn' ? 'turn' : 'live');
-          delivery.routes.set(peerId, route);
+          const route = delivery.routes.get(peerId)!;
           const progress = (sent: number, total: number) => {
             if (!active() || !remaining.has(peerId)) return;
             const update = delivery.update(peerId, sent, total);
             const now = Date.now();
-            if (update.complete || now - lastUpdate >= 100) {
-              patchTransfer(fileId, { progress: update.progress });
+            if (sent !== total && now - lastUpdate >= 100) {
+              patchTransfer(fileId, { progress: update.progress, recipients: delivery.snapshot() });
               lastUpdate = now;
             }
             if (sent === total) {
@@ -1059,7 +1068,7 @@ export function useLumen() {
         if (mode === 'turn') closeTurn();
         diagnostic('transfer.unavailable', { transfer: fileId, mode, stage: 'connect', peers: targets.length, reachable: reachable.length });
         patchTransfer(fileId, {
-          status: 'failed', directOnly: delivery.directOnly,
+          status: 'failed', directOnly: delivery.directOnly, recipients: delivery.snapshot(),
           error: mode === 'live' ? '房间中缺少可接收的成员，请重试'
             : mode === 'relay' ? '此文件无法使用暂存，请选择其他传输方式'
             : targets.length === 0 ? '没有接收方在线，文件未上传云端'
@@ -1246,6 +1255,8 @@ export function useLumen() {
     liveAvailable: !tailnet && status === 'online' && liveEnabled && peers.some((p) => p.id !== me?.id)
       && peers.every((p) => p.id === me?.id || p.liveFiles),
     reconnectIn,
+    reconnectNow,
+    reconnectPeer: !tailnet && (nativeRef.current?.rtc || rtcSupported) ? reconnectPeer : undefined,
     connect,
     disconnect,
     sendText,

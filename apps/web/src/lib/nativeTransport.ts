@@ -25,6 +25,7 @@ export type NativeSignal = {
 export type PairRequest = { peer: string; session: string; sas: string };
 type NativeEvent = { session: string } & (
   | IceStats
+  | { kind: 'quic-stats'; rttMs: number; bytesSent: number; bytesReceived: number }
   | { kind: 'prepared'; id: string; reused: boolean }
   | { kind: 'window'; id: string; bytes: number }
   | { kind: 'pause'; id: string; paused: boolean }
@@ -51,7 +52,7 @@ export interface NativeBridge {
 
 type Hooks = RtcHooks & {
   onPair: (pair: PairRequest) => void;
-  onNativeStart: (peer: string, meta: IncomingMeta, offset: number, mode: 'p2p' | 'turn') => void;
+  onNativeStart: (peer: string, meta: IncomingMeta, offset: number, mode: 'p2p' | 'turn', route: Engine | 'native-turn') => void;
 };
 type Result = 'open' | 'unavailable' | 'denied';
 type Task = {
@@ -223,6 +224,13 @@ export class NativeTransport {
       case 'prepared':
         diagnostic('transfer.manifest', { peer, transfer: event.id, reused: event.reused });
         break;
+      case 'quic-stats':
+        if (link.open) this.hooks.onLinkDetail?.(peer, {
+          engine: 'native-quic', protocol: 'QUIC / UDP', pairType: 'direct',
+          rttMs: event.rttMs > 0 ? Math.round(event.rttMs * 10) / 10 : undefined,
+          bytesSent: event.bytesSent, bytesReceived: event.bytesReceived,
+        });
+        break;
       case 'stats': {
         const previous = link.stats;
         link.stats = event;
@@ -263,7 +271,7 @@ export class NativeTransport {
       case 'incoming':
         if (link.turn) window.clearTimeout(link.timer);
         link.incoming.set(event.meta.id, event.meta);
-        this.hooks.onNativeStart(peer, event.meta, event.offset, link.turn ? 'turn' : 'p2p');
+        this.hooks.onNativeStart(peer, event.meta, event.offset, link.turn ? 'turn' : 'p2p', link.turn ? 'native-turn' : engine);
         diagnostic('transfer.start', { peer, engine, direction: 'in', transfer: event.meta.id,
           bytes: event.meta.size, resumeOffset: event.offset });
         break;

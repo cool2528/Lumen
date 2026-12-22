@@ -56,7 +56,7 @@ impl Pair {
                 self.command(1 - side, json!({"op":"signal","data":event["data"]}));
             } else if !matches!(
                 event["kind"].as_str(),
-                Some("stats" | "prepared" | "window")
+                Some("stats" | "quic-stats" | "prepared" | "window")
             ) {
                 return (side, event);
             }

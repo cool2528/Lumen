@@ -41,6 +41,7 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
     session.emit(json!({"kind":"signal","data":{"kind":"key","key":key}}));
     let mut transfers = HashMap::<u64, Transfer>::new();
     let mut open = false;
+    let mut next_stats = Instant::now();
     while !session.bus.stopping.load(Ordering::Acquire) {
         if session.bus.overloaded.load(Ordering::Acquire) {
             return Err("overloaded");
@@ -189,6 +190,12 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                 session.bus.cancelled.lock().unwrap().remove(&id);
             }
             Ok(Message::Rtc(_)) => unreachable!(),
+        }
+        if open && Instant::now() >= next_stats {
+            if let Some(stats) = peer.stats() {
+                session.emit(stats);
+            }
+            next_stats = Instant::now() + Duration::from_secs(3);
         }
         if transfers
             .values()
