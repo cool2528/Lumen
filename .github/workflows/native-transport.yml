@@ -1,0 +1,132 @@
+name: NativeP2P 桌面试验包
+
+on:
+  workflow_dispatch:
+    inputs:
+      native_commit:
+        description: '包含 WebRTC SDK 的 cool2528/native-p2p 完整提交 SHA'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, platform: windows-x64, bundle: 'nsis/Lumen Native_*.exe' }
+          - { os: macos-15, platform: macos-arm64, bundle: 'dmg/Lumen Native_*.dmg' }
+          - { os: ubuntu-24.04, platform: linux-x64, bundle: 'deb/Lumen Native_*.deb' }
+    defaults:
+      run:
+        shell: bash
+        working-directory: Lumen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Lumen
+          persist-credentials: false
+      - name: 校验原生源码版本
+        env:
+          NATIVE_COMMIT: ${{ inputs.native_commit }}
+        run: '[[ "$NATIVE_COMMIT" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          repository: cool2528/native-p2p
+          ref: ${{ inputs.native_commit }}
+          path: native-p2p
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: Lumen/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 准备 GTK 和 WebKit
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: 构建静态 OpenSSL
+        if: runner.os != 'Windows'
+        run: python ../native-p2p/scripts/ci_build.py dependencies --platform "${{ matrix.platform }}"
+      - uses: actions/checkout@v4
+        if: runner.os == 'Windows'
+        with:
+          repository: microsoft/vcpkg
+          ref: 127402f1c75bb3d5ff6bce04b285faa4930a5aca
+          path: vcpkg
+          persist-credentials: false
+      - name: 构建静态 OpenSSL，匹配 Rust 的动态 CRT
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: vcpkg
+        run: |
+          $env:VCPKG_ROOT = $PWD.Path
+          .\bootstrap-vcpkg.bat -disableMetrics
+          .\vcpkg.exe install openssl:x64-windows-static-md
+          "OPENSSL_ROOT_DIR=$PWD\installed\x64-windows-static-md" >> $env:GITHUB_ENV
+      - name: 构建 SDK、运行传输测试并打包
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          npm ci
+          bash scripts/fetch-node-sidecar.sh
+          python scripts/prepare-native-transport.py --test --bundle
+      - name: 核对试用包资源，并用包内 Node 运行服务测试
+        run: |
+          bundle=apps/desktop/src-tauri/target/release/bundle
+          dest="$(mktemp -d)"
+          ext=""
+          case "$RUNNER_OS" in
+            Windows)
+              7z x "$bundle/nsis/Lumen Native_"*.exe "-o$(cygpath -w "$dest")"
+              bin="$dest"
+              resources="$dest"
+              ext=".exe"
+              ;;
+            Linux)
+              dpkg-deb -x "$bundle/deb/Lumen Native_"*.deb "$dest"
+              bin="$dest/usr/bin"
+              resources="$dest/usr/lib/Lumen Native"
+              ;;
+            macOS)
+              hdiutil attach -readonly -nobrowse -mountpoint "$dest" "$bundle/dmg/Lumen Native_"*.dmg
+              trap 'hdiutil detach "$dest"' EXIT
+              app="$dest/Lumen Native.app"
+              codesign --verify --deep --strict "$app"
+              bin="$app/Contents/MacOS"
+              resources="$app/Contents/Resources"
+              ;;
+          esac
+          test -f "$bin/lumen-native$ext"
+          cmp apps/server/dist/index.mjs "$resources/server/server.mjs"
+          cmp apps/web/dist/index.html "$resources/web/index.html"
+          for file in apps/desktop/src-tauri/binaries/native-notices/*; do
+            cmp "$file" "$resources/native-notices/$(basename "$file")"
+          done
+          "$bin/lumen-native-peer$ext" --version
+          "$bin/lumen-native-node$ext" scripts/smoke.mjs --bundled
+      - name: 验证浏览器双向收发和混合房间
+        run: |
+          node node_modules/playwright-core/cli.js install chromium firefox
+          node scripts/native-webrtc-e2e.mjs
+          LUMEN_BROWSER=firefox node scripts/native-webrtc-e2e.mjs
+          node scripts/native-desktop-e2e.mjs --large
+      - name: 验证 Edge 双向收发
+        if: runner.os == 'Windows'
+        run: LUMEN_BROWSER=edge node scripts/native-webrtc-e2e.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumen-native-${{ matrix.platform }}
+          path: Lumen/apps/desktop/src-tauri/target/release/bundle/${{ matrix.bundle }}
+          if-no-files-found: error
+          retention-days: 7
