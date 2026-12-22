@@ -6,6 +6,7 @@ import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
 import { Delivery } from '../apps/web/src/lib/delivery.ts';
 import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
+import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, TURN_WINDOW, FlowWindow } from '../apps/web/src/lib/flowWindow.ts';
 import { nativeTurnServer, turnServer } from '../apps/web/src/lib/turn.ts';
 import { NetworkMetrics } from '../apps/web/src/lib/networkMetrics.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
@@ -100,11 +101,37 @@ test('WebRTC 续传校验前缀，内容变化时自动从零开始，再核对�
   }
 });
 
+test('直连按落盘确认调整窗口，兼容旧端和中继的固定窗口', async t => {
+  const pair = await channelPair(t);
+  await pair.send(Buffer.alloc(FLOW_WINDOW + 1));
+  assert.equal(pair.controls.find(m => m.k === 'meta').window, 1);
+  assert.equal(pair.controls.find(m => m.k === 'ready').ackEvery, DIRECT_ACK);
+  assert.deepEqual(pair.controls.filter(m => m.k === 'ack').map(m => m.received),
+    [DIRECT_ACK, DIRECT_ACK * 2, DIRECT_ACK * 3, FLOW_WINDOW, FLOW_WINDOW + 1]);
+  const window = new FlowWindow();
+  let offset = 12345, now = 0;
+  window.ready('p2p', DIRECT_ACK, offset, now);
+  window.acknowledge(offset + DIRECT_ACK, ++now);
+  assert.equal(window.limit, FLOW_WINDOW);
+  for (let i = 0; i < 16; i++) window.acknowledge(offset += window.limit, now += 100);
+  assert.equal(window.limit, FLOW_WINDOW * 4);
+  for (let i = 0; i < 6; i++) window.acknowledge(offset += window.limit, now += 1500);
+  assert.equal(window.limit, FLOW_WINDOW / 2);
+  for (const [mode, ack, expected] of [
+    ['p2p', undefined, FLOW_WINDOW], ['live', DIRECT_ACK, FLOW_WINDOW],
+    ['turn', TURN_ACK, TURN_WINDOW], ['turn', undefined, FLOW_WINDOW],
+  ]) {
+    window.ready(mode, ack, 0, 0);
+    window.acknowledge(FLOW_WINDOW, 50);
+    assert.equal(window.limit, expected);
+  }
+});
+
 test('旧版 flow 首传可以完成，不接续未经验证的旧版断点', async t => {
   for (const offset of [0, 3]) {
     await t.test(String(offset), async inner => {
       const pair = await channelPair(inner, { intercept(msg) {
-        if (msg.k === 'meta') delete msg.integrity;
+        if (msg.k === 'meta') { delete msg.integrity; delete msg.window; }
         if (msg.k === 'ready') msg.offset = offset;
         return msg;
       } });
@@ -113,6 +140,7 @@ test('旧版 flow 首传可以完成，不接续未经验证的旧版断点', as
         assert.equal(pair.chunks.length, 0);
       } else {
         await pair.send('hello world');
+        assert.equal(pair.controls.find(m => m.k === 'ready').ackEvery, FLOW_WINDOW);
         assert.equal(Buffer.concat(pair.chunks).toString(), 'hello world');
         assert.equal(pair.completed.length, 1);
       }

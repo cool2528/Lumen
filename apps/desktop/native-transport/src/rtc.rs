@@ -7,8 +7,47 @@ use std::{collections::VecDeque, io::Write};
 
 const CHUNK: usize = 16 * 1024;
 const WINDOW: u64 = 1024 * 1024;
+const ACK: u64 = WINDOW / 4;
+const TURN_ACK: u64 = 32 * 1024;
+const TURN_WINDOW: u64 = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
+
+// A cumulative ACK advances the right edge immediately. Sample one full
+// window before adjusting it, independently of SCTP congestion control.
+struct FlowWindow {
+    limit: u64,
+    adaptive: bool,
+    sampled: u64,
+    since: Instant,
+}
+
+impl FlowWindow {
+    fn new() -> Self {
+        Self {
+            limit: WINDOW,
+            adaptive: false,
+            sampled: 0,
+            since: Instant::now(),
+        }
+    }
+
+    fn acknowledge(&mut self, received: u64, now: Instant) -> bool {
+        if !self.adaptive || received - self.sampled < self.limit {
+            return false;
+        }
+        let elapsed = now.duration_since(self.since);
+        let previous = self.limit;
+        if elapsed < Duration::from_millis(250) {
+            self.limit = (previous + ACK).min(4 * WINDOW);
+        } else if elapsed > Duration::from_secs(1) {
+            self.limit = (previous / (2 * ACK)).max(2) * ACK;
+        }
+        self.sampled = received;
+        self.since = now;
+        self.limit != previous
+    }
+}
 
 struct Sender {
     task: Outgoing,
@@ -19,6 +58,8 @@ struct Sender {
     ready: bool,
     sent: u64,
     acknowledged: u64,
+    window: FlowWindow,
+    next_progress: Instant,
     pending: Vec<u8>,
     finishing: bool,
     activity: Instant,
@@ -33,6 +74,8 @@ struct ReceiverFile {
     resumable: bool,
     written: u64,
     confirmed: u64,
+    ack_every: u64,
+    next_progress: Instant,
     activity: Instant,
 }
 
@@ -71,7 +114,8 @@ impl Channel<'_> {
         let m = &task.meta;
         self.control(
             json!({"k":"meta","id":m.id,"name":m.name,"mime":m.mime,"size":m.size,
-                            "flow":1,"integrity":"sha256","attempt":task.attempt}),
+                            "flow":1,"window":if self.session.turn.is_none() {1} else {0},
+                            "integrity":"sha256","attempt":task.attempt}),
         );
         self.outgoing = Some(Sender {
             task,
@@ -82,6 +126,8 @@ impl Channel<'_> {
             ready: false,
             sent: 0,
             acknowledged: 0,
+            window: FlowWindow::new(),
+            next_progress: Instant::now(),
             pending: Vec::with_capacity(CHUNK),
             finishing: false,
             activity: Instant::now(),
@@ -113,7 +159,7 @@ impl Channel<'_> {
             return Ok(());
         }
         let total = tx.task.meta.size;
-        let end = total.min(tx.acknowledged + WINDOW);
+        let end = total.min(tx.acknowledged + tx.window.limit);
         while tx.sent < end {
             if self.session.bus.cancelled(&tx.task.meta.id) {
                 return Ok(());
@@ -172,7 +218,13 @@ impl Channel<'_> {
         }
     }
 
-    fn begin(&mut self, meta: Meta, attempt: String, integrity: bool) -> Result<(), &'static str> {
+    fn begin(
+        &mut self,
+        meta: Meta,
+        attempt: String,
+        integrity: bool,
+        adaptive: bool,
+    ) -> Result<(), &'static str> {
         let flow = !attempt.is_empty();
         if self
             .session
@@ -208,8 +260,15 @@ impl Channel<'_> {
         })?;
         self.session
             .emit(json!({"kind":"incoming","meta":meta,"offset":offset}));
+        let ack_every = if self.session.turn.is_some() {
+            TURN_ACK
+        } else if adaptive {
+            ACK
+        } else {
+            WINDOW
+        };
         if flow {
-            let mut ready = json!({"k":"ready","id":meta.id,"attempt":attempt,"offset":offset});
+            let mut ready = json!({"k":"ready","id":meta.id,"attempt":attempt,"offset":offset,"ackEvery":ack_every});
             if let Some(hash) = &digest {
                 ready["integrity"] = json!("sha256");
                 if offset != 0 {
@@ -227,6 +286,8 @@ impl Channel<'_> {
             resumable: offset > 0,
             written: offset,
             confirmed: offset,
+            ack_every,
+            next_progress: Instant::now(),
             activity: Instant::now(),
         });
         Ok(())
@@ -249,7 +310,7 @@ impl Channel<'_> {
         rx.confirmed = 0;
         rx.activity = Instant::now();
         self.session.progress(&rx.meta.id, "in", 0, rx.meta.size);
-        let ready = json!({"k":"ready","id":rx.meta.id,"attempt":rx.attempt,"offset":0,"integrity":"sha256"});
+        let ready = json!({"k":"ready","id":rx.meta.id,"attempt":rx.attempt,"offset":0,"integrity":"sha256","ackEvery":rx.ack_every});
         self.control(ready);
     }
 
@@ -269,10 +330,13 @@ impl Channel<'_> {
         rx.resumable = false;
         rx.written += data.len() as u64;
         rx.activity = Instant::now();
-        if rx.written - rx.confirmed >= WINDOW || rx.written == rx.meta.size {
+        if rx.written - rx.confirmed >= rx.ack_every || rx.written == rx.meta.size {
             rx.confirmed = rx.written;
-            self.session
-                .progress(&rx.meta.id, "in", rx.written, rx.meta.size);
+            if rx.activity >= rx.next_progress || rx.written == rx.meta.size {
+                self.session
+                    .progress(&rx.meta.id, "in", rx.written, rx.meta.size);
+                rx.next_progress = rx.activity + Duration::from_millis(100);
+            }
             if !rx.attempt.is_empty() {
                 let ack =
                     json!({"k":"ack","id":rx.meta.id,"attempt":rx.attempt,"received":rx.written});
@@ -310,7 +374,7 @@ impl Channel<'_> {
             let meta: Meta = serde_json::from_value(msg.clone()).map_err(|_| "metadata")?;
             let attempt = if msg["flow"] == 1 { attempt } else { "" };
             let integrity = !attempt.is_empty() && msg["integrity"] == "sha256";
-            if let Err(reason) = self.begin(meta, attempt.into(), integrity) {
+            if let Err(reason) = self.begin(meta, attempt.into(), integrity, msg["window"] == 1) {
                 self.session.failed(id, "in", reason);
                 self.control(json!({"k":"abort","id":id,"attempt":attempt,"reason":reason}));
             }
@@ -375,6 +439,13 @@ impl Channel<'_> {
                 tx.acknowledged = offset;
                 tx.ready = true;
                 tx.activity = Instant::now();
+                if self.session.turn.is_some() && msg["ackEvery"] == TURN_ACK {
+                    tx.window.limit = TURN_WINDOW;
+                } else if self.session.turn.is_none() && msg["ackEvery"] == ACK {
+                    tx.window.adaptive = true;
+                    tx.window.sampled = offset;
+                    tx.window.since = tx.activity;
+                }
                 // A ready receiver owns this attempt, including one starting
                 // at byte zero. The UI must keep retries on this protocol.
                 self.session.progress(id, "out", offset, total);
@@ -391,7 +462,14 @@ impl Channel<'_> {
                     }
                     tx.acknowledged = received;
                     tx.activity = Instant::now();
-                    self.session.progress(id, "out", received, total);
+                    if tx.window.acknowledge(received, tx.activity) {
+                        self.session
+                            .emit(json!({"kind":"window","bytes":tx.window.limit,"id":id}));
+                    }
+                    if tx.activity >= tx.next_progress || received == total {
+                        self.session.progress(id, "out", received, total);
+                        tx.next_progress = tx.activity + Duration::from_millis(100);
+                    }
                 }
             }
             "complete" if tx.finishing => {

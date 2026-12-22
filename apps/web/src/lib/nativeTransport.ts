@@ -26,6 +26,7 @@ export type PairRequest = { peer: string; session: string; sas: string };
 type NativeEvent = { session: string } & (
   | IceStats
   | { kind: 'prepared'; id: string; reused: boolean }
+  | { kind: 'window'; id: string; bytes: number }
   | { kind: 'state'; state: 'open'; elapsedMs: number }
   | { kind: 'signal'; data: RtcSignal | QuicData }
   | { kind: 'pair'; sas: string }
@@ -213,6 +214,9 @@ export class NativeTransport {
         }
         break;
       }
+      case 'window':
+        diagnostic('transfer.window', { peer, transfer: event.id, windowBytes: event.bytes });
+        break;
       case 'prepared':
         diagnostic('transfer.manifest', { peer, transfer: event.id, reused: event.reused });
         break;

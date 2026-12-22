@@ -16,6 +16,7 @@ import { adjacentMapping } from './iceMapping';
 import { rtcPorts } from './rtcPorts';
 import { DESKTOP_CONNECTION } from './env';
 import { sourceStream, type SendFile } from './fileSource';
+import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, FlowWindow } from './flowWindow';
 import type { NativeSignal } from './nativeTransport';
 
 export type RtcSignal = { generation?: string } & (
@@ -92,6 +93,7 @@ type Recv = {
   writer: Promise<IncomingWriter>;
   writing: Promise<void>;
   integrity: boolean;
+  ackEvery: number;
   digest?: ReturnType<typeof sha256.create>;
   canRestart?: boolean;
   finishing?: boolean;
@@ -114,7 +116,7 @@ type Outgoing = {
   finishing?: boolean;
   acknowledged: number;
   sent: number;
-  turnWindow: boolean;
+  window: FlowWindow;
   complete: boolean;
   error?: string;
   waiters: Set<() => void>;
@@ -166,10 +168,6 @@ export const rtcSupported = typeof RTCPeerConnection !== 'undefined';
 
 const DC_LABEL = 'lumen-file';
 const HIGH_WATER = 8 * 1024 * 1024;
-const FLOW_WINDOW = 1024 * 1024;
-// TURN 慢链路尽早确认，限制在途数据。旧接收端只会每 1 MiB 确认一次。
-const TURN_ACK = 32 * 1024;
-const TURN_WINDOW = 256 * 1024;
 const LEGACY_MAX = 25 * 1024 * 1024;
 
 function turnKey(peerId: string, fileId: string): string {
@@ -480,8 +478,8 @@ export class RtcManager {
           outgoing.ready = true;
           outgoing.integrity = msg.integrity === 'sha256';
           outgoing.prefixSha256 = msg.prefixSha256;
-          outgoing.turnWindow = link.mode === 'turn' && msg.ackEvery === TURN_ACK;
           outgoing.resumeOffset = msg.offset ?? 0;
+          outgoing.window.ready(link.mode, msg.ackEvery, outgoing.resumeOffset, performance.now());
         }
         else if (msg.k === 'ack' && Number.isSafeInteger(msg.received) &&
             msg.received > outgoing.acknowledged && msg.received <= outgoing.sent) {
@@ -490,6 +488,7 @@ export class RtcManager {
               mode: link.mode, sentBytes: outgoing.sent, ackBytes: msg.received });
           }
           outgoing.acknowledged = msg.received;
+          outgoing.window.acknowledge(msg.received, performance.now());
         }
         else if (msg.k === 'complete' && outgoing.finishing) {
           if (outgoing.integrity && msg.sha256 !== outgoing.sha256) outgoing.error = '接收方完整性校验失败';
@@ -513,7 +512,7 @@ export class RtcManager {
           receiving.received = receiving.written = 0;
           this.hooks.onIncomingProgress(link.peerId, msg.id, 0, receiving.meta.size);
           link.dc?.send(JSON.stringify({ k: 'ready', id: msg.id, attempt: msg.attempt, offset: 0,
-            integrity: 'sha256', ackEvery: link.mode === 'turn' ? TURN_ACK : undefined }));
+            integrity: 'sha256', ackEvery: receiving.ackEvery }));
         });
         void receiving.writing.catch(err => this.failReceive(link, receiving, errorText(err, '重新接收失败'), 'restart', true));
       }
@@ -536,6 +535,7 @@ export class RtcManager {
         }
         const recv: Recv = {
           meta, integrity, received: 0, written: 0, chunks: [], chunkBytes: 0,
+          ackEvery: link.mode === 'turn' ? TURN_ACK : link.mode === 'p2p' && msg.window === 1 ? DIRECT_ACK : FLOW_WINDOW,
           writer: this.hooks.onIncomingStart(link.peerId, meta, flow, link.mode, integrity),
           writing: Promise.resolve(), flow, attempt, failed: false, nextLogAt: Date.now() + 10_000, nextProgressAt: 0,
         };
@@ -556,7 +556,7 @@ export class RtcManager {
             }
             link.dc.send(JSON.stringify({ k: 'ready', id: meta.id, attempt,
               integrity: integrity ? 'sha256' : undefined, prefixSha256: writer.prefixSha256,
-              ackEvery: link.mode === 'turn' ? TURN_ACK : undefined, ...(offset > 0 ? { offset } : {}) }));
+              ackEvery: recv.ackEvery, ...(offset > 0 ? { offset } : {}) }));
             diagnostic('transfer.ready', { ...fields, resumeOffset: offset || undefined });
           }
         }).catch((err) => this.failReceive(link, recv, errorText(err, '无法准备接收文件'), 'prepare-writer'));
@@ -601,15 +601,15 @@ export class RtcManager {
       this.failReceive(link, recv, '接收数据超出文件大小');
       return;
     }
-    if (link.mode === 'live' && received - recv.written > FLOW_WINDOW + LIVE_CHUNK_SIZE) {
+    const pendingLimit = link.mode === 'live' ? FLOW_WINDOW + LIVE_CHUNK_SIZE : 4 * FLOW_WINDOW + CHUNK_SIZE;
+    if (recv.flow && received - recv.written > pendingLimit) {
       this.failReceive(link, recv, '文件数据到达过快，请重试');
       return;
     }
     recv.chunks.push(data);
     recv.chunkBytes += data.byteLength;
     recv.received = received;
-    const ackEvery = link.mode === 'turn' ? TURN_ACK : FLOW_WINDOW;
-    if (recv.chunkBytes >= ackEvery || recv.received === recv.meta.size) this.flushReceive(link, recv);
+    if (recv.chunkBytes >= recv.ackEvery || recv.received === recv.meta.size) this.flushReceive(link, recv);
   }
 
   private flushReceive(link: FileLink, recv: Recv): void {
@@ -633,7 +633,7 @@ export class RtcManager {
           attempt: recv.attempt, mode: link.mode, bytes: recv.meta.size, writtenBytes: written });
       }
       // 确认与界面刷新分离，快速中继时无需每写入一小块就重绘消息列表。
-      if (!link.turn || written === recv.meta.size || Date.now() >= recv.nextProgressAt) {
+      if (written === recv.meta.size || Date.now() >= recv.nextProgressAt) {
         this.hooks.onIncomingProgress(link.peerId, recv.meta.id, written, recv.meta.size);
         recv.nextProgressAt = Date.now() + 100;
       }
@@ -881,7 +881,7 @@ export class RtcManager {
     if (!dc || dc.readyState !== 'open') throw new Error('link-closed');
     const outgoing: Outgoing = {
       id: task.id, attempt: randomId(16), ready: false, resumeOffset: 0,
-      sent: 0, acknowledged: 0, turnWindow: false, complete: false, waiters: new Set(),
+      sent: 0, acknowledged: 0, window: new FlowWindow(), complete: false, waiters: new Set(),
     };
     link.outgoing = outgoing;
     const fields = { direction: 'out', peer: link.peerId, transfer: task.id, attempt: outgoing.attempt, mode: link.mode, bytes: task.file.size };
@@ -893,13 +893,14 @@ export class RtcManager {
       dc.send(JSON.stringify({
         k: 'meta', id: task.id, name: task.file.name.slice(0, 180), size: task.file.size,
         mime: task.file.type || 'application/octet-stream', flow: 1, integrity: 'sha256', attempt: outgoing.attempt,
+        window: link.mode === 'p2p' ? 1 : undefined,
       }));
       stage = 'wait-ready';
       const flow = await this.waitOutgoing(link, outgoing, () => outgoing.ready || !!outgoing.checking, link.mode === 'p2p' ? 3000 : 15_000);
       if (outgoing.checking && !outgoing.ready && !await this.waitOutgoing(link, outgoing, () => outgoing.ready, 300_000)) {
         throw new Error('等待接收方校验断点超时，请重试');
       }
-      diagnostic('transfer.ready', { ...fields, flow, windowBytes: outgoing.turnWindow ? TURN_WINDOW : FLOW_WINDOW });
+      diagnostic('transfer.ready', { ...fields, flow, windowBytes: outgoing.window.limit });
       const total = task.file.size;
       if (link.mode !== 'p2p' && !flow) throw new Error('接收方未准备好，请确认对方在线后重试');
       if (!flow && total > LEGACY_MAX) {
@@ -961,21 +962,23 @@ export class RtcManager {
             dc.send(slice);
             sent += slice.byteLength;
             outgoing.sent = sent;
-            if (flow && (outgoing.turnWindow || sent - lastAck >= FLOW_WINDOW || sent === total)) {
-              // 新版中继收到确认即补充数据，兼容旧端的整窗确认。文件尾必须全部确认。
-              const maxPending = outgoing.turnWindow && sent < total ? TURN_WINDOW - 1 : 0;
-              while (sent - outgoing.acknowledged > maxPending) {
+            if (flow) {
+              // 每个累计 ACK 都能腾出发送额度。文件尾仍等全部写入确认。
+              while (sent - outgoing.acknowledged > (sent === total ? 0 : outgoing.window.limit - 1)) {
                 stage = 'wait-write-ack';
                 const before = outgoing.acknowledged;
                 if (!await this.waitOutgoing(link, outgoing, () => outgoing.acknowledged > before, 60_000)) {
                   throw new Error(link.turn ? 'TURN 中继超时，60 秒未收到新确认，请检查双方网络或改用实时转发'
                     : '等待接收确认超时，请检查双方网络并重试');
                 }
+              }
+              if (outgoing.acknowledged > lastAck) {
                 lastAck = outgoing.acknowledged;
                 if (lastAck < total) task.onProgress?.(lastAck, total);
                 if (Date.now() >= nextLogAt) {
                   nextLogAt = Date.now() + 10_000;
-                  diagnostic('transfer.progress', { ...fields, sentBytes: sent, ackBytes: lastAck, buffered: dc.bufferedAmount });
+                  diagnostic('transfer.progress', { ...fields, sentBytes: sent, ackBytes: lastAck,
+                    windowBytes: outgoing.window.limit, buffered: dc.bufferedAmount });
                 }
               }
               stage = 'stream';
