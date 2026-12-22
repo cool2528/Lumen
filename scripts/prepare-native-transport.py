@@ -42,10 +42,14 @@ def stage_notices(source, openssl):
     notices.mkdir(parents=True, exist_ok=True)
     for name, path in files.items():
         shutil.copyfile(path, notices / name)
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
-    dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=source)
-    origin = "Local development build with uncommitted changes" if dirty else (
-        f"https://github.com/cool2528/native-p2p/tree/{revision}")
+    # A source ZIP can be unpacked inside another Git repository. Do not
+    # attribute its binaries to the parent checkout.
+    origin = "Local NativeP2P source tree without Git metadata"
+    if (source / ".git").exists():
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+        dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=source)
+        origin = "Local development build with uncommitted changes" if dirty else (
+            f"https://github.com/cool2528/native-p2p/tree/{revision}")
     (notices / "SOURCE.txt").write_text(
         f"NativeP2P and modified libjuice sources: {origin}\n"
         "For libdatachannel and its dependencies see THIRD_PARTY_NOTICES.md.\n", encoding="utf-8")
@@ -93,7 +97,9 @@ def stage_sdk(archive, expected, host):
             if not path.is_file() or path.read_bytes() != payload:
                 path.write_bytes(payload)
     (build / peer).chmod(0o755)
-    shutil.copytree(build / "native-notices", BIN / "native-notices", dirs_exist_ok=True)
+    (BIN / "native-notices").mkdir(exist_ok=True, parents=True)
+    for name in notices:
+        shutil.copyfile(build / "native-notices" / name, BIN / "native-notices" / name)
     manifest = build / "nativep2p-Release.txt"
     contents = "".join(f"{build / name}\n" for name in libraries)
     if not manifest.is_file() or manifest.read_text(encoding="utf-8") != contents:
