@@ -99,7 +99,7 @@ async function roundTrip(browser, url, nativeOffers, size) {
     stage = '浏览器接收回传文件';
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      page.locator('a[download="native-echo.bin"]').click(),
+      page.locator('.filecard a[download="native-echo.bin"]').click(),
     ]);
     assert.ok((await readFile(await download.path())).equals(payload), '文件往返后内容不一致');
   }
