@@ -1,5 +1,6 @@
 import { randomId } from '@lumen/shared';
 import { addressScope, diagnostic } from './diagnostics';
+import type { TransferPhase } from './delivery';
 import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 import { nativeToken, type FileToken, type SendFile } from './fileSource';
 import { nativeCandidate, rtcPorts } from './rtcPorts';
@@ -17,10 +18,13 @@ type IceStats = {
   unreachable: number; requests: number; responses: number;
 };
 type QuicData = { kind: 'key'; key: number[] } | { kind: 'frame'; frame: number[] };
+export type PendingState = 'queued' | 'preparing' | 'paused' | 'cancelled' | 'failed';
 export type NativeSignal = {
   kind: 'native-file'; v: 1; session: string;
-  op: 'request' | 'open' | 'signal' | 'reject' | 'close';
+  op: 'request' | 'open' | 'signal' | 'reject' | 'close' | 'pending';
   data?: QuicData;
+  fileId?: string;
+  state?: PendingState;
 };
 export type TrustedDevice = { name: string; fingerprint: string };
 export type PairRequest = { peer: string; session: string; sas: string; fingerprint?: string; trustedName?: string };
@@ -35,6 +39,7 @@ type NativeEvent = { session: string } & (
   | { kind: 'pair'; sas: string; fingerprint: string; trustedName?: string }
   | { kind: 'error'; reason: string }
   | { kind: 'incoming'; meta: IncomingMeta; offset: number }
+  | ({ kind: 'phase'; direction: 'in' | 'out'; id: string } & TransferPhase)
   | { kind: 'progress'; direction: 'in' | 'out'; id: string; bytes: number; total: number }
   | { kind: 'received'; meta: IncomingMeta; token: string }
   | { kind: 'sent'; id: string; attempt: string }
@@ -53,6 +58,8 @@ export interface NativeBridge {
 }
 
 type Hooks = RtcHooks & {
+  onNativeWaiting: (peer: string, id: string, state: PendingState) => boolean;
+  onNativePhase: (peer: string, id: string, phase: TransferPhase) => void;
   onPair: (pair: PairRequest) => void;
   onNativeStart: (peer: string, meta: IncomingMeta, offset: number, mode: 'p2p' | 'turn', route: Engine | 'native-turn') => void;
 };
@@ -60,12 +67,14 @@ type Result = 'open' | 'unavailable' | 'denied';
 type Task = {
   id: string; attempt: string; file: SendFile;
   paused?: boolean; started?: boolean;
+  phase: (phase: TransferPhase) => void;
   progress: (sent: number, total: number) => void; error: (reason: string) => void;
 };
 
 class Link {
   readonly queue: Task[] = [];
-  readonly incoming = new Map<string, IncomingMeta>();
+  readonly incoming = new Set<string>();
+  readonly pending = new Set<string>();
   readonly waiting = new Set<string>();
   resolve!: (result: Result) => void;
   readonly ready = new Promise<Result>(resolve => { this.resolve = resolve; });
@@ -85,6 +94,17 @@ class Link {
   current?: Task;
 
   constructor(readonly peer: string, readonly engine: Engine, public session: string) {}
+
+  // A paused QUIC file can yield its slot to another file. Its last events
+  // may already be in flight when pause arrives.
+  sending(id: string) {
+    return this.current?.id === id ? this.current : this.queue.find(t => t.started && t.id === id);
+  }
+
+  remove(task: Task) {
+    if (this.current === task) this.current = undefined;
+    else this.queue.splice(this.queue.indexOf(task), 1);
+  }
 }
 
 const reasonText = (reason: string) => {
@@ -200,6 +220,13 @@ export class NativeTransport {
     if (!ok && op !== 'close' && op !== 'reject') this.close(link, 'signaling');
   }
 
+  // Advisory only. The authenticated data channel takes over on the first
+  // offer. A room notification can never accept a file or mark it delivered.
+  private waitingState(link: Link, fileId: string, state: PendingState): void {
+    if (link.engine === 'quic') this.hooks.sendSignal(link.peer,
+      { kind: 'native-file', v: 1, session: link.session, op: 'pending', fileId, state });
+  }
+
   private event(event: NativeEvent): void {
     const link = this.sessions.get(event.session);
     if (!link) return;
@@ -282,15 +309,27 @@ export class NativeTransport {
         break;
       case 'incoming':
         if (link.turn) window.clearTimeout(link.timer);
-        link.incoming.set(event.meta.id, event.meta);
+        link.pending.delete(event.meta.id);
+        link.incoming.add(event.meta.id);
         this.hooks.onNativeStart(peer, event.meta, event.offset, link.turn ? 'turn' : 'p2p', link.turn ? 'native-turn' : engine);
         diagnostic('transfer.start', { peer, engine, direction: 'in', transfer: event.meta.id,
           bytes: event.meta.size, resumeOffset: event.offset });
         break;
+      case 'phase': {
+        const { stage, bytes, total, id } = event;
+        if (event.direction === 'in') {
+          if (stage === 'resuming') {
+            link.pending.delete(id);
+            link.incoming.add(id);
+          }
+          if (link.incoming.has(id)) this.hooks.onNativePhase(peer, id, { stage, bytes, total });
+        } else link.sending(id)?.phase({ stage, bytes, total });
+        break;
+      }
       case 'progress':
         if (event.direction === 'in') this.hooks.onIncomingProgress(peer, event.id, event.bytes, event.total);
         // The final byte ACK is not a commit. Only 'sent' counts as delivered.
-        else if (link.current?.id === event.id && event.bytes < event.total) link.current.progress(event.bytes, event.total);
+        else if (event.bytes < event.total) link.sending(event.id)?.progress(event.bytes, event.total);
         break;
       case 'pause':
         if (link.incoming.has(event.id)) this.hooks.onIncomingPause?.(peer, event.id, event.paused);
@@ -302,9 +341,9 @@ export class NativeTransport {
         if (link.turn) link.timer = window.setTimeout(() => this.close(link, 'turn-ended'), 5000);
         break;
       case 'sent': {
-        const task = link.current;
+        const task = link.sending(event.id);
         if (task?.id !== event.id || task.attempt !== event.attempt) break;
-        link.current = undefined;
+        link.remove(task);
         task.progress(task.file.size, task.file.size);
         diagnostic('transfer.complete', { peer, engine, transfer: event.id, direction: 'out', bytes: task.file.size });
         this.pump(link);
@@ -313,11 +352,14 @@ export class NativeTransport {
       case 'failed':
         diagnostic('transfer.failed', { peer, engine, transfer: event.id, direction: event.direction, reason: event.reason });
         if (event.direction === 'in') {
+          link.pending.delete(event.id);
           link.incoming.delete(event.id);
           this.hooks.onIncomingError(peer, event.id, reasonText(event.reason));
-        } else if (link.current?.id === event.id) {
-          const task = link.current;
-          link.current = undefined;
+        } else {
+          const task = link.sending(event.id);
+          if (!task) break;
+          link.remove(task);
+          this.waitingState(link, event.id, 'failed');
           task.error(reasonText(event.reason));
           this.pump(link);
         }
@@ -424,6 +466,16 @@ export class NativeTransport {
       this.start(link);
     } else if (link && link.session === session) {
       if (op === 'reject' || op === 'close') return this.close(link, op === 'reject' ? 'rejected' : 'closed');
+      if (op === 'pending') {
+        const { fileId, state } = signal;
+        if (!fileId || !/^[a-z0-9]{12}$/.test(fileId) || !state || link.incoming.has(fileId)
+          || !['queued','preparing','paused','cancelled','failed'].includes(state)) return;
+        if (this.hooks.onNativeWaiting(peer, fileId, state)) {
+          if (state === 'cancelled' || state === 'failed') link.pending.delete(fileId);
+          else link.pending.add(fileId);
+        }
+        return;
+      }
       if (op !== 'signal' || !link.started || !data) return;
       if (data.kind === 'key' && !link.authenticating) {
         link.authenticating = true;
@@ -483,11 +535,16 @@ export class NativeTransport {
     }
   }
 
-  enqueue(peer: string, engine: Engine | 'native-turn', id: string, file: SendFile, progress: Task['progress'], error: Task['error']): void {
+  enqueue(peer: string, engine: Engine | 'native-turn', id: string, file: SendFile,
+    progress: Task['progress'], error: Task['error'], phase: Task['phase']): void {
     const link = engine === 'native-turn' ? this.turns.get(peer + '/' + id) : this.links[engine].get(peer);
     if (!link?.open) return error(reasonText('closed'));
     if (link.turn) window.clearTimeout(link.timer);
-    link.queue.push({ id, file, attempt: randomId(16), progress, error });
+    if (link.current) {
+      phase({ stage: 'queued', bytes: 0, total: file.size });
+      this.waitingState(link, id, 'queued');
+    }
+    link.queue.push({ id, file, attempt: randomId(16), progress, error, phase });
     this.pump(link);
   }
 
@@ -498,6 +555,11 @@ export class NativeTransport {
     const [task] = link.queue.splice(index, 1);
     link.current = task;
     const { file, id, attempt } = task;
+    this.waitingState(link, id, 'preparing');
+    if (task.started) {
+      this.command(link, { op: 'pause', id, paused: false });
+      return;
+    }
     void nativeToken(file).then(token => {
       if (link.current !== task || !link.open) return;
       const meta = { id, name: file.name.slice(0, 180), size: file.size, mime: file.type || 'application/octet-stream' };
@@ -508,6 +570,7 @@ export class NativeTransport {
     }).catch(error => {
       if (link.current !== task) return;
       link.current = undefined;
+      this.waitingState(link, id, 'failed');
       task.error(String(error).includes('磁盘空间') ? '本机暂存文件失败，请检查磁盘空间' : reasonText('source'));
       this.pump(link);
     });
@@ -518,6 +581,20 @@ export class NativeTransport {
       const task = link.current?.id === id ? link.current : link.queue.find(t => t.id === id);
       if (!task) continue;
       task.paused = paused;
+      if (link.engine === 'quic') {
+        this.waitingState(link, id, paused ? 'paused' : link.current && link.current !== task ? 'queued' : 'preparing');
+        if (task !== link.current) {
+          if (!paused) this.pump(link);
+          continue;
+        }
+        if (task.started && paused) {
+          this.command(link, { op: 'pause', id, paused: true });
+          link.current = undefined;
+          link.queue.unshift(task);
+          this.pump(link);
+          continue;
+        }
+      }
       if (task.started) this.command(link, { op: 'pause', id, paused });
       else if (!paused) this.pump(link);
     }
@@ -533,14 +610,15 @@ export class NativeTransport {
         this.close(link, 'cancelled', true);
         continue;
       }
-      const index = link.queue.findIndex(t => t.id === id);
-      if (index >= 0) link.queue.splice(index, 1);
-      if (link.current?.id === id || link.incoming.has(id)) {
+      link.pending.delete(id);
+      const task = link.current?.id === id ? link.current : link.queue.find(t => t.id === id);
+      if (task?.started || link.incoming.has(id)) {
         this.command(link, { op: 'cancel', id, discard });
-        if (link.current?.id === id) {
-          link.current = undefined;
-          this.pump(link);
-        }
+      }
+      if (task) {
+        this.waitingState(link, id, 'cancelled');
+        link.remove(task);
+        this.pump(link);
       }
     }
   }
@@ -564,7 +642,8 @@ export class NativeTransport {
     link.open = false;
     link.resolve(denied ? 'denied' : 'unavailable');
     if (link.started) this.command(link, { op: 'close' });
-    for (const id of link.incoming.keys()) this.hooks.onIncomingError(peer, id, reasonText(reason));
+    for (const id of link.pending) this.hooks.onNativeWaiting(peer, id, 'failed');
+    for (const id of link.incoming) this.hooks.onIncomingError(peer, id, reasonText(reason));
     if (link.current) link.current.error(reasonText(reason));
     for (const task of link.queue) task.error(reasonText(reason));
     if (!link.turn) {

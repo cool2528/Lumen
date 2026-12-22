@@ -2,12 +2,31 @@ import type { Peer } from '@lumen/shared';
 
 export type Route = 'rtc' | 'quic' | 'webview' | 'turn' | 'native-turn' | 'live';
 
+const phaseLabels = {
+  queued: '正在排队',
+  preparing: '正在检查文件',
+  waiting: '等待对方接收',
+  resuming: '正在核对已接收的部分',
+  verifying: '正在校验文件',
+  confirming: '等待对方确认收完',
+};
+
+export type TransferPhase = { stage: keyof typeof phaseLabels; bytes: number; total: number };
+
+export function phaseInfo({ stage, bytes, total }: TransferPhase) {
+  const fraction = (stage === 'preparing' || stage === 'resuming' || stage === 'verifying') && total
+    ? Math.min(bytes / total, 1) : undefined;
+  const label = phaseLabels[stage];
+  return { label, fraction, text: fraction == null ? label : `${label} ${Math.floor(fraction * 100)}%` };
+}
+
 export type Recipient = {
   id: string;
   name: string;
   route?: Route;
   progress: number;
   delivered: boolean;
+  phase?: TransferPhase;
   error?: string;
 };
 
@@ -29,6 +48,7 @@ export class Delivery {
   private readonly delivered = new Set<string>();
   private readonly progress = new Map<string, number>();
   private readonly failures = new Map<string, string>();
+  private readonly phases = new Map<string, TransferPhase>();
   readonly routes = new Map<string, Route>();
   attempt = 0;
   announced = false;
@@ -40,6 +60,7 @@ export class Delivery {
   pending(online: Peer[]): Peer[] | null {
     if (!this.recipients.length) this.recipients = online.map(({ id, name }) => ({ id, name }));
     this.failures.clear();
+    this.phases.clear();
     const pending = this.recipients.map(p => p.id).filter(id => !this.delivered.has(id));
     const targets = online.filter(p => pending.includes(p.id));
     for (const id of pending) if (!targets.some(p => p.id === id)) this.fail(id, '已离线');
@@ -47,13 +68,27 @@ export class Delivery {
   }
 
   fail(id: string, reason: string) {
+    this.phases.delete(id);
     this.failures.set(id, reason);
+  }
+
+  setPhase(id: string, phase: TransferPhase) {
+    if (!this.delivered.has(id) && !this.failures.has(id)) this.phases.set(id, phase);
+  }
+
+  // Only replace the overall network progress when everyone left is in the
+  // same phase. A slow recipient's local work must not hide other transfers.
+  get phase(): TransferPhase | undefined {
+    const active = this.recipients.filter(p => !this.delivered.has(p.id) && !this.failures.has(p.id));
+    if (!active.length) return;
+    const first = this.phases.get(active[0].id);
+    if (first && active.every(p => this.phases.get(p.id)?.stage === first.stage)) return first;
   }
 
   snapshot(): Recipient[] {
     return this.recipients.map(({ id, name }) => ({
       id, name, route: this.routes.get(id), delivered: this.delivered.has(id),
-      progress: this.progress.get(id) ?? 0, error: this.failures.get(id),
+      progress: this.progress.get(id) ?? 0, error: this.failures.get(id), phase: this.phases.get(id),
     }));
   }
 
@@ -64,6 +99,7 @@ export class Delivery {
 
   update(id: string, sent: number, total: number): { progress: number; complete: boolean } {
     // Both senders reserve sent === total for the remote completion message.
+    this.phases.delete(id);
     if (sent === total) this.delivered.add(id);
     this.progress.set(id, total ? sent / total : 1);
     return { progress: this.fraction, complete: this.delivered.size === this.recipients.length };

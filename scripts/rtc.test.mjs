@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
-import { Delivery, sampleRate } from '../apps/web/src/lib/delivery.ts';
+import { Delivery, phaseInfo, sampleRate } from '../apps/web/src/lib/delivery.ts';
 import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
 import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, TURN_WINDOW, FlowWindow } from '../apps/web/src/lib/flowWindow.ts';
 import { nativeTurnServer, turnServer } from '../apps/web/src/lib/turn.ts';
@@ -311,6 +311,26 @@ test('混合房间固定原收件人，重试只补发未确认成员，空文�
   assert.equal(delivery.snapshot()[1].error, undefined);
   assert.deepEqual(delivery.update(b.id, 0, 0), { progress: 1, complete: true });
   assert.deepEqual(delivery.pending([a, b, late]), []);
+});
+
+test('检查文件和等待确认不会计入送达进度，也不会盖住其他收件人的传输', () => {
+  const delivery = new Delivery([{ id: 'a' }, { id: 'b' }]);
+  const checking = { stage: 'preparing', bytes: 70, total: 100 };
+  delivery.setPhase('a', checking);
+  delivery.setPhase('b', checking);
+  assert.equal(phaseInfo(delivery.phase).text, '正在检查文件 70%');
+  assert.equal(delivery.fraction, 0);
+  delivery.update('b', 40, 100);
+  assert.equal(delivery.phase, undefined);
+  assert.equal(delivery.fraction, .2);
+  delivery.update('b', 100, 100);
+  delivery.setPhase('a', { stage: 'confirming', bytes: 100, total: 100 });
+  assert.equal(phaseInfo(delivery.phase).fraction, undefined);
+  assert.equal(delivery.snapshot()[0].delivered, false);
+  assert.equal(delivery.fraction, .5);
+  assert.equal(delivery.update('a', 100, 100).complete, true);
+  delivery.setPhase('a', checking);
+  assert.equal(delivery.snapshot()[0].phase, undefined);
 });
 
 test('原生 WebRTC 接收方就绪后固定协议，聚合进度只计算每人最新确认', () => {

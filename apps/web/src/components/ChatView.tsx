@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatBytes } from '@lumen/shared';
 import type { useLumen } from '../lib/useLumen';
+import { phaseInfo } from '../lib/delivery';
 import type { SharedPayload } from '../App';
 import type { Theme } from '../lib/theme';
 import { IS_DESKTOP_APP, PLATFORM_LABEL, ROOM_MODE, copyText, inviteUrl, useLanInvite } from '../lib/env';
@@ -22,6 +23,12 @@ import SettingsSheet from './SettingsSheet';
 import { IconArrowLeft, IconBolt, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconQr, IconSearch, IconSettings, IconShield, IconSpinner, IconUsers, IconX, PlatformIcon } from './icons';
 
 type Lumen = ReturnType<typeof useLumen>;
+
+function transferLabel(t: Lumen['transfers'][string]) {
+  if (t.paused) return '已暂停';
+  if (t.phase) return phaseInfo(t.phase).text;
+  return `${t.dir === 'out' ? '发送' : '接收'} · ${Math.floor(t.progress * 100)}%`;
+}
 
 type Props = {
   lumen: Lumen;
@@ -315,11 +322,11 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   >
                     <span className="transfer-name" title={t.name}>{t.name}</span>
                     <span className="transfer-meta">
-                      {t.paused ? '已暂停' : t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
+                      {transferLabel(t)}
                       {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
                     </span>
                     <span className="transfer-mini-progress" aria-hidden>
-                      <i style={{ transform: `scaleX(${Math.max(0.02, t.progress)})` }} />
+                      <i style={{ transform: `scaleX(${Math.max(0.02, t.phase ? phaseInfo(t.phase).fraction ?? 0 : t.progress)})` }} />
                     </span>
                   </button>
                   <button
@@ -657,7 +664,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                         >
                           <span className="transfer-name" title={t.name}>{t.name}</span>
                           <span className="transfer-meta">
-                            {t.paused ? '已暂停' : t.dir === 'out' ? '发送' : '接收'} · {Math.round(t.progress * 100)}%
+                            {transferLabel(t)}
                             {t.speedBps != null && t.speedBps > 0 ? ` · ${formatBytes(t.speedBps)}/s` : ''}
                           </span>
                         </button>

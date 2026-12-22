@@ -113,7 +113,7 @@ async function join(browser, url, id, sources, options = {}) {
   });
   const native = sources ? await desktop(page, path.join(temp, id), sources) : null;
   await page.addInitScript(({ url, id, files, options }) => {
-    localStorage.setItem('lumen.peerId', id);
+    localStorage.setItem(files ? 'lumen.peerId@' + url : 'lumen.peerId', id);
     const BrowserRtc = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends BrowserRtc {
       constructor(config) { super({ ...config, iceServers: config.iceTransportPolicy === 'relay' ? config.iceServers : [] }); }
@@ -150,6 +150,8 @@ async function join(browser, url, id, sources, options = {}) {
     window.nativeDiagnostics = [];
     window.lumenDesktop = {
       isDesktop: true, platform: 'windows', connection,
+      receiveStart: async () => { throw new Error('Expected a native receiver'); },
+      receiveDiscard: async () => {},
       setConnection: async settings => ({ ...connection, ...settings }),
       recordDiagnostic: (name, fields) => window.nativeDiagnostics.push({ name, ...fields }),
       transport: {
@@ -319,7 +321,10 @@ async function checkDirect() {
 
   await choose(a.page);
   await pair(a.page,b.page,true,large);
-  if (large) await pauseResume(a.page, [b.page, c.page], '双协议.bin');
+  if (large) {
+    await fileCard(b.page, '双协议.bin', 'active');
+    await pauseResume(a.page, [b.page, c.page], '双协议.bin');
+  }
   await Promise.all(pages.map(page => fileCard(page,'双协议.bin')));
   const [first] = await a.page.evaluate(() => window.announced);
   assert.equal(first.mode, 'p2p');
@@ -368,8 +373,34 @@ async function checkDirect() {
   }
 }
 
+async function checkPreparation() {
+  const options = { room: 'PRE123' };
+  const a = await join(browser, url, 'prepclient01', [sources[3], sources[2]], options);
+  const b = await join(browser, url, 'prepclient02', [], options);
+  pages.push(a.page, b.page);
+  await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('2 人'));
+  await choose(a.page);
+  await pair(a.page, b.page, true);
+  const file = a.page.locator('.filecard').filter({ hasText: 'limit.bin' });
+  await file.getByRole('progressbar', { name: '正在检查文件' }).waitFor();
+  await file.getByRole('button', { name: '暂停传输 limit.bin' }).click();
+  await b.page.locator('.filecard.pending').filter({ hasText: '对方已暂停' }).waitFor();
+  await choose(a.page);
+  await Promise.all([a.page, b.page].map(page => fileCard(page, 'retry.bin')));
+  assert.equal(b.host.received.length, 1);
+  await verifyNative(b.host, sources[2], b.host.received[0].id, 'quic');
+  await file.getByRole('button', { name: '继续传输 limit.bin' }).click();
+  await file.getByRole('progressbar', { name: '正在检查文件' }).waitFor();
+  await file.getByRole('button', { name: '取消传输 limit.bin' }).click();
+  await b.page.locator('.filecard.failed').filter({ hasText: '对方已取消发送' }).waitFor();
+  assert.equal(b.host.received.length, 1);
+  assert.equal(a.host.sent.length, 1);
+  console.log('✓ 大文件准备中可暂停，让小文件先发，继续和取消同步到收件方');
+}
+
 try {
   if (!turnOnly) await checkDirect();
+  if (large && !turnOnly) await checkPreparation();
   if (testTurn || turnOnly) await checkTurn(browser, url);
   for (const page of pages) {
     assert.equal(await page.evaluate(() => window.liveFrames),0);

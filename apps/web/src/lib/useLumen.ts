@@ -27,7 +27,7 @@ import { diagnostic, failureKind } from './diagnostics';
 import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type LinkDetailInfo, type RtcHooks, type SignalData, type StreamMode } from './rtc';
 import { NativeTransport, desktopEngineEnabled, type PairRequest } from './nativeTransport';
 import { releaseSource, smallWebFile, type SendFile } from './fileSource';
-import { Delivery, sampleRate, type Rate, type Recipient, type Route } from './delivery';
+import { Delivery, sampleRate, type Rate, type Recipient, type Route, type TransferPhase } from './delivery';
 import { NetworkMetrics } from './networkMetrics';
 import { nativeTurnServer } from './turn';
 import { downloadFile, uploadFile } from './relay';
@@ -41,6 +41,8 @@ export type TransferState = {
   dir: 'in' | 'out';
   peer?: string;
   progress: number;
+  phase?: TransferPhase;
+  waiting?: 'queued' | 'preparing' | 'paused';
   status: 'pending' | 'active' | 'done' | 'failed';
   mode: NonNullable<ChatRecord['file']>['mode'];
   blobUrl?: string;
@@ -151,13 +153,15 @@ export function useLumen() {
       if (!cur || (from && cur.peer !== from)) return prev;
       const status = patch.status ?? cur.status;
       const paused = status === 'active' && (patch.paused ?? cur.paused);
+      const phase = status !== 'active' ? undefined
+        : 'phase' in patch || patch.progress != null ? patch.phase : cur.phase;
       let rate = cur.rate;
-      if (status !== 'active' || paused || patch.paused != null) rate = undefined;
+      if (status !== 'active' || paused || phase || patch.paused != null) rate = undefined;
       else if (patch.progress != null && cur.size > 0) {
         const count = (patch.recipients ?? cur.recipients)?.length || 1;
         rate = sampleRate(rate, patch.progress * cur.size * count, performance.now());
       }
-      return { ...prev, [id]: { ...cur, ...patch, paused, rate, speedBps: rate?.speedBps } };
+      return { ...prev, [id]: { ...cur, ...patch, paused, phase, rate, speedBps: rate?.speedBps } };
     });
   }, []);
 
@@ -272,9 +276,10 @@ export function useLumen() {
       const url = result.blob ? URL.createObjectURL(result.blob) : undefined;
       if (url) blobUrls.current.add(url);
       if (result.diskToken) diskTokens.current.add(result.diskToken);
-      patchTransfer(meta.id, { progress: 1, status: 'done', blobUrl: url, diskToken: result.diskToken });
+      patchTransfer(meta.id, { progress: 1, status: 'done', blobUrl: url, diskToken: result.diskToken }, from);
       beep('in');
       const info = incomingMeta.current.get(meta.id);
+      if (info?.peer === from) incomingMeta.current.delete(meta.id);
       notify(`收到文件：${info?.peer === from ? info.meta.name : meta.name}`, '接收完成 · 点击查看');
     },
     [patchTransfer],
@@ -283,12 +288,11 @@ export function useLumen() {
   const handleIncomingError = useCallback(
     (from: string, id: string, reason: string) => {
       if (cancelledIds.current.has(id)) {
-        patchTransfer(id, { status: 'failed', error: '已取消', retryable: false, cancelled: true });
+        patchTransfer(id, { status: 'failed', error: '已取消', retryable: false, cancelled: true }, from);
         cancelledIds.current.delete(id);
       } else {
-        patchTransfer(id, { status: 'failed', error: reason });
+        patchTransfer(id, { status: 'failed', error: reason }, from);
       }
-      void from;
     },
     [patchTransfer],
   );
@@ -701,7 +705,27 @@ export function useLumen() {
           const others = previous.filter(p => p.session !== pair.session);
           return pair.sas ? [...others, pair] : others;
         }),
+        onNativeWaiting: (from, id, state) => {
+          if (incomingMeta.current.get(id)?.peer !== from || cancelledIds.current.has(id)) return false;
+          setTransfers(prev => {
+            const t = prev[id];
+            if (t?.peer !== from || t.status === 'active' || t.status === 'done') return prev;
+            const patch: Partial<TransferState> = state === 'cancelled' || state === 'failed'
+              ? { status: 'failed', waiting: undefined, error: state === 'cancelled' ? '对方已取消发送' : '传输中断，请等对方重新发送' }
+              : { status: 'pending', waiting: state, error: undefined };
+            return { ...prev, [id]: { ...t, ...patch } };
+          });
+          return true;
+        },
+        onNativePhase: (from, id, phase) => {
+          if (cancelledIds.current.has(id)) {
+            if (phase.stage === 'resuming' && phase.bytes === 0) native.cancel(id, true);
+            return;
+          }
+          patchTransfer(id, { status: 'active', waiting: undefined, phase }, from);
+        },
         onNativeStart: (from, meta, offset, mode, route) => {
+          if (cancelledIds.current.has(meta.id)) return native.cancel(meta.id, true);
           const card = incomingMeta.current.get(meta.id);
           const display = card?.peer === from ? card.meta : meta;
           addTransfer({
@@ -726,7 +750,7 @@ export function useLumen() {
         openSocket(peer, roomCode);
       });
     },
-    [addTransfer, handleIncomingDone, handleIncomingError, handleIncomingProgress, handleIncomingStart, openSocket, sendRaw],
+    [addTransfer, handleIncomingDone, handleIncomingError, handleIncomingProgress, handleIncomingStart, openSocket, patchTransfer, sendRaw],
   );
 
   const sendText = useCallback(
@@ -953,7 +977,7 @@ export function useLumen() {
             failure ||= error;
             delivery.fail(peer, error);
           }
-          patchTransfer(fileId, { progress: delivery.fraction, recipients: delivery.snapshot() });
+          patchTransfer(fileId, { progress: delivery.fraction, recipients: delivery.snapshot(), phase: delivery.phase });
           if (remaining.size) return;
           if (mode === 'turn') closeTurn();
           if (failure) {
@@ -972,7 +996,7 @@ export function useLumen() {
             const update = delivery.update(peerId, sent, total);
             const now = Date.now();
             if (sent !== total && now - lastUpdate >= 100) {
-              patchTransfer(fileId, { progress: update.progress, recipients: delivery.snapshot() });
+              patchTransfer(fileId, { progress: update.progress, recipients: delivery.snapshot(), phase: delivery.phase });
               lastUpdate = now;
             }
             if (sent === total) {
@@ -983,7 +1007,12 @@ export function useLumen() {
           const error = (reason: string) => {
             if (active() && remaining.has(peerId)) settle(peerId, reason);
           };
-          if (route === 'rtc' || route === 'quic' || route === 'native-turn') native!.enqueue(peerId, route, fileId, file, progress, error);
+          const phase = (event: TransferPhase) => {
+            if (!active() || !remaining.has(peerId)) return;
+            delivery.setPhase(peerId, event);
+            patchTransfer(fileId, { phase: delivery.phase, recipients: delivery.snapshot() });
+          };
+          if (route === 'rtc' || route === 'quic' || route === 'native-turn') native!.enqueue(peerId, route, fileId, file, progress, error, phase);
           else rtcRef.current?.enqueue(peerId, mode, fileId, file, progress, error);
         }
         return;

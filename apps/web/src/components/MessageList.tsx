@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
 import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../lib/useLumen';
-import type { Route } from '../lib/delivery';
+import { phaseInfo, type Route } from '../lib/delivery';
 import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
 import { InviteCode, inviteHint } from './QrSheet';
 import { IconArchive, IconArrowDown, IconCheck, IconCode, IconCopy, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
@@ -464,7 +464,7 @@ function DeliveryDetails({ transfer }: { transfer: TransferState }) {
           <li key={m.id}>
             <span className="receipt-name" title={m.name}>{m.name}</span>
             <span>{m.route ? routeLabels[m.route] : '待连接'}</span>
-            <span>{m.delivered ? '已送达' : m.error ? '未完成' : `${Math.floor(m.progress * 100)}%`}</span>
+            <span>{m.delivered ? '已送达' : m.error ? '未完成' : m.phase ? phaseInfo(m.phase).text : `${Math.floor(m.progress * 100)}%`}</span>
             {m.error && <span className="receipt-error">{m.error}</span>}
           </li>
         ))}
@@ -515,11 +515,14 @@ function FileCard({
   const KindIcon = FILE_KIND_ICON[kind];
   const status = transfer?.status || (file.mode === 'relay' ? 'done' : 'pending');
   const downloadActive = download?.status === 'starting' || download?.status === 'active';
-  const progress = download?.status === 'active' ? download.progress : transfer?.progress ?? 0;
+  const phase = transfer?.phase && !downloadActive ? phaseInfo(transfer.phase) : undefined;
+  const progress = download?.status === 'active' ? download.progress : phase?.fraction ?? transfer?.progress ?? 0;
+  const waiting = !!phase && phase.fraction == null;
   const canDownload = status === 'done' && (!!transfer?.blobUrl || !!transfer?.diskToken || (file.mode === 'relay' && !!file.url));
   const showProgress = download?.status === 'active' || status === 'active';
   const progressLabel = download?.status === 'active' ? '下载中' : transfer?.paused
-    ? mine ? '已暂停' : '对方已暂停' : mine ? '发送中' : '接收中';
+    ? mine ? '已暂停' : '对方已暂停' : phase?.label ?? (mine ? '发送中' : '接收中');
+  const percent = Math.floor(progress * 100);
   const mode = transfer?.mode || file.mode;
   const playableUrl = transfer?.blobUrl || (file.mode === 'relay' && file.url ? fileUrl(file.url) : undefined);
   const preview = file.thumb || (kind === 'image' ? transfer?.blobUrl : undefined);
@@ -582,7 +585,7 @@ function FileCard({
           </span>
           {mine && <span className="dot-sep">·</span>}
           {mine && <span>{formatTime(ts)}</span>}
-          {mine && mode === 'p2p' && status === 'active' && (
+          {mine && mode === 'p2p' && status === 'active' && transfer?.phase?.stage !== 'confirming' && (
             <button type="button" className="link-btn filecard-pause"
               onClick={() => onPause(file.id, !transfer?.paused)}
               aria-label={`${transfer?.paused ? '继续' : '暂停'}传输 ${file.name}`}>
@@ -596,10 +599,15 @@ function FileCard({
           )}
         </div>
 
-        {showProgress && (
-          <div className="progress" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
+        {showProgress && waiting && (
+          <div className="filecard-wait" role="status">
+            {!transfer?.paused && <IconSpinner width={14} height={14} />}{progressLabel}
+          </div>
+        )}
+        {showProgress && !waiting && (
+          <div className="progress" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
             <div className="progress-bar" style={{ transform: `scaleX(${Math.max(0.02, progress)})` }} />
-            <span className="progress-num">{progressLabel} {Math.round(progress * 100)}%</span>
+            <span className="progress-num">{progressLabel} {percent}%</span>
           </div>
         )}
 
@@ -661,8 +669,10 @@ function FileCard({
 
         {status === 'pending' && (
           <div className="filecard-wait">
-            <IconSpinner width={14} height={14} />
-            {transfer?.requestingTurn ? '正在申请免费中继…' : mode === 'turn' ? '正在连接 TURN 中继…' : mode === 'live' ? `准备${liveLabel}…`
+            {transfer?.waiting !== 'paused' && <IconSpinner width={14} height={14} />}
+            {transfer?.waiting === 'paused' ? '对方已暂停' : transfer?.waiting === 'queued' ? '等待对方发送上一份文件…'
+              : transfer?.waiting === 'preparing' ? '对方正在准备文件…'
+              : transfer?.requestingTurn ? '正在申请免费中继…' : mode === 'turn' ? '正在连接 TURN 中继…' : mode === 'live' ? `准备${liveLabel}…`
               : transfer?.retryingDirect ? '直连未成功，正在自动重试…' : mine ? '正在建立点对点连接…' : '等待点对点传输…'}
           </div>
         )}
