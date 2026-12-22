@@ -212,7 +212,7 @@ struct Source {
     size: u64,
     modified: std::time::SystemTime,
     staged: bool,
-    manifest: Mutex<Option<ffi::PreparedFile>>,
+    manifest: Mutex<ffi::Manifest>,
 }
 
 impl Source {
@@ -228,6 +228,7 @@ impl Source {
 impl Drop for Source {
     fn drop(&mut self) {
         if self.staged {
+            *self.manifest.get_mut().unwrap() = ffi::Manifest::Empty;
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -291,6 +292,7 @@ struct Session {
     id: String,
     folder: PathBuf,
     host: Arc<Host>,
+    preparer: Arc<quic::Preparer>,
     bus: Arc<Bus>,
     rx: Receiver<Message>,
     start: Instant,
@@ -314,6 +316,11 @@ impl Session {
         self.emit(
             json!({"kind":"progress","id":id,"direction":direction,"bytes":done,"total":total}),
         );
+    }
+
+    fn phase(&self, id: &str, direction: &str, stage: &str, done: u64, total: u64) {
+        self.emit(json!({"kind":"phase","id":id,"direction":direction,
+            "stage":stage,"bytes":done,"total":total}));
     }
 
     fn failed(&self, id: &str, direction: &str, reason: &str) {
@@ -364,6 +371,7 @@ pub struct Transport {
     partials: PathBuf,
     peers: Mutex<HashMap<String, Worker>>,
     sources: Mutex<HashMap<String, Arc<Source>>>,
+    preparer: Arc<quic::Preparer>,
     probes: OnceLock<StunDestinations>,
 }
 
@@ -379,6 +387,7 @@ impl Transport {
             host: Arc::new(host),
             peers: Mutex::new(HashMap::new()),
             sources: Mutex::new(HashMap::new()),
+            preparer: Arc::default(),
             probes: OnceLock::new(),
         }
     }
@@ -402,7 +411,7 @@ impl Transport {
                 size: info.len(),
                 modified: info.modified().map_err(|_| "无法读取文件修改时间")?,
                 staged,
-                manifest: Mutex::new(None),
+                manifest: Mutex::new(ffi::Manifest::Empty),
             }),
         );
         Ok(descriptor)
@@ -481,6 +490,7 @@ impl Transport {
                     id: session.clone(),
                     folder,
                     host: self.host.clone(),
+                    preparer: self.preparer.clone(),
                     bus: bus.clone(),
                     rx,
                     start: Instant::now(),

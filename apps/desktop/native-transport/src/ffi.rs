@@ -1,4 +1,4 @@
-//! Bindings for nativep2p/{webrtc,external,transfer}.h. Each handle stays on its
+//! Bindings for nativep2p/{webrtc,external,transfer}.h. Each engine stays on its
 //! owning thread. The borrowed Bus outlives all its callbacks: Drop stops the
 //! worker(s) and waits for active callbacks before the Arc can be released.
 use super::*;
@@ -105,18 +105,21 @@ extern "C" {
     fn np2p_external_submit(engine: Handle, frame: *const u8, size: usize) -> c_int;
     fn np2p_engine_destroy(engine: Handle);
     fn np2p_diagnostics_json(engine: Handle, buffer: *mut c_char, capacity: usize) -> c_int;
-    fn np2p_transfer_create_with_pause(
+    fn np2p_transfer_create_with_events(
         engine: Handle,
         config: &TransferConfig,
         pause: extern "C" fn(User, u64, c_int),
+        verify: extern "C" fn(User, u64, Str, c_int, u64, u64),
     ) -> Handle;
     fn np2p_transfer_set_paused(transfer: Handle, tid: u64, paused: c_int) -> c_int;
-    fn np2p_transfer_prepare(
-        transfer: Handle,
-        path: Str,
-        cancelled: extern "C" fn(*const c_void) -> c_int,
-        user: *const c_void,
-    ) -> Handle;
+    fn np2p_file_preparation_create(path: Str, chunk_size: u32) -> Handle;
+    fn np2p_file_preparation_step(
+        work: Handle,
+        done: *mut u64,
+        total: *mut u64,
+        file: *mut Handle,
+    ) -> c_int;
+    fn np2p_file_preparation_destroy(work: Handle);
     fn np2p_transfer_send_prepared(transfer: Handle, file: Handle, name: Str) -> u64;
     fn np2p_prepared_file_destroy(file: Handle);
     fn np2p_transfer_cancel(transfer: Handle, tid: u64) -> c_int;
@@ -311,6 +314,8 @@ pub enum QuicEvent {
     State(String),
     Error(c_int),
     Offer(u64, String, u64, u64),
+    Verify(u64, String, bool, u64, u64),
+    Prepared(String, String, Result<Step, &'static str>),
     DiskFull(String),
     Progress(u64, u64, u64),
     Paused(u64, bool),
@@ -405,13 +410,18 @@ extern "C" fn quic_failed(user: User, tid: u64, reason: Str) {
     unsafe { &*user }.post(Message::Quic(QuicEvent::Failed(tid, cancelled)));
 }
 
-struct CancelCheck<'a> {
-    bus: &'a Bus,
-    id: &'a str,
-}
-extern "C" fn check_cancel(ptr: *const c_void) -> c_int {
-    let check = unsafe { &*ptr.cast::<CancelCheck>() };
-    check.bus.cancelled(check.id).into()
+extern "C" fn quic_verify(user: User, tid: u64, name: Str, resuming: c_int, done: u64, total: u64) {
+    if let Ok(id) = (unsafe { CStr::from_ptr(name) }).to_str() {
+        if id.len() == 12 && valid_key(id) {
+            unsafe { &*user }.post(Message::Quic(QuicEvent::Verify(
+                tid,
+                id.into(),
+                resuming != 0,
+                done,
+                total,
+            )));
+        }
+    }
 }
 
 pub struct Identity(Handle);
@@ -437,15 +447,62 @@ impl Drop for Identity {
     }
 }
 
-pub struct PreparedFile(Handle);
+const CHUNK_SIZE: u32 = 1024 * 1024;
 
-// The SDK handle owns only an immutable manifest. It is independent of the
-// originating engine. Source::manifest serializes access and owns destruction.
-unsafe impl Send for PreparedFile {}
+pub enum Step {
+    More(u64),
+    Ready { reused: bool },
+}
 
-impl Drop for PreparedFile {
+pub enum Manifest {
+    Empty,
+    Building(Handle),
+    Ready(Handle),
+}
+
+// Both handles are engine independent. Source::manifest serializes every step,
+// the handoff to the session, reuse by other recipients and destruction.
+unsafe impl Send for Manifest {}
+
+impl Manifest {
+    pub fn step(&mut self, source: &Source) -> Result<Step, &'static str> {
+        let work = match *self {
+            Self::Ready(_) => return Ok(Step::Ready { reused: true }),
+            Self::Building(work) => work,
+            Self::Empty => {
+                source.check()?;
+                let path = cstr(source.path.to_str().ok_or("disk")?)?;
+                let work = unsafe { np2p_file_preparation_create(path.as_ptr(), CHUNK_SIZE) };
+                if work.is_null() {
+                    return Err("quic-source");
+                }
+                *self = Self::Building(work);
+                work
+            }
+        };
+        let (mut done, mut total, mut file) = (0, 0, ptr::null_mut());
+        match unsafe { np2p_file_preparation_step(work, &mut done, &mut total, &mut file) } {
+            0 => Ok(Step::More(done)),
+            1 => {
+                *self = Self::Ready(file);
+                Ok(Step::Ready { reused: false })
+            }
+            _ => {
+                *self = Self::Empty;
+                source.check()?;
+                Err("quic-source")
+            }
+        }
+    }
+}
+
+impl Drop for Manifest {
     fn drop(&mut self) {
-        unsafe { np2p_prepared_file_destroy(self.0) }
+        match *self {
+            Self::Empty => {}
+            Self::Building(work) => unsafe { np2p_file_preparation_destroy(work) },
+            Self::Ready(file) => unsafe { np2p_prepared_file_destroy(file) },
+        }
     }
 }
 
@@ -484,7 +541,7 @@ impl<'a> Quic<'a> {
         };
         let transfer_cfg = TransferConfig {
             save_dir: folder.as_ptr(),
-            chunk_size: 1024 * 1024,
+            chunk_size: CHUNK_SIZE,
             relay_limit: 0,
             relay_bulk: 0,
             offer: quic_offer,
@@ -511,8 +568,9 @@ impl<'a> Quic<'a> {
         {
             return Err("quic-start");
         }
-        peer.transfer =
-            unsafe { np2p_transfer_create_with_pause(peer.engine, &transfer_cfg, quic_pause) };
+        peer.transfer = unsafe {
+            np2p_transfer_create_with_events(peer.engine, &transfer_cfg, quic_pause, quic_verify)
+        };
         if peer.transfer.is_null() {
             return Err("quic-transfer");
         }
@@ -544,42 +602,19 @@ impl<'a> Quic<'a> {
         }
     }
 
-    pub fn send(&self, task: &Outgoing) -> Result<(u64, bool), &'static str> {
-        let check = CancelCheck {
-            bus: self.bus,
-            id: &task.meta.id,
-        };
+    pub fn send(&self, task: &Outgoing) -> Result<u64, &'static str> {
         let name = cstr(&task.meta.id)?;
-        let mut manifest = task.source.manifest.lock().unwrap();
-        let reused = manifest.is_some();
-        if !reused {
-            let path = cstr(task.source.path.to_str().ok_or("disk")?)?;
-            let handle = unsafe {
-                np2p_transfer_prepare(
-                    self.transfer,
-                    path.as_ptr(),
-                    check_cancel,
-                    (&check as *const CancelCheck).cast(),
-                )
-            };
-            if handle.is_null() {
-                return Err(if self.bus.cancelled(&task.meta.id) {
-                    "cancelled"
-                } else {
-                    "quic-source"
-                });
-            }
-            *manifest = Some(PreparedFile(handle));
-        }
         if self.bus.cancelled(&task.meta.id) {
             return Err("cancelled");
         }
         task.source.check()?;
-        let tid = unsafe {
-            np2p_transfer_send_prepared(self.transfer, manifest.as_ref().unwrap().0, name.as_ptr())
+        let manifest = task.source.manifest.lock().unwrap();
+        let Manifest::Ready(file) = *manifest else {
+            unreachable!()
         };
+        let tid = unsafe { np2p_transfer_send_prepared(self.transfer, file, name.as_ptr()) };
         if tid != 0 {
-            Ok((tid, reused))
+            Ok(tid)
         } else {
             Err("quic-source")
         }

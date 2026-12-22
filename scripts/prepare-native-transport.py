@@ -77,8 +77,8 @@ def stage_sdk(archive, expected, host):
         sdk = delivery.get("sdk", {})
         if (delivery.get("format") != "NativeP2PDelivery/v1" or delivery.get("project") != "NativeP2P"
                 or not re.fullmatch(r"[a-f0-9]{40}", delivery.get("git_revision", ""))
-                or not re.fullmatch(r"0\.4\.\d+", sdk.get("version", ""))):
-            raise SystemExit("Expected a NativeP2P 0.4 desktop SDK")
+                or not re.fullmatch(r"0\.4\.[1-9]\d*", sdk.get("version", ""))):
+            raise SystemExit("NativeP2P 0.4.1 or newer 0.4.x desktop SDK required for file preparation and verification events")
         if host not in platforms or sdk.get("platform") != platforms[host] or sdk.get("peer") != peer:
             raise SystemExit(f"NativeP2P SDK does not match Rust host {host}")
         libraries = sdk["libraries"]

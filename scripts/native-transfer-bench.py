@@ -61,6 +61,8 @@ def transfer(args, root):
     children = []
     request_id = 0
     last_activity = time.monotonic()
+    phase_start, phase_end = {}, {}
+    verified = set()
     metadata = dict(id="benchfile001", name="bench.bin", size=args.mib * MIB, mime="application/octet-stream")
 
     def reader(side, child):
@@ -98,8 +100,19 @@ def transfer(args, root):
             elif kind in ("failed", "error"):
                 raise RuntimeError((side, args.engine, kind, event.get("reason")))
             else:
-                if kind in ("state", "pair", "prepared", "progress", "incoming", "sent", "received"):
+                if kind in ("state", "pair", "prepared", "progress", "phase", "incoming", "sent", "received"):
                     last_activity = time.monotonic()
+                if kind == "phase":
+                    stage = event["stage"]
+                    if not 0 <= event["bytes"] <= event["total"] <= metadata["size"]:
+                        raise RuntimeError("Invalid verification progress")
+                    phase_start.setdefault(stage, last_activity)
+                    if stage in ("resuming", "verifying") and event["bytes"] == event["total"]:
+                        phase_end[stage] = last_activity
+                        if stage == "verifying":
+                            verified.add(session)
+                if kind == "prepared" and not event["reused"]:
+                    phase_end["preparing"] = last_activity
                 return side, session, event
 
     try:
@@ -178,6 +191,8 @@ def transfer(args, root):
             if kind == "received":
                 if side != sessions[session] or session in received:
                     raise RuntimeError("Invalid or duplicate delivery")
+                if args.engine == "quic" and session not in verified:
+                    raise RuntimeError("Received a file before final verification")
                 received[session] = root / str(side) / ("ready-" + event["token"])
         finished = time.monotonic()
         peak = [peak_mib(child) for child in children]
@@ -190,6 +205,12 @@ def transfer(args, root):
                       seconds=round(finished - connected, 3),
                       aggregateMiBps=round(args.mib * args.receivers / (finished - connected), 2),
                       peakRssMiB=peak, reused=reused, sha256Verified=len(received))
+        if args.engine == "quic":
+            stages = ["preparing", "verifying"] + (["resuming"] if args.interrupt_mib else [])
+            result["phaseMs"] = {stage: round((phase_end[stage] - phase_start[stage]) * 1000)
+                                 for stage in stages}
+            if reused != (args.receivers if args.interrupt_mib else args.receivers - 1):
+                raise RuntimeError("Expected one shared file manifest")
         if args.interrupt_mib:
             if resumed is None or not args.interrupt_mib * MIB <= offset < metadata["size"]:
                 raise RuntimeError("Missing or incorrect resume offset")

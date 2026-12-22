@@ -57,6 +57,15 @@ impl Pair {
 
     fn next(&self) -> (usize, Value) {
         loop {
+            let (side, event) = self.next_event();
+            if event["kind"] != "phase" {
+                return (side, event);
+            }
+        }
+    }
+
+    fn next_event(&self) -> (usize, Value) {
+        loop {
             let (side, event) = self
                 .events
                 .recv_timeout(Duration::from_secs(25))
@@ -174,16 +183,73 @@ impl Pair {
         }
     }
 
+    fn preparation_controls(&self, bytes: &[u8]) {
+        let source = self.root.join("preparing.bin");
+        fs::write(&source, bytes).unwrap();
+        let file = self.peers[0].source(source, false).unwrap();
+        let id = "prepare00001";
+        let start = |attempt: &str| {
+            self.command(0, json!({"op":"send","token":file["token"],"attempt":attempt,
+                "meta":{"id":id,"name":"preparing.bin","mime":"application/octet-stream","size":bytes.len()}}));
+            self.command(0, json!({"op":"pause","id":id,"paused":true}));
+            let (side, event) = self.next_event();
+            assert_eq!(side, 0);
+            assert_eq!(event["stage"], "preparing");
+            assert_eq!(event["bytes"], 0);
+            assert_eq!(event["total"], bytes.len());
+        };
+        start("firstattempt");
+        // An independent transfer must finish while the first is still paused
+        // locally, without advertising a file to the other peer.
+        self.start("nextfile0001", b"next");
+        self.finish(b"next", false);
+        self.command(0, json!({"op":"cancel","id":id,"discard":true}));
+        let (side, event) = self.next();
+        assert_eq!(side, 0);
+        assert_eq!(event["id"], id);
+        assert_eq!(event["reason"], "cancelled");
+        start("secondattempt");
+        self.command(0, json!({"op":"pause","id":id,"paused":false}));
+        self.finish(bytes, false);
+        self.command(0, json!({"op":"release","token":file["token"]}));
+    }
+
     fn finish(&self, expected: &[u8], resumed: bool) {
         self.finish_with_pause(expected, resumed, None);
     }
 
     fn finish_with_pause(&self, expected: &[u8], resumed: bool, paused_id: Option<&str>) {
         let mut notices = 0;
+        let (mut quic, mut checked_resume, mut checked_final) = (false, false, false);
         let (mut sent, mut received, mut started) = (false, false, false);
         while !sent || !received {
-            let (side, event) = self.next();
+            let (side, event) = self.next_event();
             match event["kind"].as_str().unwrap() {
+                "phase" => {
+                    assert!(event["bytes"].as_u64().unwrap() <= event["total"].as_u64().unwrap());
+                    match event["stage"].as_str().unwrap() {
+                        "preparing" | "confirming" => assert_eq!(side, 0),
+                        "waiting" => {
+                            assert_eq!(side, 0);
+                            quic = true;
+                            if let Some(id) = paused_id {
+                                self.command(0, json!({"op":"pause","id":id,"paused":true}));
+                            }
+                        }
+                        "resuming" => {
+                            assert_eq!(side, 1);
+                            assert!(!started);
+                            checked_resume = event["bytes"] == event["total"];
+                        }
+                        "verifying" => {
+                            assert_eq!(side, 1);
+                            assert!(started && !received);
+                            assert_eq!(event["total"], expected.len());
+                            checked_final = event["bytes"] == event["total"];
+                        }
+                        _ => panic!("unknown phase: {event}"),
+                    }
+                }
                 "incoming" => {
                     assert_eq!(side, 1);
                     assert_eq!(event["offset"].as_u64().unwrap() > 0, resumed);
@@ -221,6 +287,10 @@ impl Pair {
             }
         }
         assert_eq!(notices, if paused_id.is_some() { 2 } else { 0 });
+        if quic {
+            assert!(checked_final);
+            assert_eq!(checked_resume, resumed);
+        }
     }
 }
 
@@ -264,8 +334,13 @@ fn real_transports() {
         pair.start("emptyfile123", &[]);
         pair.finish(&[], false);
         pair.exchange_identical(&bytes[..(2 * 1024 * 1024 + 7)]);
+        if engine == "quic" {
+            pair.preparation_controls(&bytes);
+        }
         pair.start("pausetest123", &bytes);
-        pair.command(0, json!({"op":"pause","id":"pausetest123","paused":true}));
+        if engine == "rtc" {
+            pair.command(0, json!({"op":"pause","id":"pausetest123","paused":true}));
+        }
         pair.finish_with_pause(&bytes, false, Some("pausetest123"));
         pair.start("largefile123", &bytes);
         loop {
