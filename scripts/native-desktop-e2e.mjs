@@ -307,12 +307,17 @@ async function checkDirect() {
   const c = await join(browser, url, 'middleweb');
   pages.push(a.page,b.page,c.page);
   await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
+  const queued = ['second.txt', 'third.txt', 'fourth.txt'];
+  await a.page.locator('input[type=file][multiple]').setInputFiles(queued.map(name => ({
+    name, mimeType: 'text/plain', buffer: Buffer.from(name),
+  })));
   await choose(a.page);
   await pair(a.page,b.page,false);
-  await fileCard(a.page,'reject.bin','failed');
+  await Promise.all([...queued, 'reject.bin'].map(name => fileCard(a.page, name, 'failed')));
+  assert.equal(await a.page.getByRole('dialog', { name: '核对安全码' }).count(), 0);
   assert.equal(await a.page.evaluate(() => window.announced.length),0);
   assert.equal(await c.page.locator('.filecard').count(),0);
-  console.log('✓ 拒绝配对后停止整笔发送，未降级或发布文件卡片');
+  console.log('✓ 拒绝一次配对后整批停止，不重复询问、降级或发布文件卡片');
 
   // The higher peer ID requests the session. Drop only this first request,
   // before either party sees a key or a pairing prompt.

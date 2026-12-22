@@ -808,7 +808,7 @@ export function useLumen() {
   /** 只有用户明确选择时才会使用中继、实时转发或上传暂存。 */
   const sendOneFile = useCallback(
     async (file: SendFile, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p',
-      server?: RTCIceServer | 'managed', selected?: Peer[]) => {
+      server?: RTCIceServer | 'managed', selected?: Peer[], deniedPeers?: Set<string>) => {
       const mode = tailnetRef.current ? 'live' : requestedMode;
       const currentGeneration = generation.current;
       if (!Number.isSafeInteger(file.size) || file.size < 0) {
@@ -838,6 +838,15 @@ export function useLumen() {
         dir: 'out', progress: delivery.fraction, recipients: delivery.snapshot(), status: 'pending', mode, ts: Date.now(),
         managedTurn: server === 'managed', requestingTurn: server === 'managed',
       });
+      if (deniedPeers?.size) {
+        for (const id of deniedPeers) {
+          delivery.routes.set(id, 'quic');
+          delivery.fail(id, '配对未完成');
+        }
+        patchTransfer(fileId, { status: 'failed', directOnly: true, recipients: delivery.snapshot(),
+          error: '配对未完成，这批文件已停止发送。请确认对方准备好后重试' });
+        return;
+      }
       if (!targets) {
         patchTransfer(fileId, { status: 'failed', error: '原接收方已离线，请等对方重新入房后重试', directOnly: delivery.directOnly });
         return;
@@ -947,6 +956,7 @@ export function useLumen() {
           const outcome = await connect(p);
           if (active()) {
             metrics.current.connection(outcome, Math.round(performance.now() - started));
+            if (outcome === 'denied') deniedPeers?.add(p.id);
             if (outcome !== 'open') delivery.fail(p.id, outcome === 'denied' ? '配对未完成' : '直连未建立');
           }
           return outcome;
@@ -954,7 +964,7 @@ export function useLumen() {
         if (!active()) return;
         if (results.includes('denied')) {
           patchTransfer(fileId, { status: 'failed', directOnly: true, recipients: delivery.snapshot(),
-            error: 'NativeP2P 安全配对未完成，已停止发送。请重新核对安全码后重试' });
+            error: '配对未完成，已停止发送。请重新核对安全码后重试' });
           return;
         }
         reachable = targets.filter((_, i) => results[i] === 'open').map(p => p.id);
@@ -1099,12 +1109,14 @@ export function useLumen() {
       const list = Array.from(files).filter((f) => f && f.size >= 0);
       const currentGeneration = generation.current;
       // 整批共用点击发送时确认的收件人，排队期间加入的人不会收到文件。
+      // 任一方拒绝配对时，队列里的后续文件也停下，不再反复弹出确认框。
+      const deniedPeers = new Set<string>();
       let next = 0;
       const workers = Array.from({ length: Math.min(3, list.length) }, async () => {
         while (next < list.length) {
           if (generation.current !== currentGeneration) return;
           const file = list[next++];
-          await sendOneFile(file, undefined, mode, undefined, mode === 'relay' ? undefined : selected);
+          await sendOneFile(file, undefined, mode, undefined, mode === 'relay' ? undefined : selected, deniedPeers);
         }
       });
       await Promise.all(workers);

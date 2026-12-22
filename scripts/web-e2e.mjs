@@ -401,6 +401,14 @@ try {
   await shared.locator('.attach-limit').waitFor({ timeout: 3000 });
   check('发送前说明接收上限，保留超限文件且不尝试发送', await shared.locator('.attach-send').isDisabled()
     && (await shared.locator('.attach-limit').textContent()).includes('小林') && await shared.evaluate(() => window.chatFrames.length) === 2);
+  await shared.locator('input[type=file][multiple]').setInputFiles({
+    name: '小文件.txt', mimeType: 'text/plain', buffer: Buffer.from('可以先发'),
+  });
+  await shared.getByRole('button', { name: '先发送 1 个' }).click();
+  await shareReceiver.locator('.filecard.done').filter({ hasText: '小文件.txt' }).waitFor();
+  check('同批先发能接收的文件，超限文件仍留在待发送区', await shared.locator('.attach-send').isDisabled()
+    && (await shared.locator('.attach-chip').textContent()).includes('oversize.bin')
+    && await shared.evaluate(() => window.chatFrames.length === 3 && window.chatFrames[2].file.name === '小文件.txt'));
   await shared.close();
   await shareReceiver.close();
 

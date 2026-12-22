@@ -61,7 +61,9 @@ export default function Composer({
   const recipientNames = recipients.map(peer => peer.name).join('、');
   const largest = staged.reduce((size, file) => Math.max(size, file.size), 0);
   const limited = recipients.filter(peer => peer.receiveLimit != null && largest > peer.receiveLimit);
-  const blocked = !alone && limited.length === recipients.length;
+  const maxSize = recipients.reduce((max, peer) => Math.max(max, peer.receiveLimit ?? Infinity), 0);
+  const held = alone ? [] : staged.filter(file => file.size > maxSize);
+  const blocked = held.length > 0 && held.length === staged.length;
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef<HTMLInputElement>(null);
@@ -137,8 +139,8 @@ export default function Composer({
       if (mode === 'inline') {
         if (await onChatImage(staged[0])) setStaged(prev => prev.slice(1));
       } else {
-        setStaged([]);
-        await onFiles(staged, recipients, mode);
+        setStaged(held);
+        await onFiles(held.length ? staged.filter(file => file.size <= maxSize) : staged, recipients, mode);
       }
     } finally {
       setBusy(false);
@@ -201,14 +203,15 @@ export default function Composer({
           </div>
           {limited.length > 0 && <div className="attach-limit" role="alert">
             {limited.map(peer => `${peer.name}（上限 ${formatBytes(peer.receiveLimit!)}）`).join('、')} 无法接收较大的附件。
-            {blocked ? '请移除超出上限的文件，或让对方用桌面端重新加入。' : '继续发送时，部分成员可能无法收到大文件。'}
+            {blocked ? '文件已留在这里，请让对方用桌面端重新加入。'
+              : held.length ? `有 ${held.length} 个文件超出所有人的上限，会留在这里。` : '大文件只会送达能接收的成员。'}
           </div>}
           <div className="attach-chips">
             {staged.map((f, i) => (
               <span className="attach-chip" key={`${f.name}-${f.lastModified}-${i}`}>
                 <IconFile width={14} height={14} />
                 <span className="attach-name" title={f.name}>{f.name}</span>
-                <span className="attach-size">{formatBytes(f.size)}</span>
+                <span className="attach-size">{formatBytes(f.size)}{!alone && f.size > maxSize && ' · 超出上限'}</span>
                 <button
                   type="button"
                   className="attach-remove" disabled={busy}
@@ -230,7 +233,8 @@ export default function Composer({
               setStaged([]);
             }} disabled={busy}>清空</button>
             <button type="button" className="btn primary attach-send" onClick={() => void sendStaged()} disabled={!online || busy || blocked}>
-              {alone ? '邀请对方加入' : text.trim() ? '仅发附件' : `发送 (${staged.length})`}
+              {alone ? '邀请对方加入' : held.length && !blocked ? `先发送 ${staged.length - held.length} 个`
+                : text.trim() ? '仅发附件' : `发送 (${staged.length})`}
             </button>
           </div>
           {canStore && <div className="attach-option">
