@@ -103,13 +103,14 @@ extern "C" {
     fn np2p_external_submit(engine: Handle, frame: *const u8, size: usize) -> c_int;
     fn np2p_engine_destroy(engine: Handle);
     fn np2p_transfer_create(engine: Handle, config: &TransferConfig) -> Handle;
-    fn np2p_transfer_send_file_as(
+    fn np2p_transfer_prepare(
         transfer: Handle,
         path: Str,
-        name: Str,
         cancelled: extern "C" fn(*const c_void) -> c_int,
         user: *const c_void,
-    ) -> u64;
+    ) -> Handle;
+    fn np2p_transfer_send_prepared(transfer: Handle, file: Handle, name: Str) -> u64;
+    fn np2p_prepared_file_destroy(file: Handle);
     fn np2p_transfer_cancel(transfer: Handle, tid: u64) -> c_int;
     fn np2p_transfer_destroy(transfer: Handle);
 }
@@ -387,6 +388,18 @@ extern "C" fn check_cancel(ptr: *const c_void) -> c_int {
     check.bus.cancelled(check.id).into()
 }
 
+pub struct PreparedFile(Handle);
+
+// The SDK handle owns only an immutable manifest. It is independent of the
+// originating engine. Source::manifest serializes access and owns destruction.
+unsafe impl Send for PreparedFile {}
+
+impl Drop for PreparedFile {
+    fn drop(&mut self) {
+        unsafe { np2p_prepared_file_destroy(self.0) }
+    }
+}
+
 pub struct Quic<'a> {
     engine: Handle,
     transfer: Handle,
@@ -466,24 +479,42 @@ impl<'a> Quic<'a> {
         }
     }
 
-    pub fn send(&self, task: &Outgoing) -> Result<u64, &'static str> {
+    pub fn send(&self, task: &Outgoing) -> Result<(u64, bool), &'static str> {
         let check = CancelCheck {
             bus: self.bus,
             id: &task.meta.id,
         };
-        let path = cstr(task.source.path.to_str().ok_or("disk")?)?;
         let name = cstr(&task.meta.id)?;
+        let mut manifest = task.source.manifest.lock().unwrap();
+        let reused = manifest.is_some();
+        if !reused {
+            let path = cstr(task.source.path.to_str().ok_or("disk")?)?;
+            let handle = unsafe {
+                np2p_transfer_prepare(
+                    self.transfer,
+                    path.as_ptr(),
+                    check_cancel,
+                    (&check as *const CancelCheck).cast(),
+                )
+            };
+            if handle.is_null() {
+                return Err(if self.bus.cancelled(&task.meta.id) {
+                    "cancelled"
+                } else {
+                    "quic-source"
+                });
+            }
+            *manifest = Some(PreparedFile(handle));
+        }
+        if self.bus.cancelled(&task.meta.id) {
+            return Err("cancelled");
+        }
+        task.source.check()?;
         let tid = unsafe {
-            np2p_transfer_send_file_as(
-                self.transfer,
-                path.as_ptr(),
-                name.as_ptr(),
-                check_cancel,
-                (&check as *const CancelCheck).cast(),
-            )
+            np2p_transfer_send_prepared(self.transfer, manifest.as_ref().unwrap().0, name.as_ptr())
         };
         if tid != 0 {
-            Ok(tid)
+            Ok((tid, reused))
         } else {
             Err("quic-source")
         }

@@ -132,7 +132,8 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                     return Err("not-paired");
                 }
                 match peer.send(&task) {
-                    Ok(tid) => {
+                    Ok((tid, reused)) => {
+                        session.emit(json!({"kind":"prepared","id":task.meta.id,"reused":reused}));
                         if transfers.contains_key(&tid) {
                             return Err("duplicate-content");
                         }

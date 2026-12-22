@@ -174,6 +174,7 @@ struct Source {
     size: u64,
     modified: std::time::SystemTime,
     staged: bool,
+    manifest: Mutex<Option<ffi::PreparedFile>>,
 }
 
 impl Source {
@@ -346,6 +347,7 @@ impl Transport {
                 size: info.len(),
                 modified: info.modified().map_err(|_| "无法读取文件修改时间")?,
                 staged,
+                manifest: Mutex::new(None),
             }),
         );
         Ok(descriptor)

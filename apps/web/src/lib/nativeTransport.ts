@@ -25,6 +25,7 @@ export type NativeSignal = {
 export type PairRequest = { peer: string; session: string; sas: string };
 type NativeEvent = { session: string } & (
   | IceStats
+  | { kind: 'prepared'; id: string; reused: boolean }
   | { kind: 'state'; state: 'open'; elapsedMs: number }
   | { kind: 'signal'; data: RtcSignal | QuicData }
   | { kind: 'pair'; sas: string }
@@ -212,6 +213,9 @@ export class NativeTransport {
         }
         break;
       }
+      case 'prepared':
+        diagnostic('transfer.manifest', { peer, transfer: event.id, reused: event.reused });
+        break;
       case 'stats': {
         const previous = link.stats;
         link.stats = event;
