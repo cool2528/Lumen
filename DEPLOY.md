@@ -33,7 +33,7 @@ npx wrangler secret put RSTREAM_PROJECT_ID
 npx wrangler secret put RSTREAM_API_TOKEN
 ```
 
-重新入房后，直连失败的文件卡片显示「免费 TURN 中继」。未配置时保留原有的自定义 TURN 和实时转发。只有用户点击免费中继且有其他在线成员时才会向[项目 API](https://rstream.io/docs/integrations/stun-turn) 申请 600 秒的临时凭据，仅返回给发送方。长期令牌只保存在 Worker，不能写到前端、仓库或日志。
+重新入房后，直连失败的文件卡片显示「使用免费中继」。未配置时可用实时转发，手填 TURN 地址在「其他发送方式」中。只有用户点击免费中继且有其他在线成员时才会向[项目 API](https://rstream.io/docs/integrations/stun-turn) 申请 600 秒的临时凭据，仅返回给发送方。长期令牌只保存在 Worker，不能写到前端、仓库或日志。
 
 所有房间共用一个 Durable Object 计数，不新增 KV 文件。默认按 [Basic 每月 5 GB](https://rstream.io/pricing) 预留预算，可在 `wrangler.toml` 的 `[vars]` 中设置 `TURN_MONTHLY_BYTES`（十进制字节数，设为 `"0"` 可关闭）。每个 UTC 自然月重新计数。每次按声明文件大小（至少 1 MiB）乘以接收人数，再乘以 2 估算双向流量。签发失败退回预留，签发成功后取消、失败或重试仍占用当次预留。同一来源每分钟最多申请 6 次，全局每分钟 30 次。
 
