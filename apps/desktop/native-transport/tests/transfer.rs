@@ -1,0 +1,233 @@
+use lumen_native_transport::{Config, Host, Transport};
+use serde_json::{json, Value};
+use std::{fs, path::PathBuf, sync::mpsc, time::Duration};
+
+struct Pair {
+    peers: [Transport; 2],
+    events: mpsc::Receiver<(usize, Value)>,
+    root: PathBuf,
+    session: String,
+}
+
+impl Pair {
+    fn new() -> Self {
+        let (tx, events) = mpsc::channel();
+        let root = std::env::temp_dir().join(format!("lumen-测试-{:016x}", rand::random::<u64>()));
+        let peers = [0, 1].map(|side| {
+            let tx = tx.clone();
+            Transport::new(Host {
+                config: Config {
+                    root: root.join(side.to_string()),
+                    stun: vec![],
+                    bind_address: Some("127.0.0.1".into()),
+                    ports: None,
+                },
+                emit: Box::new(move |event| tx.send((side, event)).unwrap()),
+                register: Box::new(|_, path, size| {
+                    assert_eq!(path.metadata().unwrap().len(), size)
+                }),
+            })
+        });
+        Self {
+            peers,
+            events,
+            root,
+            session: String::new(),
+        }
+    }
+
+    fn command(&self, side: usize, mut cmd: Value) {
+        cmd["session"] = json!(self.session);
+        self.peers[side]
+            .command(serde_json::from_value(cmd).unwrap())
+            .unwrap();
+    }
+
+    fn next(&self) -> (usize, Value) {
+        loop {
+            let (side, event) = self
+                .events
+                .recv_timeout(Duration::from_secs(25))
+                .expect("transport timeout");
+            if event["session"] != self.session {
+                continue;
+            }
+            if event["kind"] == "signal" {
+                self.command(1 - side, json!({"op":"signal","data":event["data"]}));
+            } else {
+                return (side, event);
+            }
+        }
+    }
+
+    fn connect(&mut self, engine: &str) {
+        self.session = format!("{:016x}", rand::random::<u64>());
+        for side in [0, 1] {
+            self.command(
+                side,
+                json!({"op":"open","engine":engine,"offer":side==0,"scope":"sharedscope12345"}),
+            );
+        }
+        let mut codes = [Value::Null, Value::Null];
+        let mut ready = [false; 2];
+        while ready != [true, true] {
+            let (side, event) = self.next();
+            match event["kind"].as_str().unwrap() {
+                "pair" => {
+                    codes[side] = event["sas"].clone();
+                    if codes.iter().all(|sas| sas.is_string()) {
+                        assert!(codes[0] == codes[1]);
+                        for i in [0, 1] {
+                            self.command(i, json!({"op":"confirm","accept":true}));
+                        }
+                    }
+                }
+                "state" => ready[side] = event["state"] == "open",
+                _ => panic!("negotiation failed: {event}"),
+            }
+        }
+        if engine == "quic" {
+            assert!(codes[0].is_string());
+        }
+    }
+
+    fn close(&self) {
+        for side in [0, 1] {
+            self.command(side, json!({"op":"close"}));
+        }
+    }
+
+    fn start(&self, id: &str, bytes: &[u8]) {
+        self.start_from(0, id, bytes);
+    }
+
+    fn start_from(&self, side: usize, id: &str, bytes: &[u8]) {
+        let source = self.root.join(format!("源文件{side}.bin"));
+        fs::write(&source, bytes).unwrap();
+        let peer = &self.peers[side];
+        let file = peer.source(source, false).unwrap();
+        let token = file["token"].as_str().unwrap();
+        assert!(peer.read(token, bytes.len() as u64, 1).is_err());
+        assert!(peer.read("../unknown", 0, 0).is_err());
+        self.command(side,json!({"op":"send","token":token,
+            "attempt":format!("{:016x}",rand::random::<u64>()),
+            "meta":{"id":id,"name":"源文件.bin","mime":"application/octet-stream","size":bytes.len()}}));
+        self.command(side, json!({"op":"release","token":token}));
+        assert!(peer.read(token, 0, 0).is_err());
+    }
+
+    fn exchange_identical(&self, bytes: &[u8]) {
+        let ids = ["samefile0001", "samefile0002"];
+        let mut sent = [false; 2];
+        let mut received = [false; 2];
+        for (side, id) in ids.iter().enumerate() {
+            self.start_from(side, id, bytes);
+        }
+        while sent != [true; 2] || received != [true; 2] {
+            let (side, event) = self.next();
+            match event["kind"].as_str().unwrap() {
+                "sent" => {
+                    assert_eq!(event["id"], ids[side]);
+                    assert!(!sent[side]);
+                    sent[side] = true;
+                }
+                "received" => {
+                    assert_eq!(event["meta"]["id"], ids[1 - side]);
+                    assert!(!received[side]);
+                    let path = self
+                        .root
+                        .join(side.to_string())
+                        .join(format!("ready-{}", event["token"].as_str().unwrap()));
+                    assert!(fs::read(path).unwrap() == bytes);
+                    received[side] = true;
+                }
+                "incoming" | "progress" => {}
+                _ => panic!("simultaneous transfer failed: {event}"),
+            }
+        }
+    }
+
+    fn finish(&self, expected: &[u8], resumed: bool) {
+        let (mut sent, mut received, mut started) = (false, false, false);
+        while !sent || !received {
+            let (side, event) = self.next();
+            match event["kind"].as_str().unwrap() {
+                "incoming" => {
+                    assert_eq!(side, 1);
+                    assert_eq!(event["offset"].as_u64().unwrap() > 0, resumed);
+                    started = true;
+                }
+                "progress" => assert!(event["bytes"].as_u64() <= event["total"].as_u64()),
+                "sent" => {
+                    assert_eq!(side, 0);
+                    assert!(!sent);
+                    sent = true;
+                }
+                "received" => {
+                    assert!(started);
+                    assert!(!received);
+                    assert_eq!(side, 1);
+                    let path = self
+                        .root
+                        .join("1")
+                        .join(format!("ready-{}", event["token"].as_str().unwrap()));
+                    assert!(fs::read(path).unwrap() == expected, "payload mismatch");
+                    received = true;
+                }
+                _ => panic!("transfer failed: {event}"),
+            }
+        }
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        for peer in &self.peers {
+            peer.close_all();
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn real_transports() {
+    let mut pair = Pair::new();
+    let bytes: Vec<u8> = (0..8 * 1024 * 1024 + 193)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    for engine in ["rtc", "quic"] {
+        eprintln!("testing {engine}");
+        pair.connect(engine);
+        pair.start("emptyfile123", &[]);
+        pair.finish(&[], false);
+        pair.exchange_identical(&bytes[..(2 * 1024 * 1024 + 7)]);
+        pair.start("largefile123", &bytes);
+        loop {
+            let (side, event) = pair.next();
+            match event["kind"].as_str().unwrap() {
+                "progress" if side == 1 && event["bytes"].as_u64().unwrap() > 0 => break,
+                "progress" | "incoming" => {}
+                _ => panic!("expected progress: {event}"),
+            }
+        }
+        pair.close();
+        pair.connect(engine);
+        pair.start("largefile123", &bytes);
+        pair.finish(&bytes, true);
+        pair.start("abortfile123", &bytes);
+        loop {
+            let (side, event) = pair.next();
+            match event["kind"].as_str().unwrap() {
+                "incoming" => {
+                    pair.command(1, json!({"op":"cancel","id":"abortfile123","discard":true}))
+                }
+                "progress" => {}
+                "failed" if side == 0 => break,
+                "failed" => {}
+                _ => panic!("expected cancellation: {event}"),
+            }
+        }
+        pair.close();
+    }
+    pair.peers[0].shutdown();
+}

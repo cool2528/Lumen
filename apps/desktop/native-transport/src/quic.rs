@@ -1,0 +1,176 @@
+//! The authenticated TransferManager owns hashing, the resume bitmap and IO.
+//! Its wire name is the Lumen file ID. The room card carries the display name.
+use super::*;
+use ffi::QuicEvent as Q;
+
+struct Transfer {
+    meta: Meta,
+    outgoing: Option<Outgoing>,
+    pending_offset: Option<u64>,
+    activity: Instant,
+}
+
+impl Transfer {
+    // on_offer runs before TransferManager has registered the receiver.
+    // Announce it on the first progress event, when cancellation can reach it.
+    // Empty files complete without a progress callback.
+    fn announce(&mut self, session: &Session) {
+        if let Some(offset) = self.pending_offset.take() {
+            session.emit(json!({"kind":"incoming","meta":self.meta,"offset":offset}));
+        }
+    }
+
+    fn direction(&self) -> &str {
+        if self.outgoing.is_some() {
+            "out"
+        } else {
+            "in"
+        }
+    }
+}
+
+fn discard_partial(session: &Session, id: &str) {
+    for suffix in [".np2p.part", ".np2p.state", ".np2p.state.tmp"] {
+        let _ = fs::remove_file(session.folder.join(format!("{id}{suffix}")));
+    }
+}
+
+pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
+    let (peer, key) = ffi::Quic::new(session, offer)?;
+    session.emit(json!({"kind":"signal","data":{"kind":"key","key":key}}));
+    let mut transfers = HashMap::<u64, Transfer>::new();
+    let mut open = false;
+    while !session.bus.stopping.load(Ordering::Acquire) {
+        if session.bus.overloaded.load(Ordering::Acquire) {
+            return Err("overloaded");
+        }
+        match session.rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Message::Signal(data)) => peer.signal(data)?,
+            Ok(Message::Quic(q)) => match q {
+                Q::Frame(frame) => {
+                    session.emit(json!({"kind":"signal","data":{"kind":"frame","frame":frame}}))
+                }
+                Q::Pair(sas) => session.emit(json!({"kind":"pair","sas":sas})),
+                Q::State(state) => match state.as_str() {
+                    "connected" => {
+                        open = true;
+                        session.state("open");
+                    }
+                    "closed" | "failed" => return Err("closed"),
+                    _ => {}
+                },
+                Q::Error(code) => {
+                    return Err(match code {
+                        4 => "authentication",
+                        5 => "rejected",
+                        6 => "ice",
+                        7 => "timeout",
+                        _ => "quic",
+                    })
+                }
+                Q::Offer(tid, id, size, offset) => {
+                    if transfers.contains_key(&tid) {
+                        return Err("duplicate-content");
+                    }
+                    let meta = Meta {
+                        name: id.clone(),
+                        id,
+                        size,
+                        mime: "application/octet-stream".into(),
+                    };
+                    transfers.insert(
+                        tid,
+                        Transfer {
+                            meta,
+                            outgoing: None,
+                            pending_offset: Some(offset),
+                            activity: Instant::now(),
+                        },
+                    );
+                }
+                Q::Progress(tid, done, total) => {
+                    if let Some(transfer) = transfers.get_mut(&tid) {
+                        transfer.announce(session);
+                        transfer.activity = Instant::now();
+                        session.progress(&transfer.meta.id, transfer.direction(), done, total);
+                    }
+                }
+                Q::Complete(tid) => {
+                    if let Some(mut transfer) = transfers.remove(&tid) {
+                        transfer.announce(session);
+                        if let Some(tx) = transfer.outgoing {
+                            session
+                                .emit(json!({"kind":"sent","id":tx.meta.id,"attempt":tx.attempt}));
+                        } else {
+                            let path = session.folder.join(&transfer.meta.id);
+                            session.received(&transfer.meta, path)?;
+                        }
+                    }
+                }
+                Q::Failed(tid, cancelled) => {
+                    if let Some(transfer) = transfers.remove(&tid) {
+                        if cancelled && transfer.outgoing.is_none() {
+                            discard_partial(session, &transfer.meta.id);
+                        }
+                        session.failed(
+                            &transfer.meta.id,
+                            transfer.direction(),
+                            if cancelled {
+                                "peer-abort"
+                            } else {
+                                "quic-transfer"
+                            },
+                        );
+                    }
+                }
+            },
+            Ok(Message::Send(task)) => {
+                if !open {
+                    return Err("not-paired");
+                }
+                match peer.send(&task) {
+                    Ok(tid) => {
+                        if transfers.contains_key(&tid) {
+                            return Err("duplicate-content");
+                        }
+                        transfers.insert(
+                            tid,
+                            Transfer {
+                                meta: task.meta.clone(),
+                                outgoing: Some(task),
+                                pending_offset: None,
+                                activity: Instant::now(),
+                            },
+                        );
+                    }
+                    Err(reason) => session.failed(&task.meta.id, "out", reason),
+                }
+            }
+            Ok(Message::Cancel(id, discard)) => {
+                if let Some(tid) = transfers
+                    .iter()
+                    .find(|(_, t)| t.meta.id == id)
+                    .map(|(t, _)| *t)
+                {
+                    peer.cancel(tid);
+                    let transfer = transfers.remove(&tid).unwrap();
+                    if discard && transfer.outgoing.is_none() {
+                        discard_partial(session, &id);
+                    }
+                    session.failed(&id, transfer.direction(), "cancelled");
+                }
+                session.bus.cancelled.lock().unwrap().remove(&id);
+            }
+            Ok(Message::Rtc(_)) => unreachable!(),
+        }
+        if transfers
+            .values()
+            .any(|t| t.activity.elapsed() > Duration::from_secs(120))
+        {
+            return Err("timeout");
+        }
+    }
+    Ok(())
+}

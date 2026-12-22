@@ -1,0 +1,410 @@
+//! Bindings for nativep2p/{webrtc,external,transfer}.h. Each handle stays on its
+//! owning thread. The borrowed Bus outlives all its callbacks: Drop stops the
+//! worker(s) and waits for active callbacks before the Arc can be released.
+use super::*;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ptr;
+
+type Handle = *mut c_void;
+type Str = *const c_char;
+type User = *const Bus;
+
+#[repr(C)]
+struct RtcConfig {
+    version: u32,
+    offer: c_int,
+    label: Str,
+    bind: Str,
+    stun: *const Str,
+    count: usize,
+    begin: u16,
+    end: u16,
+    high_water: usize,
+    event: extern "C" fn(User, c_int, *const u8, usize, Str, usize),
+    user: User,
+}
+
+#[repr(C)]
+struct ExternalConfig {
+    version: u32,
+    room: Str,
+    offer: c_int,
+    bind: Str,
+    stun: *const Str,
+    count: usize,
+    timeout: c_int,
+    named_transfer_ids: c_int,
+    signal: extern "C" fn(User, *const u8, usize),
+    confirm: extern "C" fn(User, Str) -> c_int,
+    state: extern "C" fn(User, Str),
+    error: extern "C" fn(User, c_int),
+    user: User,
+}
+
+#[repr(C)]
+struct TransferConfig {
+    save_dir: Str,
+    chunk_size: u32,
+    relay_limit: u64,
+    relay_bulk: c_int,
+    offer: extern "C" fn(User, u64, Str, u64, u32, u64, Str, u64) -> c_int,
+    progress: extern "C" fn(User, u64, u64, u64, f64),
+    complete: extern "C" fn(User, u64, Str, Str),
+    error: extern "C" fn(User, u64, Str),
+    user: User,
+}
+
+extern "C" {
+    fn np2p_rtc_create(config: &RtcConfig) -> Handle;
+    fn np2p_rtc_start(peer: Handle) -> c_int;
+    fn np2p_rtc_description(peer: Handle, offer: c_int, sdp: Str) -> c_int;
+    fn np2p_rtc_candidate(peer: Handle, candidate: Str, mid: Str) -> c_int;
+    fn np2p_rtc_send(peer: Handle, data: *const u8, size: usize, binary: c_int) -> c_int;
+    fn np2p_rtc_destroy(peer: Handle);
+    fn np2p_rtc_cleanup();
+    fn np2p_external_create(config: &ExternalConfig) -> Handle;
+    fn np2p_identity_public_key(engine: Handle, key: *mut u8) -> c_int;
+    fn np2p_external_start(engine: Handle, key: *const u8) -> c_int;
+    fn np2p_external_submit(engine: Handle, frame: *const u8, size: usize) -> c_int;
+    fn np2p_engine_destroy(engine: Handle);
+    fn np2p_transfer_create(engine: Handle, config: &TransferConfig) -> Handle;
+    fn np2p_transfer_send_file_as(
+        transfer: Handle,
+        path: Str,
+        name: Str,
+        cancelled: extern "C" fn(*const c_void) -> c_int,
+        user: *const c_void,
+    ) -> u64;
+    fn np2p_transfer_cancel(transfer: Handle, tid: u64) -> c_int;
+    fn np2p_transfer_destroy(transfer: Handle);
+}
+
+pub fn cleanup() {
+    unsafe { np2p_rtc_cleanup() }
+}
+
+fn cstr(s: &str) -> Result<CString, &'static str> {
+    CString::new(s).map_err(|_| "invalid-input")
+}
+
+unsafe fn bytes<'a>(data: *const u8, n: usize) -> &'a [u8] {
+    if n == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(data, n)
+    }
+}
+
+pub enum RtcEvent {
+    Signal(Value),
+    State(String),
+    Text(Vec<u8>),
+    Binary(Vec<u8>),
+    Writable,
+    Error,
+}
+
+extern "C" fn rtc_event(
+    user: User,
+    kind: c_int,
+    data: *const u8,
+    size: usize,
+    mid: Str,
+    mid_size: usize,
+) {
+    let data = unsafe { bytes(data, size) };
+    let text = || String::from_utf8_lossy(data);
+    let event = match kind {
+        1 | 2 => {
+            RtcEvent::Signal(json!({"kind":if kind==1 {"offer"} else {"answer"},"sdp":text()}))
+        }
+        3 => {
+            let mid = String::from_utf8_lossy(unsafe { bytes(mid.cast(), mid_size) });
+            RtcEvent::Signal(json!({"kind":"ice","candidate":{"candidate":text(),"sdpMid":mid}}))
+        }
+        4 => RtcEvent::State(text().into_owned()),
+        5 => RtcEvent::Text(data.to_vec()),
+        6 => RtcEvent::Binary(data.to_vec()),
+        7 => RtcEvent::Writable,
+        _ => RtcEvent::Error,
+    };
+    unsafe { &*user }.post(Message::Rtc(event));
+}
+
+pub struct Rtc<'a> {
+    peer: Handle,
+    _bus: &'a Bus,
+}
+
+impl<'a> Rtc<'a> {
+    pub fn new(session: &'a Session, offer: bool) -> Result<Self, &'static str> {
+        let config = &session.host.config;
+        let bind = config.bind_address.as_deref().map(cstr).transpose()?;
+        let stun = config
+            .stun
+            .iter()
+            .map(|s| cstr(&format!("stun:{s}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let urls: Vec<_> = stun.iter().map(|s| s.as_ptr()).collect();
+        let (begin, end) = config.ports.unwrap_or_default();
+        let c = RtcConfig {
+            version: 1,
+            offer: offer.into(),
+            label: ptr::null(),
+            bind: bind.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            stun: urls.as_ptr(),
+            count: urls.len(),
+            begin,
+            end,
+            high_water: 0,
+            event: rtc_event,
+            user: &*session.bus,
+        };
+        let peer = Self {
+            peer: unsafe { np2p_rtc_create(&c) },
+            _bus: &session.bus,
+        };
+        if peer.peer.is_null() || unsafe { np2p_rtc_start(peer.peer) } != 0 {
+            return Err("rtc-start");
+        }
+        Ok(peer)
+    }
+
+    pub fn signal(&self, signal: Signal) -> Result<(), &'static str> {
+        let code = unsafe {
+            match signal {
+                Signal::Offer { sdp } => np2p_rtc_description(self.peer, 1, cstr(&sdp)?.as_ptr()),
+                Signal::Answer { sdp } => np2p_rtc_description(self.peer, 0, cstr(&sdp)?.as_ptr()),
+                Signal::Ice { candidate } => np2p_rtc_candidate(
+                    self.peer,
+                    cstr(&candidate.candidate)?.as_ptr(),
+                    cstr(candidate.sdp_mid.as_deref().unwrap_or("0"))?.as_ptr(),
+                ),
+                _ => return Err("rtc-signal"),
+            }
+        };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err("rtc-signal")
+        }
+    }
+
+    pub fn send(&self, bytes: &[u8], binary: bool) -> Result<bool, &'static str> {
+        match unsafe { np2p_rtc_send(self.peer, bytes.as_ptr(), bytes.len(), binary.into()) } {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err("channel-closed"),
+        }
+    }
+}
+
+impl Drop for Rtc<'_> {
+    fn drop(&mut self) {
+        unsafe { np2p_rtc_destroy(self.peer) }
+    }
+}
+
+pub enum QuicEvent {
+    Frame(Vec<u8>),
+    Pair(String),
+    State(String),
+    Error(c_int),
+    Offer(u64, String, u64, u64),
+    Progress(u64, u64, u64),
+    Complete(u64),
+    Failed(u64, bool),
+}
+
+extern "C" fn quic_frame(user: User, data: *const u8, size: usize) {
+    unsafe { &*user }.post(Message::Quic(QuicEvent::Frame(
+        unsafe { bytes(data, size) }.to_vec(),
+    )));
+}
+extern "C" fn quic_confirm(user: User, sas: Str) -> c_int {
+    let bus = unsafe { &*user };
+    let sas = unsafe { CStr::from_ptr(sas) }.to_string_lossy();
+    bus.post(Message::Quic(QuicEvent::Pair(sas.into_owned())));
+    let (decision, _) = bus
+        .confirm
+        .wait_timeout_while(
+            bus.decision.lock().unwrap(),
+            Duration::from_secs(90),
+            |answer| answer.is_none(),
+        )
+        .unwrap();
+    (*decision == Some(true) && !bus.stopping.load(Ordering::Acquire)).into()
+}
+extern "C" fn quic_state(user: User, state: Str) {
+    let state = unsafe { CStr::from_ptr(state) }
+        .to_string_lossy()
+        .into_owned();
+    unsafe { &*user }.post(Message::Quic(QuicEvent::State(state)));
+}
+extern "C" fn quic_error(user: User, code: c_int) {
+    unsafe { &*user }.post(Message::Quic(QuicEvent::Error(code)));
+}
+extern "C" fn quic_offer(
+    user: User,
+    tid: u64,
+    name: Str,
+    total: u64,
+    _: u32,
+    _: u64,
+    _: Str,
+    resume: u64,
+) -> c_int {
+    let bus = unsafe { &*user };
+    let Ok(id) = (unsafe { CStr::from_ptr(name) }).to_str() else {
+        return 0;
+    };
+    if id.len() != 12 || !valid_key(id) || bus.cancelled(id) || total > (1u64 << 53) - 1 {
+        return 0;
+    }
+    bus.post(Message::Quic(QuicEvent::Offer(
+        tid,
+        id.into(),
+        total,
+        resume,
+    )));
+    1
+}
+extern "C" fn quic_progress(user: User, tid: u64, done: u64, total: u64, _: f64) {
+    unsafe { &*user }.post(Message::Quic(QuicEvent::Progress(tid, done, total)));
+}
+extern "C" fn quic_complete(user: User, tid: u64, _: Str, _: Str) {
+    unsafe { &*user }.post(Message::Quic(QuicEvent::Complete(tid)));
+}
+extern "C" fn quic_failed(user: User, tid: u64, reason: Str) {
+    let cancelled = unsafe { CStr::from_ptr(reason) }
+        .to_string_lossy()
+        .contains("cancel");
+    unsafe { &*user }.post(Message::Quic(QuicEvent::Failed(tid, cancelled)));
+}
+
+struct CancelCheck<'a> {
+    bus: &'a Bus,
+    id: &'a str,
+}
+extern "C" fn check_cancel(ptr: *const c_void) -> c_int {
+    let check = unsafe { &*ptr.cast::<CancelCheck>() };
+    check.bus.cancelled(check.id).into()
+}
+
+pub struct Quic<'a> {
+    engine: Handle,
+    transfer: Handle,
+    bus: &'a Bus,
+}
+
+impl<'a> Quic<'a> {
+    pub fn new(session: &'a Session, offer: bool) -> Result<(Self, [u8; 32]), &'static str> {
+        let config = &session.host.config;
+        let bind = config.bind_address.as_deref().map(cstr).transpose()?;
+        let room = cstr(&session.id)?;
+        let folder = cstr(session.folder.to_str().ok_or("disk")?)?;
+        let stun = config
+            .stun
+            .iter()
+            .map(|s| cstr(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let urls: Vec<_> = stun.iter().map(|s| s.as_ptr()).collect();
+        let cfg = ExternalConfig {
+            version: 1,
+            room: room.as_ptr(),
+            offer: offer.into(),
+            bind: bind.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            stun: urls.as_ptr(),
+            count: urls.len(),
+            timeout: 30,
+            named_transfer_ids: 1,
+            signal: quic_frame,
+            confirm: quic_confirm,
+            state: quic_state,
+            error: quic_error,
+            user: &*session.bus,
+        };
+        let transfer_cfg = TransferConfig {
+            save_dir: folder.as_ptr(),
+            chunk_size: 1024 * 1024,
+            relay_limit: 0,
+            relay_bulk: 0,
+            offer: quic_offer,
+            progress: quic_progress,
+            complete: quic_complete,
+            error: quic_failed,
+            user: &*session.bus,
+        };
+        let mut peer = Self {
+            engine: unsafe { np2p_external_create(&cfg) },
+            transfer: ptr::null_mut(),
+            bus: &session.bus,
+        };
+        let mut key = [0; 32];
+        if peer.engine.is_null()
+            || unsafe { np2p_identity_public_key(peer.engine, key.as_mut_ptr()) } != 1
+        {
+            return Err("quic-start");
+        }
+        peer.transfer = unsafe { np2p_transfer_create(peer.engine, &transfer_cfg) };
+        if peer.transfer.is_null() {
+            return Err("quic-transfer");
+        }
+        Ok((peer, key))
+    }
+
+    pub fn signal(&self, signal: Signal) -> Result<(), &'static str> {
+        let code = unsafe {
+            match signal {
+                Signal::Key { key } => np2p_external_start(self.engine, key.as_ptr()),
+                Signal::Frame { frame } => {
+                    np2p_external_submit(self.engine, frame.as_ptr(), frame.len())
+                }
+                _ => return Err("quic-signal"),
+            }
+        };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err("quic-signal")
+        }
+    }
+
+    pub fn send(&self, task: &Outgoing) -> Result<u64, &'static str> {
+        let check = CancelCheck {
+            bus: self.bus,
+            id: &task.meta.id,
+        };
+        let path = cstr(task.source.path.to_str().ok_or("disk")?)?;
+        let name = cstr(&task.meta.id)?;
+        let tid = unsafe {
+            np2p_transfer_send_file_as(
+                self.transfer,
+                path.as_ptr(),
+                name.as_ptr(),
+                check_cancel,
+                (&check as *const CancelCheck).cast(),
+            )
+        };
+        if tid != 0 {
+            Ok(tid)
+        } else {
+            Err("quic-source")
+        }
+    }
+
+    pub fn cancel(&self, tid: u64) {
+        unsafe {
+            np2p_transfer_cancel(self.transfer, tid);
+        }
+    }
+}
+
+impl Drop for Quic<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            np2p_transfer_destroy(self.transfer);
+            np2p_engine_destroy(self.engine);
+        }
+    }
+}
