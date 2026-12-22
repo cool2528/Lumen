@@ -10,7 +10,7 @@ type Props = {
   peers: Peer[];
   links: Record<string, LinkState>;
   turnPeers: string[];
-  /** 每位对端选中的 ICE 候选对详情（WebRTC 统计数据；native-p2p 接入后同形状替换） */
+  /** 当前优先文件通道，浏览器还可显示所选 ICE 候选对的统计数据。 */
   linkDetails: Record<string, LinkDetailInfo>;
   /** 当前房间的服务端模式：云端 / 局域网 / Tailscale */
   modeLabel: string;
@@ -24,14 +24,14 @@ type Props = {
 
 /**
  * 「成员与链路」面板（桌面侧边栏）。
- * 每位成员一行：平台、链路 chip（直连/中继/预测直连/建链中）、候选类型与 RTT；
- * 点击展开看候选对详情。native-p2p 的端口预测、手动配对、中继状态将通过
- * LinkDetailInfo 的 pairType/engine/natProfile 字段填入同一界面。
+ * 每位成员展示平台与实际建链协议。浏览器提供候选类型和 RTT 时可展开查看。
  */
 export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, modeLabel, online, onSelfTest, selfTestBusy, selfTestResult, onOpenNativePair, nativeDetail }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const everyone = (me ? [me, ...peers.filter((p) => p.id !== me.id)] : peers);
   const directCount = peers.filter((p) => p.id !== me?.id && links[p.id] === 'open').length;
+  const engines = [...new Set(everyone.filter(p => p.id !== me?.id && links[p.id] === 'open')
+    .map(p => engineName(linkDetails[p.id])))];
 
   return (
     <section className="link-panel" aria-label="成员与链路">
@@ -139,15 +139,22 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, mo
 
       <footer className="engine-row" title="当前传输引擎">
         <IconShield width={15} height={15} />
-        <span>{nativeDetail?.engine === 'native' ? 'NativeP2P 连通性已验证' : '浏览器 WebRTC'}</span>
+        <span>{engines.join(' · ') || (nativeDetail?.engine === 'native' ? 'NativeP2P 连通性已验证' : '等待直连')}</span>
         <span className="engine-mode">{online ? modeLabel : '连接中…'}</span>
       </footer>
     </section>
   );
 }
 
+function engineName(detail?: LinkDetailInfo): string {
+  if (detail?.engine === 'native-quic') return 'NativeP2P QUIC';
+  if (detail?.engine === 'native-rtc') return '原生 WebRTC';
+  if (detail?.engine === 'native') return 'NativeP2P 手动配对';
+  return '浏览器 WebRTC';
+}
+
 function LinkDetailRows({ detail, state, online }: { detail?: LinkDetailInfo; state?: LinkState; online: boolean }) {
-  const engineLabel = detail?.engine === 'native' ? 'NativeP2P 原生引擎' : '浏览器 WebRTC';
+  const engineLabel = engineName(detail);
   const rows: Array<[string, string]> = [
     ['链路引擎', engineLabel],
     ['本地候选', detail ? candidateText(detail.candidateType, detail.protocol, detail.localPort) : '—'],
@@ -156,6 +163,7 @@ function LinkDetailRows({ detail, state, online }: { detail?: LinkDetailInfo; st
     ['已发送', detail?.bytesSent != null ? formatBytes(detail.bytesSent) : '—'],
     ['已接收', detail?.bytesReceived != null ? formatBytes(detail.bytesReceived) : '—'],
   ];
+  if (detail?.protocol) rows.splice(1, 0, ['传输协议', detail.protocol]);
   if (detail?.natProfile) rows.push(['NAT 画像', detail.natProfile]);
   if (detail?.pairType === 'predicted') rows.push(['配对方式', '端口预测命中']);
   if (detail?.pairType === 'manual') rows.push(['配对方式', '手动配对码']);
@@ -183,6 +191,8 @@ function linkChip(peer: Peer, me: Peer | null, state: LinkState | undefined, det
   if (me && peer.id === me.id) return <span className="link-chip self">本机</span>;
   if (!online) return <span className="link-chip idle">等待连接</span>;
   if (state === 'open') {
+    if (detail?.engine === 'native-quic') return <span className="link-chip direct">QUIC 直连</span>;
+    if (detail?.engine === 'native-rtc') return <span className="link-chip direct">原生 WebRTC</span>;
     if (detail?.pairType === 'predicted') return <span className="link-chip predicted">预测直连</span>;
     if (detail?.pairType === 'manual') return <span className="link-chip predicted">手动配对直连</span>;
     if (detail?.pairType === 'relay' || detail?.candidateType === 'relay') return <span className="link-chip relay">中继</span>;

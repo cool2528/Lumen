@@ -6,6 +6,7 @@ import type { Theme } from '../lib/theme';
 import { IS_DESKTOP_APP, PLATFORM_LABEL, inviteUrl } from '../lib/env';
 import { fetchInfo } from '../lib/relay';
 import { extractDroppedFiles } from '../lib/dropFiles';
+import { pickedFile } from '../lib/fileSource';
 import MessageList from './MessageList';
 import Composer from './Composer';
 import QrSheet from './QrSheet';
@@ -62,6 +63,19 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   const sendFilesRef = useRef(lumen.sendFiles);
   sendFilesRef.current = lumen.sendFiles;
   useEffect(() => {
+    const bridge = window.lumenDesktop?.transport;
+    if (lumen.nativeEnabled && bridge) {
+      let active = true;
+      const unlisten = bridge.listenFiles(files => {
+        if (!active) return;
+        if (!Array.isArray(files)) return setSavedNotice(files.error);
+        void sendFilesRef.current(files.map(pickedFile));
+      });
+      return () => {
+        active = false;
+        void unlisten.then(stop => stop());
+      };
+    }
     let depth = 0;
     const onEnter = (e: DragEvent) => {
       if (!e.dataTransfer?.types?.includes('Files')) return;
@@ -100,7 +114,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       window.removeEventListener('dragover', onOver);
       window.removeEventListener('drop', onDrop);
     };
-  }, []);
+  }, [lumen.nativeEnabled]);
 
   const others = useMemo(() => lumen.peers.filter((p) => p.id !== lumen.me?.id), [lumen.peers, lumen.me]);
   const unsavedBlobCount = useMemo(() => {
@@ -520,6 +534,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         <Composer
           onSend={lumen.sendText}
           onFiles={lumen.sendFiles}
+          nativeEnabled={lumen.nativeEnabled}
+          onFileError={setSavedNotice}
           onTyping={lumen.sendTyping}
           online={online}
           room={lumen.room}

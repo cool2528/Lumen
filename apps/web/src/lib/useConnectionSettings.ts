@@ -17,6 +17,8 @@ export function useConnectionSettings() {
   const [forwardedPorts, setForwardedPorts] = useState(DESKTOP_CONNECTION?.forwardedPorts || '');
   const [autoMapPorts, setAutoMapPorts] = useState(DESKTOP_CONNECTION?.autoMapPorts ?? true);
   const [autoSave, setAutoSave] = useState(DESKTOP_CONNECTION?.autoSave ?? false);
+  const [nativeRtc, setNativeRtc] = useState(DESKTOP_CONNECTION?.nativeRtc ?? false);
+  const [nativeQuic, setNativeQuic] = useState(DESKTOP_CONNECTION?.nativeQuic ?? false);
   const [downloadDir, setDownloadDir] = useState(DESKTOP_CONNECTION?.downloadDir || '');
 
   const refreshTailnet = useCallback(async () => {
@@ -43,7 +45,7 @@ export function useConnectionSettings() {
 
   const apply = async () => {
     if (IS_DESKTOP_APP) {
-      await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts, autoSave, downloadDir);
+      await setDesktopConnection(connectionMode, serverUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic);
     } else if (IS_NATIVE_APP) {
       setServerOrigin(serverUrl);
     }
@@ -58,6 +60,8 @@ export function useConnectionSettings() {
     forwardedPorts, setForwardedPorts,
     autoMapPorts, setAutoMapPorts,
     autoSave, setAutoSave,
+    nativeRtc, setNativeRtc,
+    nativeQuic, setNativeQuic,
     downloadDir, setDownloadDir,
     apply,
   };

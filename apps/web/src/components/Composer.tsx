@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { formatBytes } from '@lumen/shared';
 import type { SharedPayload } from '../App';
 import { getDraft, setDraft } from '../lib/session';
+import { pickedFile, releaseSource, type SendFile } from '../lib/fileSource';
 import { IconCamera, IconClip, IconEmoji, IconFile, IconSend, IconSpinner, IconX } from './icons';
 
 const EMOJIS = [
@@ -14,7 +15,9 @@ const EMOJIS = [
 
 type Props = {
   onSend: (text: string) => void;
-  onFiles: (files: File[]) => Promise<void>;
+  onFiles: (files: SendFile[]) => Promise<void>;
+  nativeEnabled: boolean;
+  onFileError: (message: string) => void;
   onTyping: () => void;
   online: boolean;
   room: string;
@@ -25,6 +28,8 @@ type Props = {
 export default function Composer({
   onSend,
   onFiles,
+  nativeEnabled,
+  onFileError,
   onTyping,
   online,
   room,
@@ -35,7 +40,7 @@ export default function Composer({
   const [busy, setBusy] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   // 选文件先攒在待发送条里确认后再发（粘贴/拖拽仍是直发，意图明确）
-  const [staged, setStaged] = useState<File[]>([]);
+  const [staged, setStaged] = useState<SendFile[]>([]);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef<HTMLInputElement>(null);
@@ -113,7 +118,7 @@ export default function Composer({
     });
   };
 
-  const flushStaged = async (files: File[]) => {
+  const flushStaged = async (files: SendFile[]) => {
     if (!files.length) return;
     setBusy(true);
     try {
@@ -148,6 +153,17 @@ export default function Composer({
   };
 
   /** 选择器选文件：先攒入待发送条，可逐个移除，点发送才发出 */
+  const chooseFiles = async () => {
+    const bridge = window.lumenDesktop?.transport;
+    if (!nativeEnabled || !bridge) return fileRef.current?.click();
+    try {
+      const files = (await bridge.pick()).map(pickedFile);
+      if (files.length) setStaged(previous => [...previous, ...files]);
+    } catch (error) {
+      onFileError(typeof error === 'string' ? error : '无法读取所选文件，请重新选择');
+    }
+  };
+
   const stageFiles = (list: FileList | null) => {
     if (list?.length) {
       const incoming = Array.from(list);
@@ -185,7 +201,10 @@ export default function Composer({
                 <button
                   type="button"
                   className="attach-remove"
-                  onClick={() => setStaged((prev) => prev.filter((_, j) => j !== i))}
+                  onClick={() => {
+                    releaseSource(f);
+                    setStaged((prev) => prev.filter((_, j) => j !== i));
+                  }}
                   aria-label={`移除 ${f.name}`}
                   title="移除"
                 >
@@ -194,7 +213,10 @@ export default function Composer({
               </span>
             ))}
           </div>
-          <button type="button" className="link-btn attach-clear" onClick={() => setStaged([])} disabled={busy}>
+          <button type="button" className="link-btn attach-clear" onClick={() => {
+            staged.forEach(releaseSource);
+            setStaged([]);
+          }} disabled={busy}>
             清空
           </button>
           <button
@@ -214,7 +236,7 @@ export default function Composer({
       <div className="composer-inner">
         <button
           className="round-btn"
-          onClick={() => fileRef.current?.click()}
+          onClick={() => void chooseFiles()}
           disabled={!online}
           title={busy ? '文件发送中，可继续选择文件' : '发送文件'}
           aria-label="发送文件"

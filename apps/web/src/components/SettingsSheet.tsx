@@ -67,7 +67,9 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
       || prev.proxyMode !== s.proxyMode
       || prev.proxyUrl !== s.proxyUrl.trim()
       || (prev.forwardedPorts || '') !== s.forwardedPorts.trim()
-      || (prev.autoMapPorts ?? true) !== s.autoMapPorts;
+      || (prev.autoMapPorts ?? true) !== s.autoMapPorts
+      || (prev.nativeRtc ?? false) !== s.nativeRtc
+      || (prev.nativeQuic ?? false) !== s.nativeQuic;
     try {
       await s.apply();
       if (connectionChanged) onApplied?.();
@@ -96,7 +98,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
         </button>
 
         <h2>设置</h2>
-        <p className="sheet-sub">{inRoom ? '外观、提示音与自动保存即时生效；仅在修改服务器或代理时需要重连' : '连接服务器、代理、下载与外观偏好'}</p>
+        <p className="sheet-sub">{inRoom ? '修改连接或传输设置将退出房间并中断当前传输。外观、提示音与自动保存即时生效。' : '连接服务器、代理、下载与外观偏好'}</p>
 
         <div className="set-body">
           <section className="set-section">
@@ -226,7 +228,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
 
               {showPortField && (
                 <section className="set-section">
-                  <h3>P2P 直连端口</h3>
+                  <h3>WebRTC 直连端口</h3>
                   <div className="proxy-fields set-proxy-fields">
                     <label className="field">
                       <span className="field-label">已转发的 UDP 端口</span>
@@ -247,14 +249,34 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                       <span>自动请求路由器映射</span>
                     </label>
                     <span className="field-hint">
-                      {isTauri
-                        ? '直连尚未建立时，Lumen 会按候选的实际端口通过 PCP 或 NAT-PMP 请求映射并自动续租。手动填写的端口范围在系统 WebView 下暂不生效。'
+                      {isTauri && !s.nativeRtc
+                        ? '系统 WebView 使用实际候选端口申请临时映射，无法限定手动端口范围。'
                         : '直连尚未建立时，Lumen 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。'}
+                      {s.nativeQuic && ' QUIC 使用独立的 UDP 端口。'}
                     </span>
                   </div>
                 </section>
               )}
             </fieldset>
+          )}
+
+          {DESKTOP_CONNECTION?.nativeTransport && (
+            <section className="set-section">
+              <h3>桌面直连 · 试用</h3>
+              <label className="set-switch-row">
+                <span>原生 WebRTC<small>与网页和旧客户端互传，文件在桌面端分块读写。</small></span>
+                <span className="switch">
+                  <input type="checkbox" checked={s.nativeRtc} onChange={e => s.setNativeRtc(e.target.checked)} />
+                </span>
+              </label>
+              <label className="set-switch-row">
+                <span>NativeP2P QUIC<small>两端都开启时优先使用。发送前请通过独立渠道核对六位安全码。</small></span>
+                <span className="switch">
+                  <input type="checkbox" checked={s.nativeQuic} onChange={e => s.setNativeQuic(e.target.checked)} />
+                </span>
+              </label>
+              <p className="field-hint">仅在普通房间生效。关闭后重新入房即可恢复原有传输方式。</p>
+            </section>
           )}
 
           {IS_DESKTOP_APP && (
