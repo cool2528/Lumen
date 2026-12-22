@@ -170,6 +170,19 @@ try {
     (await gate.evaluate(() => window.visits.at(-1)))?.origin === guest
     && await gate.evaluate(() => window.applied.length) === applied
     && !await gate.inputValue('.composer-input') && guestRequests.includes(guest + '/api/info'));
+  await gate.locator('.room-intro-empty .qr-box img').waitFor();
+  await gate.locator('.room-intro-empty').getByText('复制邀请链接').click();
+  check('单人房直接展示二维码，邀请继续指向房主的服务',
+    await gate.evaluate(() => window.copied) === guest + '/?room=' + originalCode);
+  await gate.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new Error('clipboard unavailable'); };
+    document.execCommand = () => false;
+  });
+  await gate.locator('.sidebar .side-actions button').first().click();
+  const inviteSheet = gate.getByRole('dialog', { name: '邀请加入房间' });
+  check('复制不可用时自动展示可手动复制的完整链接',
+    await inviteSheet.locator('.invite-address').inputValue() === guest + '/?room=' + originalCode);
+  await inviteSheet.getByRole('button', { name: '关闭' }).click();
   await leave();
   await gate.locator('.chip').first().click();
   await gate.locator('button[type=submit]').click();

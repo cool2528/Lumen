@@ -80,9 +80,6 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
                       <span className="link-sub">
                         <PlatformIcon platform={p.platform} width={13} height={13} />
                         {PLATFORM_LABEL[p.platform || 'web'] || 'Web'}
-                        {detail?.candidateType && <span className="link-sub-sep">·</span>}
-                        {detail?.candidateType}
-                        {detail?.rttMs != null && ` · ${detail.rttMs}ms`}
                       </span>
                     </span>
                     <span className={`link-expand-caret${isOpen ? ' open' : ''}`} aria-hidden>›</span>
@@ -119,20 +116,23 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
       )}
 
       {(onSelfTest || onOpenNativePair) && (
-        <div className="link-actions">
-          {onSelfTest && (
-            <button type="button" className="selftest-btn" onClick={onSelfTest} disabled={selfTestBusy || !online}>
-              <IconBolt width={14} height={14} />
-              {selfTestBusy ? '检测中…' : '一键网络自检'}
-            </button>
-          )}
-          {onOpenNativePair && (
-            <button type="button" className="selftest-btn" onClick={onOpenNativePair} disabled={!online}>
-              <IconLink width={14} height={14} />
-              NativeP2P 配对
-            </button>
-          )}
-        </div>
+        <details className="settings-more">
+          <summary>连接工具</summary>
+          <div className="link-actions">
+            {onSelfTest && (
+              <button type="button" className="selftest-btn" onClick={onSelfTest} disabled={selfTestBusy || !online}>
+                <IconBolt width={14} height={14} />
+                {selfTestBusy ? '检测中…' : '一键网络自检'}
+              </button>
+            )}
+            {onOpenNativePair && (
+              <button type="button" className="selftest-btn" onClick={onOpenNativePair} disabled={!online}>
+                <IconLink width={14} height={14} />
+                手动配对
+              </button>
+            )}
+          </div>
+        </details>
       )}
       {selfTestResult && (
         <dl className="link-detail selftest-box">
@@ -161,7 +161,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
 
       <footer className="engine-row" title="当前传输引擎">
         <IconShield width={15} height={15} />
-        <span>{engines.join(' · ') || (nativeDetail?.engine === 'native' ? 'NativeP2P 连通性已验证' : '等待直连')}</span>
+        <span>{engines.join(' · ') || (nativeDetail?.engine === 'native' ? '已验证连接' : everyone.length > 1 ? '等待直连' : '等待加入')}</span>
         <span className="engine-mode">{online ? modeLabel : '连接中…'}</span>
       </footer>
     </section>

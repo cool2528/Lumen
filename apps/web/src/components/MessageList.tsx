@@ -3,6 +3,7 @@ import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shar
 import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../lib/useLumen';
 import type { Route } from '../lib/delivery';
 import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
+import { InviteCode, inviteHint } from './QrSheet';
 import { IconArchive, IconArrowDown, IconCheck, IconCode, IconCopy, IconDownload, IconFile, IconFileText, IconImage, IconMusic, IconPlay, IconRefresh, IconSpinner, IconVideo, IconX } from './icons';
 
 type LightboxState = { url: string; video: boolean };
@@ -77,6 +78,10 @@ type FallbackActions = {
 };
 
 type Props = {
+  online: boolean;
+  locked: boolean;
+  linkCopied: boolean;
+  onUnlock: () => void;
   messages: ChatRecord[];
   me: Peer | null;
   peers: Peer[];
@@ -100,6 +105,10 @@ type Props = {
 };
 
 export default function MessageList({
+  online,
+  locked,
+  linkCopied,
+  onUnlock,
   messages,
   me,
   peers,
@@ -213,15 +222,26 @@ export default function MessageList({
     <div className="msgs-wrap">
       <div className="msgs" ref={scroller} onScroll={onScroll}>
         <div className="msgs-inner">
-          {alone ? (
+          {!online ? (
+            <div className="room-intro" role="status">
+              <h3>正在连接房间 {room}</h3>
+              <p>连接成功后就能收发文件。</p>
+            </div>
+          ) : alone && locked ? (
+            <div className="room-intro">
+              <h3>房间已锁定</h3>
+              <button className="btn ghost" type="button" onClick={onUnlock}>解锁，让对方加入</button>
+            </div>
+          ) : alone ? (
             <div className="room-intro room-intro-empty">
-              <div className="room-intro-badge">{mode === 'tailnet' ? 'Tailscale 房间' : mode === 'cloud' ? '云端房间' : mode === 'lan' ? '局域网房间' : '连接房间'}</div>
-              <h3>房间已就绪</h3>
-              <p>把邀请链接或二维码发给对方，两边进入同一个房间后即可直传文件。对方加入后，这里会显示你们的对话。</p>
+              <h3>等待另一台设备加入</h3>
+              <div className="invite-number">{room}</div>
+              {!rows.some(row => row.kind !== 'system') && <InviteCode room={room} />}
+              <p>{inviteHint(mode, room)}</p>
               {(onCopyInvite || onOpenQr) && (
                 <div className="room-intro-actions">
-                  {onCopyInvite && <button type="button" className="btn ghost" onClick={onCopyInvite}>复制邀请链接</button>}
-                  {onOpenQr && <button type="button" className="btn primary" onClick={onOpenQr}>显示二维码</button>}
+                  {onCopyInvite && <button type="button" className="btn primary" onClick={onCopyInvite}>{linkCopied ? '已复制链接' : '复制邀请链接'}</button>}
+                  {onOpenQr && <button type="button" className="btn ghost" onClick={onOpenQr}>更多邀请方式</button>}
                 </div>
               )}
             </div>
@@ -229,7 +249,7 @@ export default function MessageList({
             <div className="room-intro">
               <div className="room-intro-badge">{mode === 'tailnet' ? 'Tailscale 房间' : mode === 'cloud' ? '云端房间' : mode === 'lan' ? '局域网房间' : '连接房间'}</div>
               <p>
-                {mode === 'tailnet' ? '文件通过当前 Tailnet 连接传输。' : '优先直连，直连失败后可手动选择其他传输方式。'}
+                {mode === 'tailnet' ? '文件通过当前 Tailscale 网络传输。' : '点击下方回形针选择文件，确认收件人后发送。'}
               </p>
             </div>
           )}

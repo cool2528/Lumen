@@ -3,13 +3,13 @@ import { formatBytes } from '@lumen/shared';
 import type { useLumen } from '../lib/useLumen';
 import type { SharedPayload } from '../App';
 import type { Theme } from '../lib/theme';
-import { IS_DESKTOP_APP, PLATFORM_LABEL, inviteUrl } from '../lib/env';
+import { IS_DESKTOP_APP, PLATFORM_LABEL, ROOM_MODE, copyText, inviteUrl, useLanInvite } from '../lib/env';
 import { fetchInfo } from '../lib/relay';
 import { extractDroppedFiles } from '../lib/dropFiles';
 import { pickedFile } from '../lib/fileSource';
 import MessageList from './MessageList';
 import Composer from './Composer';
-import QrSheet from './QrSheet';
+import QrSheet, { inviteHint } from './QrSheet';
 import LinkPanel from './LinkPanel';
 import ThemeToggle from './ThemeToggle';
 import { useConnectionSettings } from '../lib/useConnectionSettings';
@@ -42,7 +42,7 @@ function PairPrompt({ pair, name, confirm }: {
     <div className="sheet-mask pair-mask">
       <section className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
-        <p className="sheet-sub">与 {name} 建立 NativeP2P QUIC 直连</p>
+        <p className="sheet-sub">正在与「{name}」配对传文件</p>
         <div className="pair-sas" dir="ltr">{pair.sas}</div>
         <p className="sheet-sub">{trusted
           ? `已验证可信设备「${trusted}」。如果对方需要核对，请当面或通过电话告知上方数字。`
@@ -84,10 +84,16 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   const [dragOver, setDragOver] = useState(false);
   const [dragFiles, setDragFiles] = useState<Array<{ name: string; size: number }> | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
-  const [serviceMode, setServiceMode] = useState<'lan' | 'cloud' | 'unknown'>('unknown');
+  const [serviceMode, setServiceMode] = useState<LumenDesktopMode | 'unknown'>(ROOM_MODE || 'unknown');
 
   useEffect(() => {
-    void fetchInfo().then((i) => setServiceMode(i?.mode === 'cloud' ? 'cloud' : i?.mode === 'lan' ? 'lan' : 'unknown'));
+    let active = true;
+    void fetchInfo().then(info => {
+      if (!active) return;
+      useLanInvite(info);
+      if (['cloud', 'lan', 'tailnet'].includes(info?.mode)) setServiceMode(info.mode);
+    });
+    return () => { active = false; };
   }, []);
 
   /* 桌面端拖拽上传：仅依赖稳定的 sendFiles，避免每 100ms 进度更新重绑监听导致遮罩闪烁 */
@@ -240,13 +246,13 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
 
   const copyInvite = async () => {
     const url = inviteUrl(lumen.room);
-    if (!url) return;
+    if (!url) return setQrOpen(true);
     try {
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       setLinkCopied(true);
       setTimeout(() => setLinkCopied(false), 1600);
     } catch {
-      /* 无剪贴板权限时静默忽略 */
+      setQrOpen(true);
     }
   };
 
@@ -262,13 +268,13 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
             <span className="side-code">{lumen.room}</span>
             <span className="room-dot" />
           </div>
-          <p className="side-hint">{lumen.tailnet ? '另一台设备加入同一个 Tailnet 后，通过浏览器打开邀请链接。' : '同一房间号的设备可互传文件与聊天，其他设备扫码或打开邀请链接加入。'}</p>
+          <p className="side-hint">{lumen.locked ? '房间已锁定，解锁后才能邀请新成员。' : inviteHint(mode, lumen.room)}</p>
           <div className="side-actions">
-            <button type="button" className="btn ghost side-btn" onClick={() => void copyInvite()}>
+            <button type="button" className="btn ghost side-btn" onClick={() => void copyInvite()} disabled={!online || lumen.locked}>
               {linkCopied ? <IconCheck width={16} height={16} /> : <IconCopy width={16} height={16} />}
               {linkCopied ? '已复制' : '复制链接'}
             </button>
-            <button type="button" className="btn ghost side-btn" onClick={() => setQrOpen(true)}>
+            <button type="button" className="btn ghost side-btn" onClick={() => setQrOpen(true)} disabled={!online || lumen.locked}>
               <IconQr width={16} height={16} /> 二维码
             </button>
           </div>
@@ -378,7 +384,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                       建链中 ×{p2pConnecting}
                     </span>
                   ) : (
-                    <span className="status-pill">服务端通道</span>
+                    <span className="status-pill">{others.length ? '聊天可用' : '等待加入'}</span>
                   )}
                   {IS_DESKTOP_APP ? (
                     <button className={`status-pill ${mode}`} onClick={handleLeave} title="离开房间并切换连接方式" aria-label={`当前${modeLabel}，切换连接方式`}>
@@ -401,7 +407,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
           </div>
 
           <button
-            className={`round-btn top-members${linkDrawerOpen ? ' active' : ''}`}
+            className={`round-btn top-members top-links${linkDrawerOpen ? ' active' : ''}`}
             onClick={() => setLinkDrawerOpen((v) => !v)}
             aria-label="链路与传输"
             title="链路与传输"
@@ -422,7 +428,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   {p.name.slice(0, 1).toUpperCase()}
                 </i>
               ))}
-              {others.length === 0 && <i className="empty" />}
+              {others.length === 0 && <IconUsers width={18} height={18} />}
             </span>
           </button>
 
@@ -447,7 +453,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
             <IconShield width={18} height={18} />
           </button>
 
-          <button className="round-btn top-qr" onClick={() => setQrOpen(true)} aria-label="二维码" title="邀请二维码">
+          <button className="round-btn top-qr" onClick={() => setQrOpen(true)} disabled={!online || lumen.locked} aria-label="二维码" title="邀请二维码">
             <IconQr />
           </button>
         </header>
@@ -509,6 +515,10 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
               </div>
             ))}
             <div className="members-foot">
+              <button type="button" className="link-btn mobile-network" onClick={() => {
+                setMembersOpen(false);
+                setLinkDrawerOpen(true);
+              }}>连接详情</button>
               <span className="members-foot-theme">
                 外观主题
                 <ThemeToggle theme={theme} onToggle={onToggleTheme} className="theme-mini" />
@@ -528,6 +538,10 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         )}
 
         <MessageList
+          online={online}
+          locked={lumen.locked}
+          linkCopied={linkCopied}
+          onUnlock={lumen.toggleLock}
           messages={lumen.messages}
           me={lumen.me}
           peers={lumen.peers}
@@ -581,7 +595,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         />
       </div>
 
-      <QrSheet open={qrOpen} room={lumen.room} tailnet={lumen.tailnet} onClose={() => setQrOpen(false)} />
+      <QrSheet open={qrOpen && online && !lumen.locked} room={lumen.room} mode={mode} onClose={() => setQrOpen(false)} />
       {turnFile && turnFile.status === 'failed' && (
         <TurnSheet file={turnFile} initial={turnConfig} onClose={() => setTurnFileId('')}
           onSend={(server, remember) => {

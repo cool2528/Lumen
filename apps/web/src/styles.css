@@ -694,6 +694,7 @@ button:focus-visible, a:focus-visible {
   gap: 10px;
 }
 .side-code {
+  min-width: 0; overflow-wrap: anywhere;
   font: 800 30px/1.1 ui-monospace, "SFMono-Regular", Consolas, monospace;
   letter-spacing: 0.24em;
   background: linear-gradient(110deg, var(--brand-1) 30%, var(--accent));
@@ -737,6 +738,7 @@ button:focus-visible, a:focus-visible {
 }
 .top-center { flex: 1; min-width: 0; text-align: center; }
 .top-room {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1312,6 +1314,8 @@ button.status-pill:hover { filter: brightness(1.15); }
 }
 .qr-box img { width: 100%; height: 100%; display: block; }
 .qr-loading { color: var(--text-3); font-size: 12px; }
+.invite-address { margin-top: 14px; font-size: 13px; color: var(--text-2); }
+.code-pill span { overflow-wrap: anywhere; }
 .code-pill {
   display: inline-flex; align-items: center; gap: 10px;
   padding: 9px 16px;
@@ -1369,7 +1373,7 @@ button.status-pill:hover { filter: brightness(1.15); }
 
 /* ══════════════ 设置中心 ══════════════ */
 
-.settings-sheet { text-align: left; }
+.settings-sheet { text-align: left; scroll-padding-bottom: 78px; }
 .settings-sheet h2 { text-align: center; }
 .turn-file { overflow-wrap: anywhere; text-align: center; }
 .turn-guide { font-size: 12px; color: var(--text-2); line-height: 1.6; background: var(--field-bg); border-radius: 12px; padding: 12px; }
@@ -1520,6 +1524,29 @@ button.status-pill:hover { filter: brightness(1.15); }
   margin-top: 16px;
 }
 .room-intro-actions .btn { min-height: 40px; }
+.room-intro-empty { color: var(--text-2); padding: 18px 0; }
+.room-intro-empty h3 { font-size: 15px; font-weight: 500; }
+.room-intro-empty .qr-box { width: min(190px, 50vw, 30dvh); margin: 16px auto; padding: 5px; }
+.room-intro-empty p { font-size: 13px; }
+.invite-number {
+  color: var(--text); letter-spacing: 0.16em; font: 700 30px/1.3 ui-monospace, "SFMono-Regular", Consolas, monospace;
+  user-select: text; margin: 6px auto 12px; overflow-wrap: anywhere;
+}
+.mobile-network { display: none; }
+@media (max-width: 540px) {
+  .top { gap: 5px; padding-inline: 8px; }
+  .top .round-btn { width: 35px; height: 36px; }
+  .top .top-links, .top-status > .status-pill:nth-child(3) { display: none; }
+  .top-status { gap: 2px; }
+  .top-room { font-size: 14px; }
+  .members-foot { flex-wrap: wrap; }
+  .mobile-network { display: inline-flex; }
+  .room-intro-actions { gap: 6px; }
+  .room-intro-actions .btn { font-size: 13px; padding-inline: 12px; }
+}
+@media (max-width: 350px) {
+  .top-status > .status-pill:nth-child(2) { display: none; }
+}
 
 /* 文件缩略图（发送端生成的 thumb 随消息下发） */
 .filecard-thumb {
@@ -1911,8 +1938,7 @@ button.link-row-main:hover .link-name { color: var(--accent); }
 
   /* 侧边栏已涵盖离开/成员/二维码/房间号，顶栏与标题栏对应元素隐藏（只保留一处房间号） */
   .top-leave, .top-members, .top-qr, .top-room, .tb-room { display: none; }
-  /* 空状态的邀请按钮与侧边栏重复，宽屏时隐藏 */
-  .room-intro-actions { display: none; }
+  .room-intro-empty { padding-top: clamp(10px, 5dvh, 64px); }
   .top { padding-inline: 24px; }
 
   .msgs-inner { padding: 24px 32px 30px; max-width: 900px; }

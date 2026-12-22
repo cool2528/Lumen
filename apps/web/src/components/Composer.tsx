@@ -289,7 +289,7 @@ export default function Composer({
             className="composer-input"
             value={text}
             rows={1}
-            placeholder={online ? '说点什么，或直接粘贴文件…' : '连接中…'}
+            placeholder={online ? '消息或粘贴文件…' : '连接中…'}
             onChange={(e) => {
               setText(e.target.value);
               onTyping();
