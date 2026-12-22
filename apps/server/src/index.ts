@@ -346,7 +346,7 @@ wss.on('connection', (ws: WebSocket) => {
       }
       case 'chat': {
         if (!joined) return;
-        hub.chat(ws, msg.kind, msg.text, msg.file);
+        hub.chat(ws, msg.kind, msg.text, msg.file, msg.to);
         break;
       }
       case 'signal': {

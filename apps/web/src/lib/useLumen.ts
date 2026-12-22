@@ -976,7 +976,7 @@ export function useLumen() {
         diagnostic('transfer.route', { transfer: fileId, mode, peers: targets.length, reachable: reachable.length });
         if (!delivery.announced) {
           const sent = sendRaw({
-            t: 'chat', kind: 'file', text: '',
+            t: 'chat', kind: 'file', text: '', to: reachable,
             file: { id: fileId, name: file.name, size: file.size, mime, mode },
           });
           if (!sent) {

@@ -12,6 +12,7 @@ import {
   validReceiveLimit,
   decodeLiveFrame,
   encodeLiveFrame,
+  fileAudience,
   isDataUrl,
   isLivePeerId,
   isSafeRelayUrl,
@@ -152,7 +153,7 @@ export class RoomHub {
 
   /* ───────────── 消息处理 ───────────── */
 
-  chat(ws: WebSocket, kind: ChatKind, text: string, file?: FileMeta): ChatRecord | null {
+  chat(ws: WebSocket, kind: ChatKind, text: string, file?: FileMeta, to?: string[]): ChatRecord | null {
     const conn = this.byWs.get(ws);
     if (!conn) return null;
     const room = this.rooms.get(conn.room);
@@ -187,10 +188,13 @@ export class RoomHub {
       seq: ++room.seq,
     };
 
-    room.history.push(record);
-    if (room.history.length > HISTORY_LIMIT) room.history.splice(0, room.history.length - HISTORY_LIMIT);
+    const audience = fileAudience(record, to);
+    if (!audience) {
+      room.history.push(record);
+      if (room.history.length > HISTORY_LIMIT) room.history.splice(0, room.history.length - HISTORY_LIMIT);
+    }
 
-    this.broadcast(room.code, { t: 'chat', record });
+    this.broadcast(room.code, { t: 'chat', record }, undefined, audience);
     return record;
   }
 
@@ -251,12 +255,12 @@ export class RoomHub {
 
   /* ───────────── 内部 ───────────── */
 
-  private broadcast(roomCode: string, msg: ServerMsg, exceptPeerId?: string): void {
+  private broadcast(roomCode: string, msg: ServerMsg, exceptPeerId?: string, audience?: Set<string>): void {
     const room = this.rooms.get(roomCode);
     if (!room) return;
     const payload = JSON.stringify(msg);
     for (const conn of room.peers.values()) {
-      if (conn.peer.id === exceptPeerId) continue;
+      if (conn.peer.id === exceptPeerId || (audience && !audience.has(conn.peer.id))) continue;
       sendRaw(conn, payload);
     }
   }

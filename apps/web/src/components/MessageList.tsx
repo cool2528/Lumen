@@ -138,19 +138,30 @@ export default function MessageList({
   const liveLabel = mode === 'tailnet' ? 'Tailscale 传输' : '实时转发';
   const alone = peers.length <= 1;
 
-  // 等待房间回显时也将发送中的文件放入同一列表，回显后保留原卡片和滚动位置。
+  const peerMap = useMemo(() => {
+    const m = new Map<string, Peer>();
+    for (const p of peers) m.set(p.id, p);
+    if (me) m.set(me.id, me);
+    return m;
+  }, [peers, me]);
+
+  // 实时文件卡片不进公共历史。数据先到或重连时错过回显，也能从本地传输记录保存文件。
   const rows = useMemo(() => {
     const visible = new Set(messages.map(m => m.file?.id).filter(Boolean));
     const pending = Object.values(transfers)
-      .filter(t => t.dir === 'out' && !visible.has(t.id) && !t.cancelled)
+      .filter(t => !visible.has(t.id) && !t.cancelled && (t.dir === 'out' || t.peer))
       .sort((a, b) => a.ts - b.ts)
-      .map((t): ChatRecord => ({
-        id: `pending-${t.id}`, room, from: me?.id || '', name: me?.name || '我',
-        color: me?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
-        file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
-      }));
+      .map((t): ChatRecord => {
+        const from = t.dir === 'out' ? me?.id || '' : t.peer!;
+        const sender = peerMap.get(from);
+        return {
+          id: `pending-${t.id}`, room, from, name: sender?.name || (t.dir === 'out' ? '我' : '对方'),
+          color: sender?.color || '#38bdf8', kind: 'file', text: '', ts: t.ts,
+          file: { id: t.id, name: t.name, size: t.size, mime: t.mime, mode: t.mode },
+        };
+      });
     return pending.length ? messages.concat(pending) : messages;
-  }, [messages, transfers, me, room]);
+  }, [messages, transfers, me, room, peerMap]);
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -201,13 +212,6 @@ export default function MessageList({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
-  const peerMap = useMemo(() => {
-    const m = new Map<string, Peer>();
-    for (const p of peers) m.set(p.id, p);
-    if (me) m.set(me.id, me);
-    return m;
-  }, [peers, me]);
-
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
@@ -257,11 +261,11 @@ export default function MessageList({
           {rows.map((m, i) => {
             const prev = rows[i - 1];
             const pending = i >= messages.length;
-            const mine = pending || m.from === me?.id;
+            const mine = m.from === me?.id;
             const showMeta = !prev || prev.from !== m.from || m.ts - prev.ts > 3 * 60 * 1000;
             const showDay = showDayAt[i];
             return (
-              <div className="msg-group" key={mine && m.file ? `out-${m.file.id}` : m.id}>
+              <div className="msg-group" key={m.file ? `file-${m.from}-${m.file.id}` : m.id}>
                 {showDay && <div className="day-row">{dayLabel(m.ts)}</div>}
                 <Row
                   record={m}

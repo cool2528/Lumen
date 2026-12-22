@@ -84,7 +84,7 @@ export type TurnResult =
 /* 客户端 → 服务端 */
 export type ClientMsg =
   | { t: 'join'; room: string; peer: Peer }
-  | { t: 'chat'; kind: ChatKind; text: string; file?: FileMeta }
+  | { t: 'chat'; kind: ChatKind; text: string; file?: FileMeta; to?: string[] }
   | { t: 'signal'; to: string; data: unknown }
   | { t: 'turn-request'; requestId: string; bytes: number }
   | { t: 'typing'; on: boolean }
@@ -120,6 +120,15 @@ export type ChatRecord = {
 };
 
 /* ─────────────────────────── 工具 ─────────────────────────── */
+
+/** 实时文件卡片与文件本身使用同一批收件人。旧客户端不带名单，仍按房间消息处理。 */
+export function fileAudience(record: ChatRecord, to: unknown): Set<string> | undefined {
+  const mode = record.file?.mode;
+  if (to === undefined || record.kind !== 'file' || (mode !== 'p2p' && mode !== 'turn' && mode !== 'live')) return;
+  const ids = new Set([record.from]);
+  if (Array.isArray(to)) for (const id of to) if (typeof id === 'string') ids.add(id);
+  return ids;
+}
 
 const ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyz';
 

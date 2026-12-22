@@ -15,6 +15,7 @@ import {
   colorFromId,
   decodeLiveFrame,
   encodeLiveFrame,
+  fileAudience,
   guessMime,
   isDataUrl,
   isLivePeerId,
@@ -290,7 +291,7 @@ export class ChatRoom implements DurableObject {
       case 'chat': {
         const me = this.peerOf(ws);
         if (!me) return;
-        await this.onChat(me, msg.kind, msg.text, msg.file);
+        await this.onChat(me, msg.kind, msg.text, msg.file, msg.to);
         break;
       }
 
@@ -462,7 +463,7 @@ export class ChatRoom implements DurableObject {
     this.broadcastPeers();
   }
 
-  private async onChat(me: Peer, kind: ChatKind, text: string, file?: FileMeta): Promise<void> {
+  private async onChat(me: Peer, kind: ChatKind, text: string, file?: FileMeta, to?: string[]): Promise<void> {
     const safeFile = normalizeFile(file);
     const record: ChatRecord = {
       id: randomId(14),
@@ -477,8 +478,9 @@ export class ChatRoom implements DurableObject {
       seq: ++this.seq,
     };
 
-    this.broadcast({ t: 'chat', record });
-    await this.appendHistory(record);
+    const audience = fileAudience(record, to);
+    this.broadcast({ t: 'chat', record }, undefined, audience);
+    if (!audience) await this.appendHistory(record);
   }
 
   private peers(): Peer[] {
@@ -499,10 +501,11 @@ export class ChatRoom implements DurableObject {
     }
   }
 
-  private broadcast(msg: ServerMsg, except?: WebSocket): void {
+  private broadcast(msg: ServerMsg, except?: WebSocket, audience?: Set<string>): void {
     const data = JSON.stringify(msg);
     for (const ws of this.state.getWebSockets()) {
       if (except && ws === except) continue;
+      if (audience && !audience.has(this.peerOf(ws)?.id ?? '')) continue;
       try {
         ws.send(data);
       } catch {

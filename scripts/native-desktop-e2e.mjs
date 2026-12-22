@@ -332,6 +332,10 @@ async function checkDirect() {
   console.log('✓ 配对请求在密钥交换前丢失，超时后走原生 WebRTC 直连');
 
   await choose(a.page);
+  await a.page.getByRole('dialog', { name: '核对安全码' }).waitFor();
+  const late = await join(browser, url, 'latejoiner');
+  await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('4 人'));
+  assert.equal(await late.page.locator('.filecard').count(), 0, '后来者不应从房间历史看到已传输的文件');
   await pair(a.page,b.page,true,large);
   if (large) {
     await fileCard(b.page, '双协议.bin', 'active');
@@ -343,6 +347,10 @@ async function checkDirect() {
   assert.deepEqual(a.host.sent.map(e => e.engine).sort(),['quic','rtc']);
   await verifyNative(b.host,sources[1],first.id,'quic');
   await verifyBrowser(c.page,sources[1]);
+  assert.equal(await late.page.locator('.filecard').count(), 0, '确认发送后加入的人不应收到文件卡片');
+  await late.page.close();
+  await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
+  console.log('✓ 发送确认后加入的人看不到先前或本次的实时文件卡片');
   console.log('✓ 三人同房，一张卡片同时经 QUIC 与原生 WebRTC 送达，落盘内容一致');
 
   await c.page.locator('input[type=file][multiple]').setInputFiles(fromBrowser);
