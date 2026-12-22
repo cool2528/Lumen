@@ -160,6 +160,7 @@ jobs:
           node scripts/native-webrtc-e2e.mjs
           LUMEN_BROWSER=firefox node scripts/native-webrtc-e2e.mjs
           node scripts/native-desktop-e2e.mjs --large --turn
+          WRANGLER_SEND_METRICS=false node scripts/native-desktop-e2e.mjs --worker
       - name: 验证 Edge 双向收发
         if: runner.os == 'Windows'
         run: LUMEN_BROWSER=edge node scripts/native-webrtc-e2e.mjs

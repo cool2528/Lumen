@@ -280,7 +280,16 @@ await writeFile(fromBrowser,randomBytes(large ? 24 * 1024 * 1024 + 9 : 1049000))
 const fallback = path.join(temp, 'before-key.bin');
 await writeFile(fallback, randomBytes(65539));
 const data = path.join(temp, 'server');
-const { url, server } = await startRoom(data);
+const worker = process.argv.includes('--worker');
+async function startPreview() {
+  const { createTestHarness } = await import('wrangler');
+  const harness = createTestHarness({
+    root, workers: [{ configPath: 'apps/worker/wrangler.preview.toml', secrets: {} }],
+  });
+  const { url } = await harness.listen();
+  return { url: url.origin, harness };
+}
+const { url, server, harness } = worker ? await startPreview() : await startRoom(data);
 const browser = await launchBrowser();
 const pages = [];
 async function checkDirect() {
@@ -367,7 +376,15 @@ try {
     const diagnostics = await page.evaluate(() => window.nativeDiagnostics || []);
     assert.doesNotMatch(JSON.stringify(diagnostics), /fingerprint|ice-pwd|"sas"|\.bin/);
   }
-  assert.deepEqual(await readdir(path.join(data,'files')),[]);
+  if (harness) {
+    const room = harness.getWorker();
+    const { FILES } = await room.getEnv();
+    assert.ok((await room.listDurableObjectIds('ROOMS')).length > 0);
+    assert.deepEqual((await FILES.list()).keys, []);
+    console.log('✓ 本地预览 Worker 实际创建房间，文件 KV 为空');
+  } else {
+    assert.deepEqual(await readdir(path.join(data,'files')),[]);
+  }
 } catch (err) {
   for (const page of pages) {
     console.error(await page.evaluate(() => ({
@@ -383,8 +400,12 @@ try {
 } finally {
   await Promise.all(hosts.map(h=>h.stop()));
   await browser.close();
-  server.kill();
-  if (server.exitCode === null && server.signalCode === null) await once(server,'exit');
+  if (harness) {
+    await harness.close();
+  } else {
+    server.kill();
+    if (server.exitCode === null && server.signalCode === null) await once(server,'exit');
+  }
   if (path.dirname(temp) === tmpdir() && path.basename(temp).startsWith('lumen-native-')) {
     await rm(temp, { recursive: true, force: true, maxRetries: 3 });
   }
