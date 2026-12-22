@@ -33,6 +33,10 @@ export class Delivery {
   attempt = 0;
   announced = false;
 
+  constructor(selected: Peer[] = []) {
+    this.recipients = selected.map(({ id, name }) => ({ id, name }));
+  }
+
   pending(online: Peer[]): Peer[] | null {
     if (!this.recipients.length) this.recipients = online.map(({ id, name }) => ({ id, name }));
     this.failures.clear();

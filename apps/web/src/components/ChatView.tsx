@@ -6,7 +6,7 @@ import type { Theme } from '../lib/theme';
 import { IS_DESKTOP_APP, PLATFORM_LABEL, ROOM_MODE, copyText, inviteUrl, useLanInvite } from '../lib/env';
 import { fetchInfo } from '../lib/relay';
 import { extractDroppedFiles } from '../lib/dropFiles';
-import { pickedFile } from '../lib/fileSource';
+import { pickedFile, type SendFile } from '../lib/fileSource';
 import MessageList from './MessageList';
 import Composer from './Composer';
 import QrSheet, { inviteHint } from './QrSheet';
@@ -82,6 +82,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   const [linkDrawerOpen, setLinkDrawerOpen] = useState(false);
   const [savedBlobIds, setSavedBlobIds] = useState<Set<string>>(() => new Set());
   const [dragOver, setDragOver] = useState(false);
+  const [staged, setStaged] = useState<SendFile[]>([]);
   const [dragFiles, setDragFiles] = useState<Array<{ name: string; size: number }> | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
   const [serviceMode, setServiceMode] = useState<LumenDesktopMode | 'unknown'>(ROOM_MODE || 'unknown');
@@ -96,9 +97,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
     return () => { active = false; };
   }, []);
 
-  /* 桌面端拖拽上传：仅依赖稳定的 sendFiles，避免每 100ms 进度更新重绑监听导致遮罩闪烁 */
-  const sendFilesRef = useRef(lumen.sendFiles);
-  sendFilesRef.current = lumen.sendFiles;
+  /* 拖放和选择器共用同一个待发送列表，所有来源都先确认收件人。 */
   useEffect(() => {
     const bridge = window.lumenDesktop?.transport;
     if (lumen.nativeEnabled && bridge) {
@@ -106,7 +105,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       const unlisten = bridge.listenFiles(files => {
         if (!active) return;
         if (!Array.isArray(files)) return setSavedNotice(files.error);
-        void sendFilesRef.current(files.map(pickedFile));
+        setStaged(previous => [...previous, ...files.map(pickedFile)]);
       });
       return () => {
         active = false;
@@ -138,8 +137,8 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
       if (!e.dataTransfer?.types?.includes('Files')) return;
       e.preventDefault();
       void extractDroppedFiles(e.dataTransfer).then((files) => {
-        if (files.length) void sendFilesRef.current(files);
-      });
+        if (files.length) setStaged(previous => [...previous, ...files]);
+      }).catch(() => setSavedNotice('无法读取拖入的文件，请用回形针重新选择。'));
     };
     window.addEventListener('dragenter', onEnter);
     window.addEventListener('dragleave', onLeave);
@@ -154,6 +153,11 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
   }, [lumen.nativeEnabled]);
 
   const others = useMemo(() => lumen.peers.filter((p) => p.id !== lumen.me?.id), [lumen.peers, lumen.me]);
+  const previousCount = useRef(0);
+  useEffect(() => {
+    if (others.length > previousCount.current) setQrOpen(false);
+    previousCount.current = others.length;
+  }, [others.length]);
   const unsavedBlobCount = useMemo(() => {
     if (IS_DESKTOP_APP) return 0;
     return Object.values(lumen.transfers).filter(
@@ -337,9 +341,9 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         <section className="side-tips" aria-label="快捷操作">
           <h2>快捷操作</h2>
           <ul>
-            <li><IconBolt width={14} height={14} />拖拽文件到窗口即可发送</li>
-            <li><IconCopy width={14} height={14} />粘贴文件或图片直接发送</li>
-            <li><IconQr width={14} height={14} />扫码邀请其他设备加入</li>
+            <li><IconBolt width={14} height={14} />拖入文件，或点击回形针选择</li>
+            <li><IconCopy width={14} height={14} />粘贴截图后，确认收件人再发送</li>
+            <li><IconQr width={14} height={14} />对方加入后可锁定房间</li>
           </ul>
         </section>
 
@@ -583,6 +587,13 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         )}
 
         <Composer
+          staged={staged}
+          setStaged={setStaged}
+          recipients={others}
+          tailnet={lumen.tailnet}
+          locked={lumen.locked}
+          onInvite={() => setQrOpen(true)}
+          onChatImage={lumen.sendChatImage}
           onSend={lumen.sendText}
           onFiles={lumen.sendFiles}
           nativeEnabled={lumen.nativeEnabled}
@@ -717,7 +728,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         <div className="drop-mask">
           <div className="drop-inner">
             <IconBolt width={40} height={40} />
-            <p>松手即发送</p>
+            <p>松手添加文件，确认后发送</p>
             <span>{lumen.tailnet ? '通过 Tailscale 发送' : '图片自动内嵌，大文件优先直连'}</span>
             {dragFiles && dragFiles.length > 0 && (
               <ul className="drop-list">

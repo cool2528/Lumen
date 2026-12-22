@@ -522,6 +522,7 @@ function FileCard({
     ? mine ? '已暂停' : '对方已暂停' : mine ? '发送中' : '接收中';
   const mode = transfer?.mode || file.mode;
   const playableUrl = transfer?.blobUrl || (file.mode === 'relay' && file.url ? fileUrl(file.url) : undefined);
+  const preview = file.thumb || (kind === 'image' ? transfer?.blobUrl : undefined);
   const openPreview = playableUrl && kind === 'video'
     ? () => onOpenVideo(playableUrl)
     : playableUrl && kind === 'image' && status === 'done'
@@ -534,18 +535,22 @@ function FileCard({
 
   return (
     <div className={`filecard ${mine ? 'mine' : ''} ${status}`} id={`filecard-${file.id}`}>
-      {file.thumb && (kind === 'image' || kind === 'video') ? (
+      {preview && (kind === 'image' || kind === 'video') ? (
         openPreview ? (
           <button type="button" className="filecard-thumb" onClick={openPreview} aria-label={`预览 ${file.name}`}>
-            <img src={file.thumb} alt="" loading="lazy" />
+            <img src={preview} alt="" loading="lazy" />
             {kind === 'video' && <span className="filecard-play"><IconPlay width={14} height={14} /></span>}
           </button>
         ) : (
           <div className="filecard-thumb" aria-hidden>
-            <img src={file.thumb} alt="" loading="lazy" />
+            <img src={preview} alt="" loading="lazy" />
             {kind === 'video' && <span className="filecard-play"><IconPlay width={14} height={14} /></span>}
           </div>
         )
+      ) : openPreview ? (
+        <button type="button" className={`filecard-icon kind-${kind}`} onClick={openPreview} aria-label={`预览 ${file.name}`}>
+          <KindIcon width={22} height={22} />
+        </button>
       ) : (
         <div className={`filecard-icon kind-${kind}`}>
           <KindIcon width={22} height={22} />

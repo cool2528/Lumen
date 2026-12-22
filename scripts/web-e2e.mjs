@@ -279,12 +279,82 @@ try {
     name: 'manual.txt', mimeType: 'text/plain', buffer: Buffer.from('manual storage'),
   });
   await alone.locator('.attach-send').click();
+  const invitation = alone.getByRole('dialog', { name: '邀请加入房间' });
+  await invitation.waitFor();
+  check('还没人加入时保留附件并显示邀请，不先报传输失败',
+    await alone.locator('.attach-bar').isVisible() && await alone.locator('.filecard.failed').count() === 0);
+  await invitation.getByRole('button', { name: '关闭' }).click();
   const store = alone.getByText('上传到服务器暂存 24 小时', { exact: true });
   await store.waitFor({ timeout: 5000 });
   check('直连不可用时不自动上传小文件', uploads === 0);
   await store.click();
   await alone.waitForSelector('.filecard.done', { timeout: 10000 });
   check('明确选择暂存后才上传', uploads === 1);
+
+  // 系统分享、剪贴板和拖入文件都先保留在本机。等人加入也不能触发自动发送。
+  const shared = await (await mk()).newPage();
+  await shared.goto(BASE);
+  await shared.evaluate(async () => {
+    const cache = await caches.open('lumen-share-v1');
+    const path = '/__lumen_share/share-test/file';
+    await cache.put(path, new Response('share-content'));
+    await cache.put('/__lumen_share/share-test/meta.json', new Response(JSON.stringify({
+      text: '系统分享草稿', files: [{ path, name: 'shared.txt', type: 'text/plain' }],
+    })));
+  });
+  await shared.goto(BASE + '/?share=share-test');
+  await shared.getByText('检测到系统分享').waitFor();
+  await shared.fill('.room-input', 'E2ESHARE');
+  await shared.locator('button[type=submit]').click();
+  await shared.locator('.attach-chip').waitFor();
+  check('系统分享只填入草稿和确认条', await shared.inputValue('.composer-input') === '系统分享草稿'
+    && await shared.locator('.filecard').count() === 0);
+  await shared.locator('.attach-send').click();
+  await shared.getByRole('dialog', { name: '邀请加入房间' }).waitFor();
+  const shareReceiver = await enter(await mk(), '小林', 'E2ESHARE');
+  await shared.locator('.attach-meta').getByText('小林', { exact: false }).waitFor();
+  check('对方加入后自动收起邀请并显示收件人，确认前不发文件和分享文字',
+    await shared.getByRole('dialog', { name: '邀请加入房间' }).count() === 0
+    && await shareReceiver.locator('.filecard,.bubble').count() === 0);
+  await shared.locator('.attach-clear').click();
+  await shared.evaluate(() => {
+    const dropped = new DataTransfer();
+    dropped.items.add(new File(['dropped'], 'dropped.txt', { type: 'text/plain' }));
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer: dropped }));
+  });
+  await shared.locator('.attach-chip').filter({ hasText: 'dropped.txt' }).waitFor();
+  check('拖入文件也可在发送前移除', await shareReceiver.locator('.filecard').count() === 0);
+  await shared.locator('.attach-remove').click();
+  const pasteScreenshot = () => shared.evaluate(() => {
+    const transfer = new DataTransfer();
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+    transfer.items.add(new File([png], 'screenshot.png', { type: 'image/png' }));
+    document.querySelector('.composer-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true }));
+  });
+  await shared.evaluate(() => {
+    window.chatFrames = [];
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (body) {
+      if (typeof body === 'string' && JSON.parse(body).t === 'chat') window.chatFrames.push(JSON.parse(body));
+      return send.call(this, body);
+    };
+  });
+  await pasteScreenshot();
+  await shared.locator('.attach-chip').filter({ hasText: 'screenshot.png' }).waitFor();
+  check('粘贴图片不立即发出', await shared.evaluate(() => window.chatFrames.length) === 0);
+  await shared.locator('.attach-send').click();
+  await shareReceiver.locator('.filecard.done').filter({ hasText: 'screenshot.png' }).waitFor({ timeout: 15_000 });
+  check('直传图片从接收方本地文件预览', (await shareReceiver.locator('.filecard-thumb img').getAttribute('src')).startsWith('blob:'));
+  check('小图片默认直传，聊天信令不附文件内容和缩略图', await shared.evaluate(() => {
+    const frame = window.chatFrames[0];
+    return window.chatFrames.length === 1 && frame.file.mode === 'p2p' && !frame.file.dataUrl && !frame.file.thumb;
+  }));
+  await pasteScreenshot();
+  await shared.getByText('作为聊天图片发送', { exact: false }).click();
+  await shareReceiver.locator('.bubble.image img').waitFor();
+  check('明确选择聊天图片后才内嵌', await shared.evaluate(() => window.chatFrames[1].file.mode === 'inline'));
+  await shared.close();
+  await shareReceiver.close();
 
   // 让浏览器拒绝建链，验证手动入口、关闭配置和失败重试都不会自动上传。
   const blocked = await mk();

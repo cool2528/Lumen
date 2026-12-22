@@ -2,7 +2,7 @@
  * useLumen — 连接、消息、传输的核心状态机
  *
  * 传输策略（按优先级）：
- *   1. 图片 ≤ 512 KB      → base64 内嵌，一条消息直达，零握手
+ *   1. 所有文件默认直传，用户可明确选择将小图作为聊天消息发送
  *   2. 房间里有在线对端   → 按成员协商 NativeP2P QUIC 或 WebRTC DataChannel
  *   3. 直连失败后手动选 TURN、实时转发或小文件暂存
  */
@@ -730,8 +730,14 @@ export function useLumen() {
   const sendText = useCallback(
     (text: string) => {
       const body = text.trim();
-      if (!body) return;
-      sendRaw({ t: 'chat', kind: 'text', text: body.slice(0, MAX_TEXT) });
+      if (!body) return false;
+      if (body.length > MAX_TEXT) {
+        setError(`消息超过 ${MAX_TEXT} 字，请分段发送。`);
+        return false;
+      }
+      if (sendRaw({ t: 'chat', kind: 'text', text: body })) return true;
+      setError('消息尚未发出，连接恢复后请重试。');
+      return false;
     },
     [sendRaw],
   );
@@ -743,9 +749,29 @@ export function useLumen() {
     sendRaw({ t: 'typing', on: true });
   }, [sendRaw]);
 
-  /** 默认内嵌或直连，其他方式只由用户主动选择。 */
+  const sendChatImage = useCallback(async (file: SendFile) => {
+    if (file.size > INLINE_LIMIT || !isImageMime(file.type)) return false;
+    const socket = connectionRef.current?.socket;
+    try {
+      const dataUrl = await toDataUrl(await smallWebFile(file));
+      if (socket !== connectionRef.current?.socket) return false;
+      const sent = sendRaw({
+        t: 'chat', kind: 'image', text: '',
+        file: { id: randomId(12), name: file.name, size: file.size, mime: file.type, mode: 'inline', dataUrl },
+      });
+      if (!sent) setError('图片尚未发出，连接恢复后请重试。');
+      if (sent) releaseSource(file);
+      return sent;
+    } catch {
+      if (socket === connectionRef.current?.socket) setError('无法读取图片，请重新选择。');
+      return false;
+    }
+  }, [sendRaw]);
+
+  /** 只有用户明确选择时才会使用中继、实时转发或上传暂存。 */
   const sendOneFile = useCallback(
-    async (file: SendFile, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p', server?: RTCIceServer | 'managed') => {
+    async (file: SendFile, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p',
+      server?: RTCIceServer | 'managed', selected?: Peer[]) => {
       const mode = tailnetRef.current ? 'live' : requestedMode;
       const currentGeneration = generation.current;
       if (!Number.isSafeInteger(file.size) || file.size < 0) {
@@ -757,7 +783,7 @@ export function useLumen() {
       cancelledIds.current.delete(fileId);
       const mime = file.type || 'application/octet-stream';
       pendingFiles.current.set(fileId, file);
-      const delivery = deliveries.current.get(fileId) ?? new Delivery();
+      const delivery = deliveries.current.get(fileId) ?? new Delivery(selected);
       deliveries.current.set(fileId, delivery);
       if (mode !== 'p2p' && delivery.directOnly) {
         patchTransfer(fileId, { error: '文件已开始直连传输，请通过原通道重试', directOnly: true });
@@ -768,35 +794,7 @@ export function useLumen() {
         && delivery.attempt === attempt && deliveries.current.get(fileId) === delivery;
       diagnostic('transfer.request', { transfer: fileId, direction: 'out', mode, retry: Boolean(retryId), bytes: file.size });
 
-      /* 1. 小图片内嵌 */
-      if (mode === 'p2p' && file.size <= INLINE_LIMIT && isImageMime(mime)) {
-        try {
-          const dataUrl = await toDataUrl(await smallWebFile(file));
-          if (!active()) return;
-          sendRaw({
-            t: 'chat',
-            kind: 'image',
-            text: '',
-            file: { id: fileId, name: file.name, size: file.size, mime, mode: 'inline', dataUrl },
-          });
-          addTransfer({
-            id: fileId, name: file.name, size: file.size, mime,
-            dir: 'out', progress: 1, status: 'done', mode: 'inline', ts: Date.now(),
-          });
-          releaseFile(fileId);
-          diagnostic('transfer.route', { transfer: fileId, mode: 'inline' });
-          return;
-        } catch {
-          /* 失败则继续走后续通道 */
-        }
-      }
-
-      /* 缩略图：图片/视频在发送前生成小图随消息发出，接收端卡片立刻有预览（协议 thumb 字段） */
-      const thumb = !('token' in file) && (isImageMime(mime) || mime.startsWith('video/'))
-        ? await makeThumbnail(file).catch(() => undefined)
-        : undefined;
-      /* 2. Tailnet 房间直接使用私有连接。普通房间优先尝试 WebRTC。 */
-      if (!active() || turnRequests.current.has(fileId)) return;
+      // 直传时只公布文件信息，避免将小图或视频预览发到房间服务。
       const targets = delivery.pending(peersRef.current.filter(p => p.id !== meRef.current?.id));
       addTransfer({
         id: fileId, name: file.name, size: file.size, mime,
@@ -932,7 +930,7 @@ export function useLumen() {
         if (!delivery.announced) {
           const sent = sendRaw({
             t: 'chat', kind: 'file', text: '',
-            file: { id: fileId, name: file.name, size: file.size, mime, mode, thumb },
+            file: { id: fileId, name: file.name, size: file.size, mime, mode },
           });
           if (!sent) {
             if (mode === 'turn') closeTurn();
@@ -1012,11 +1010,15 @@ export function useLumen() {
       const controller = new AbortController();
       activeUploads.current.set(fileId, controller);
       try {
+        const thumb = !('token' in file) && (isImageMime(mime) || mime.startsWith('video/'))
+          ? await makeThumbnail(file).catch(() => undefined)
+          : undefined;
+        if (!active()) return;
         const res = await uploadFile(await smallWebFile(file), (sent, total) => {
           if (generation.current !== currentGeneration || cancelledIds.current.has(fileId)) return;
           patchTransfer(fileId, { progress: total ? sent / total : 0, status: 'active' });
         }, controller.signal);
-        if (generation.current !== currentGeneration) return;
+        if (!active()) return;
         if (!sendRaw({
           t: 'chat',
           kind: 'file',
@@ -1051,16 +1053,16 @@ export function useLumen() {
   );
 
   const sendFiles = useCallback(
-    async (files: FileList | SendFile[]) => {
+    async (files: SendFile[], selected: Peer[], mode: 'p2p' | 'relay') => {
       const list = Array.from(files).filter((f) => f && f.size >= 0);
       const currentGeneration = generation.current;
-      // 最多 3 并发：多文件不再逐个串行等待（内嵌小图本身很快，大文件受益明显）
+      // 整批共用点击发送时确认的收件人，排队期间加入的人不会收到文件。
       let next = 0;
       const workers = Array.from({ length: Math.min(3, list.length) }, async () => {
         while (next < list.length) {
           if (generation.current !== currentGeneration) return;
           const file = list[next++];
-          await sendOneFile(file);
+          await sendOneFile(file, undefined, mode, undefined, mode === 'relay' ? undefined : selected);
         }
       });
       await Promise.all(workers);
@@ -1184,6 +1186,7 @@ export function useLumen() {
     disconnect,
     sendText,
     sendFiles,
+    sendChatImage,
     sendTyping,
     retryFile,
     pauseTransfer,

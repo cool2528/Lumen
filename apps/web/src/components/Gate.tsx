@@ -181,7 +181,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
             <div className="notice">
               <strong>检测到系统分享</strong>
               <span>{shared.files.length ? `${shared.files.length} 个文件待发送` : shared.text || shared.url || '文本内容'}</span>
-              <em>进入房间后会自动发送</em>
+              <em>进入房间后可预览，确认发送前不会发给对方</em>
             </div>
           )}
           {(serverError || error) && <div className="notice danger" role="alert">{serverError || error}</div>}

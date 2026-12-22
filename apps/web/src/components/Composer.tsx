@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatBytes } from '@lumen/shared';
+import { formatBytes, INLINE_LIMIT, isImageMime, type Peer } from '@lumen/shared';
+import { MAX_STORAGE_RELAY } from '../lib/useLumen';
 import type { SharedPayload } from '../App';
 import { getDraft, setDraft } from '../lib/session';
 import { pickedFile, releaseSource, type SendFile } from '../lib/fileSource';
@@ -14,8 +15,15 @@ const EMOJIS = [
 ];
 
 type Props = {
-  onSend: (text: string) => void;
-  onFiles: (files: SendFile[]) => Promise<void>;
+  onSend: (text: string) => boolean;
+  onFiles: (files: SendFile[], selected: Peer[], mode: 'p2p' | 'relay') => Promise<void>;
+  onChatImage: (file: SendFile) => Promise<boolean>;
+  staged: SendFile[];
+  setStaged: React.Dispatch<React.SetStateAction<SendFile[]>>;
+  recipients: Peer[];
+  tailnet: boolean;
+  locked: boolean;
+  onInvite: () => void;
   nativeEnabled: boolean;
   onFileError: (message: string) => void;
   onTyping: () => void;
@@ -28,6 +36,13 @@ type Props = {
 export default function Composer({
   onSend,
   onFiles,
+  onChatImage,
+  staged,
+  setStaged,
+  recipients,
+  onInvite,
+  locked,
+  tailnet,
   nativeEnabled,
   onFileError,
   onTyping,
@@ -36,11 +51,14 @@ export default function Composer({
   pendingShare,
   onShareConsumed,
 }: Props) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => getDraft(room));
   const [busy, setBusy] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
-  // 选文件先攒在待发送条里确认后再发（粘贴/拖拽仍是直发，意图明确）
-  const [staged, setStaged] = useState<SendFile[]>([]);
+  const alone = recipients.length === 0;
+  const totalBytes = staged.reduce((sum, file) => sum + file.size, 0);
+  const canStore = alone && !tailnet && staged.every(file => file.size <= MAX_STORAGE_RELAY);
+  const canPost = !alone && !tailnet && staged.length === 1 && staged[0].size <= INLINE_LIMIT && isImageMime(staged[0].type);
+  const recipientNames = recipients.map(peer => peer.name).join('、');
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef<HTMLInputElement>(null);
@@ -72,33 +90,19 @@ export default function Composer({
 
   useEffect(resize, [text]);
 
-  /* 草稿按房间存：进入房间恢复、输入即存、发送后清空（避免切换房间时旧文本覆盖新房间草稿） */
-  const loadedRoomRef = useRef(room);
-  useEffect(() => {
-    loadedRoomRef.current = room;
-    setText(getDraft(room));
-  }, [room]);
-  useEffect(() => {
-    if (loadedRoomRef.current !== room) return;
-    setDraft(room, text);
-  }, [room, text]);
+  useEffect(() => { setDraft(room, text); }, [room, text]);
 
-  /* 系统分享内容：进入房间后自动发出 */
+  // 系统分享只预填，避免进错房间或网络重连时重复发出。
+  const imported = useRef<string | null>(null);
   useEffect(() => {
-    if (!online || !pendingShare) return;
-    const run = async () => {
-      setBusy(true);
-      try {
-        if (pendingShare.files.length) await onFiles(pendingShare.files);
-        else if (pendingShare.text) onSend(pendingShare.text);
-      } finally {
-        setBusy(false);
-        onShareConsumed();
-      }
-    };
-    void run();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online, pendingShare]);
+    if (!online || !pendingShare || pendingShare.key === imported.current) return;
+    imported.current = pendingShare.key;
+    const { files, text, url, title } = pendingShare;
+    if (files.length) setStaged(previous => [...previous, ...files]);
+    const body = [text, url && !text.includes(url) ? url : ''].filter(Boolean).join('\n') || (!files.length && title);
+    if (body) setText(previous => previous ? previous + '\n' + body : body);
+    onShareConsumed();
+  }, [online, pendingShare, onShareConsumed, setStaged]);
 
   const insertEmoji = (emoji: string) => {
     const el = areaRef.current;
@@ -118,38 +122,39 @@ export default function Composer({
     });
   };
 
-  const flushStaged = async (files: SendFile[]) => {
-    if (!files.length) return;
+  const sendStaged = async (mode: 'p2p' | 'relay' | 'inline' = 'p2p') => {
+    if (!online || busy || !staged.length) return;
+    if (mode === 'p2p' && alone) {
+      if (locked) onFileError('请先解锁房间，再邀请另一台设备。');
+      else onInvite();
+      return;
+    }
     setBusy(true);
     try {
-      await onFiles(files);
+      if (mode === 'inline') {
+        if (await onChatImage(staged[0])) setStaged(prev => prev.slice(1));
+      } else {
+        setStaged([]);
+        await onFiles(staged, recipients, mode);
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const submit = () => {
+    if (!online || (busy && staged.length)) return;
+    if (staged.length && alone) {
+      void sendStaged();
+      return;
+    }
     const body = text.trim();
-    const files = staged;
-    if (!body && !files.length) return;
     if (body) {
-      onSend(body);
+      if (!onSend(body)) return;
       setText('');
-      setDraft(room, '');
     }
-    if (files.length) {
-      setStaged([]);
-      void flushStaged(files);
-    }
+    if (staged.length) void sendStaged();
     requestAnimationFrame(resize);
-  };
-
-  /** 粘贴直发（保留旧路径） */
-  const pickFiles = async (list: FileList | null) => {
-    if (!list || list.length === 0) return;
-    await flushStaged(Array.from(list));
-    if (fileRef.current) fileRef.current.value = '';
-    if (camRef.current) camRef.current.value = '';
   };
 
   /** 选择器选文件：先攒入待发送条，可逐个移除，点发送才发出 */
@@ -167,13 +172,7 @@ export default function Composer({
   const stageFiles = (list: FileList | null) => {
     if (list?.length) {
       const incoming = Array.from(list);
-      setStaged((prev) => {
-        const merged = [...prev];
-        for (const f of incoming) {
-          if (!merged.some((x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified)) merged.push(f);
-        }
-        return merged;
-      });
+      setStaged(previous => [...previous, ...incoming]);
     }
     if (fileRef.current) fileRef.current.value = '';
     if (camRef.current) camRef.current.value = '';
@@ -192,6 +191,11 @@ export default function Composer({
     <div className="composer">
       {staged.length > 0 && (
         <div className="attach-bar" aria-label="待发送附件">
+          <div className="attach-meta" role="status">
+            <strong title={recipientNames}>{!online ? '等待网络恢复' : alone ? '等对方加入，文件仍在本机'
+              : `发给${recipients.length > 1 ? ' ' + recipients.length + ' 人' : ''} · ${recipientNames}`}</strong>
+            <span>{staged.length} 个文件 · {formatBytes(totalBytes)}</span>
+          </div>
           <div className="attach-chips">
             {staged.map((f, i) => (
               <span className="attach-chip" key={`${f.name}-${f.lastModified}-${i}`}>
@@ -200,7 +204,7 @@ export default function Composer({
                 <span className="attach-size">{formatBytes(f.size)}</span>
                 <button
                   type="button"
-                  className="attach-remove"
+                  className="attach-remove" disabled={busy}
                   onClick={() => {
                     releaseSource(f);
                     setStaged((prev) => prev.filter((_, j) => j !== i));
@@ -213,24 +217,24 @@ export default function Composer({
               </span>
             ))}
           </div>
-          <button type="button" className="link-btn attach-clear" onClick={() => {
-            staged.forEach(releaseSource);
-            setStaged([]);
-          }} disabled={busy}>
-            清空
-          </button>
-          <button
-            type="button"
-            className="btn primary attach-send"
-            onClick={() => {
-              const files = staged;
+          <div className="attach-actions">
+            <button type="button" className="link-btn attach-clear" onClick={() => {
+              staged.forEach(releaseSource);
               setStaged([]);
-              void flushStaged(files);
-            }}
-            disabled={!online || busy}
-          >
-            发送 ({staged.length})
-          </button>
+            }} disabled={busy}>清空</button>
+            <button type="button" className="btn primary attach-send" onClick={() => void sendStaged()} disabled={!online || busy}>
+              {alone ? '邀请对方加入' : text.trim() ? '仅发附件' : `发送 (${staged.length})`}
+            </button>
+          </div>
+          {canStore && <div className="attach-option">
+            <span>对方稍后才能来？</span>
+            <button type="button" className="link-btn" disabled={!online || busy}
+              onClick={() => void sendStaged('relay')}>上传到服务器暂存 24 小时</button>
+          </div>}
+          {canPost && <div className="attach-option">
+            <button type="button" className="link-btn" disabled={!online || busy}
+              onClick={() => void sendStaged('inline')}>作为聊天图片发送（经过服务器）</button>
+          </div>}
         </div>
       )}
       <div className="composer-inner">
@@ -299,7 +303,7 @@ export default function Composer({
               const files = Array.from(e.clipboardData?.files || []);
               if (files.length) {
                 e.preventDefault();
-                void pickFiles(e.clipboardData.files);
+                stageFiles(e.clipboardData.files);
               }
             }}
             disabled={!online}
@@ -311,7 +315,7 @@ export default function Composer({
         <button
           className={`send-btn ${text.trim() || staged.length ? 'active' : ''}`}
           onClick={submit}
-          disabled={!online || (!text.trim() && !staged.length)}
+          disabled={!online || (busy && !!staged.length) || (!text.trim() && (!staged.length || alone))}
           title="发送"
           aria-label="发送"
         >

@@ -70,6 +70,13 @@ test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和�
   assert.equal(sockets.length, 4);
 });
 
+test('批量发送以点击时看到的收件人为准，后加入者不能替代原收件人', () => {
+  const first = { id: 'p1', name: '甲' }, stranger = { id: 'p2', name: '乙' };
+  const batch = new Delivery([first]);
+  assert.equal(batch.pending([stranger]), null);
+  assert.deepEqual(batch.pending([first, stranger]), [first]);
+});
+
 test('房间号和完整邀请保留目的地，错误输入不会被截成别的房间', () => {
   assert.deepEqual(parseRoomTarget(' ab c-123 '), { room: 'ABC123' });
   for (const origin of ['http://192.168.1.7:8888', 'https://lumen.example', 'http://[fd00::2]:8080']) {
