@@ -21,6 +21,7 @@ jobs:
         include:
           - { os: windows-2022, platform: windows-x64, bundle: 'nsis/Lumen Native_*.exe' }
           - { os: macos-15, platform: macos-arm64, bundle: 'dmg/Lumen Native_*.dmg' }
+          - { os: macos-15-intel, platform: macos-x64, bundle: 'dmg/Lumen Native_*.dmg' }
           - { os: ubuntu-24.04, platform: linux-x64, bundle: 'deb/Lumen Native_*.deb' }
     defaults:
       run:
@@ -74,13 +75,26 @@ jobs:
           .\bootstrap-vcpkg.bat -disableMetrics
           .\vcpkg.exe install openssl:x64-windows-static-md
           "OPENSSL_ROOT_DIR=$PWD\installed\x64-windows-static-md" >> $env:GITHUB_ENV
-      - name: 构建 SDK、运行传输测试并打包
+      - name: 验证源码、运行传输测试并生成 SDK
+        env:
+          NATIVE_COMMIT: ${{ inputs.native_commit }}
+        run: |
+          test "$(git -C ../native-p2p rev-parse HEAD)" = "$NATIVE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npm ci
+          npm run typecheck
+          node --import tsx --test scripts/rtc.test.mjs
+          bash scripts/fetch-node-sidecar.sh
+          python scripts/prepare-native-transport.py --test
+          python ../native-p2p/scripts/package.py --sdk
+      - name: 使用已校验的 SDK 构建试用包
         env:
           APPLE_SIGNING_IDENTITY: '-'
         run: |
-          npm ci
-          bash scripts/fetch-node-sidecar.sh
-          python scripts/prepare-native-transport.py --test --bundle
+          sdk=(../native-p2p/dist/native-p2p-sdk-*-${{ matrix.platform }}.zip)
+          test "${#sdk[@]}" = 1
+          digest=$(awk -v file="$(basename "$sdk")" '$2 == file {print $1}' ../native-p2p/dist/SHA256.txt)
+          python scripts/prepare-native-transport.py --sdk "$sdk" --sdk-sha256 "$digest" --test --bundle
       - name: 核对试用包资源，并用包内 Node 运行服务测试
         run: |
           bundle=apps/desktop/src-tauri/target/release/bundle
@@ -115,6 +129,31 @@ jobs:
           done
           "$bin/lumen-native-peer$ext" --version
           "$bin/lumen-native-node$ext" scripts/smoke.mjs --bundled
+      - name: 在 Windows 临时运行器试装并卸载
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis/Lumen Native_*.exe'
+          $dest = Join-Path $env:RUNNER_TEMP "lumen-native-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $dest) { throw "Install directory already exists" }
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /NS /D=$dest" -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode) { throw "Installation failed" }
+          foreach ($name in 'lumen-native.exe','lumen-native-peer.exe','lumen-native-node.exe','uninstall.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $dest $name))) { throw "Missing $name" }
+          }
+          & "$dest\lumen-native-peer.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $remove = Start-Process -FilePath "$dest\uninstall.exe" -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path -LiteralPath "$dest\lumen-native.exe")) { throw "Uninstall failed" }
+      - name: 在 Linux 临时运行器试装并卸载
+        if: runner.os == 'Linux'
+        run: |
+          sudo dpkg -i apps/desktop/src-tauri/target/release/bundle/deb/Lumen\ Native_*.deb
+          test -x /usr/bin/lumen-native
+          /usr/bin/lumen-native-peer --version
+          /usr/bin/lumen-native-node --version
+          sudo dpkg --purge lumen-native
+          test ! -e /usr/bin/lumen-native
       - name: 验证浏览器双向收发和混合房间
         run: |
           node node_modules/playwright-core/cli.js install chromium firefox
@@ -124,9 +163,15 @@ jobs:
       - name: 验证 Edge 双向收发
         if: runner.os == 'Windows'
         run: LUMEN_BROWSER=edge node scripts/native-webrtc-e2e.mjs
+      - name: 收集源码、安装包、SDK 和版本校验清单
+        run: |
+          bundle='apps/desktop/src-tauri/target/release/bundle/${{ matrix.bundle }}'
+          python scripts/package-native-preview.py --output release/preview --pair \
+            ../native-p2p/dist/native-p2p-sdk-*-${{ matrix.platform }}.zip \
+            "${bundle%%\**}"*."${bundle##*.}"
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-native-${{ matrix.platform }}
-          path: Lumen/apps/desktop/src-tauri/target/release/bundle/${{ matrix.bundle }}
+          path: Lumen/release/preview/
           if-no-files-found: error
           retention-days: 7
