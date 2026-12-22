@@ -60,9 +60,10 @@ interface Window {
     mapRtcUdp?: (details: { owner: string; port: number; address?: string }) => Promise<LumenRtcPortMapping | null>;
     releaseRtcUdp?: (owner: string) => void;
     download: (details: { id: string; url: string; name: string; size: number }) => Promise<{ cancelled: boolean; path?: string }>;
-    receiveStart: (details: { id: string; size: number }) => Promise<string | { token: string; offset?: number }>;
+    receiveStart: (details: { id: string; size: number; integrity?: boolean }) => Promise<string | { token: string; offset?: number; integrity?: boolean; prefixSha256?: string }>;
     receiveWrite: (token: string, data: ArrayBuffer) => Promise<void>;
-    receiveFinish: (token: string) => Promise<void>;
+    receiveRestart: (token: string) => Promise<void>;
+    receiveFinish: (token: string, sha256?: string) => Promise<void>;
     receiveDiscard: (token: string, keepPart?: boolean) => Promise<void>;
     receiveSave: (id: string, token: string, name: string) => Promise<{ cancelled: boolean; path?: string }>;
     openSaved?: (path: string, kind: 'file' | 'folder') => Promise<boolean>;

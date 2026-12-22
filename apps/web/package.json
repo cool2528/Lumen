@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@lumen/shared": "*",
+    "@noble/hashes": "1.8.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-notification": "^2.8.1",
     "qrcode": "^1.5.4",

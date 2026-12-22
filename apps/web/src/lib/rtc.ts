@@ -9,6 +9,8 @@
  *   · 连接中断时通知调用方，由调用方决定是否重试或中转
  */
 import { CHUNK_SIZE, LIVE_CHUNK_SIZE, encodeLiveFrame, randomId } from '@lumen/shared';
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex } from '@noble/hashes/utils';
 import { addressScope, diagnostic, failureKind, observeRtc } from './diagnostics';
 import { adjacentMapping } from './iceMapping';
 import { rtcPorts } from './rtcPorts';
@@ -36,8 +38,11 @@ export type StreamMode = 'p2p' | 'live' | 'turn';
 
 export type IncomingWriter = {
   write: (data: ArrayBuffer) => Promise<void>;
-  finish: () => Promise<{ blob?: Blob; onDisk: boolean; diskToken?: string }>;
-  abort: () => Promise<void>;
+  finish: (expected?: string) => Promise<{ blob?: Blob; onDisk: boolean; diskToken?: string }>;
+  abort: (discard?: boolean) => Promise<void>;
+  verifies?: boolean;
+  prefixSha256?: string;
+  restart?: () => Promise<void>;
   /** 可选断点续传起始字节偏移（已落盘的字节数） */
   resumeOffset?: number;
 };
@@ -61,7 +66,7 @@ export type LinkDetailInfo = {
 
 export type RtcHooks = {
   sendSignal: (to: string, data: SignalData) => boolean;
-  onIncomingStart: (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode) => Promise<IncomingWriter>;
+  onIncomingStart: (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode, integrity: boolean) => Promise<IncomingWriter>;
   onIncomingProgress: (from: string, id: string, received: number, total: number) => void;
   onIncomingDone: (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => void;
   onIncomingError: (from: string, id: string, reason: string) => void;
@@ -85,6 +90,10 @@ type Recv = {
   chunkBytes: number;
   writer: Promise<IncomingWriter>;
   writing: Promise<void>;
+  integrity: boolean;
+  digest?: ReturnType<typeof sha256.create>;
+  canRestart?: boolean;
+  finishing?: boolean;
   flow: boolean;
   attempt: string;
   failed: boolean;
@@ -97,6 +106,11 @@ type Outgoing = {
   attempt: string;
   ready: boolean;
   resumeOffset: number;
+  checking?: boolean;
+  integrity?: boolean;
+  prefixSha256?: string;
+  sha256?: string;
+  finishing?: boolean;
   acknowledged: number;
   sent: number;
   turnWindow: boolean;
@@ -162,6 +176,7 @@ function turnKey(peerId: string, fileId: string): string {
 }
 
 function errorText(err: unknown, fallback: string): string {
+  if (typeof err === 'string') return err;
   return err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : fallback;
 }
 
@@ -458,11 +473,13 @@ export class RtcManager {
       }
       const outgoing = link.outgoing;
       if (outgoing && msg?.id === outgoing.id && msg.attempt === outgoing.attempt) {
-        if (msg.k === 'ready') {
+        if (msg.k === 'checking' && !outgoing.ready) outgoing.checking = true;
+        if (msg.k === 'ready' && !outgoing.ready) {
           outgoing.ready = true;
+          outgoing.integrity = msg.integrity === 'sha256';
+          outgoing.prefixSha256 = msg.prefixSha256;
           outgoing.turnWindow = link.mode === 'turn' && msg.ackEvery === TURN_ACK;
-          const off = Number(msg.offset);
-          if (Number.isFinite(off) && off > 0) outgoing.resumeOffset = Math.floor(off);
+          outgoing.resumeOffset = msg.offset ?? 0;
         }
         else if (msg.k === 'ack' && Number.isSafeInteger(msg.received) &&
             msg.received > outgoing.acknowledged && msg.received <= outgoing.sent) {
@@ -472,13 +489,31 @@ export class RtcManager {
           }
           outgoing.acknowledged = msg.received;
         }
-        else if (msg.k === 'complete') outgoing.complete = true;
+        else if (msg.k === 'complete' && outgoing.finishing) {
+          if (outgoing.integrity && msg.sha256 !== outgoing.sha256) outgoing.error = '接收方完整性校验失败';
+          else outgoing.complete = true;
+        }
         else if (msg.k === 'abort') outgoing.error = String(msg.reason || '接收方无法接收文件').slice(0, 200);
         for (const wake of outgoing.waiters) wake();
       }
       const receiving = link.recv;
       if (msg?.k === 'abort' && receiving && receiving.meta.id === msg.id && (!receiving.flow || receiving.attempt === msg.attempt)) {
-        this.failReceive(link, receiving, String(msg.reason || '发送方已中止传输').slice(0, 200));
+        this.failReceive(link, receiving, String(msg.reason || '发送方已中止传输').slice(0, 200), 'peer-abort',
+          ['cancelled', 'source-changed', 'integrity', '已取消', '传输已取消'].includes(msg.reason));
+      }
+      if (msg?.k === 'restart' && receiving?.canRestart && receiving.meta.id === msg.id && receiving.attempt === msg.attempt) {
+        receiving.canRestart = false;
+        receiving.writing = receiving.writing.then(async () => {
+          const writer = await receiving.writer;
+          if (receiving.failed) return;
+          await writer.restart!();
+          if (receiving.failed) return;
+          receiving.received = receiving.written = 0;
+          this.hooks.onIncomingProgress(link.peerId, msg.id, 0, receiving.meta.size);
+          link.dc?.send(JSON.stringify({ k: 'ready', id: msg.id, attempt: msg.attempt, offset: 0,
+            integrity: 'sha256', ackEvery: link.mode === 'turn' ? TURN_ACK : undefined }));
+        });
+        void receiving.writing.catch(err => this.failReceive(link, receiving, errorText(err, '重新接收失败'), 'restart', true));
       }
       if (msg?.k === 'meta') {
         const meta: IncomingMeta = {
@@ -489,13 +524,17 @@ export class RtcManager {
         };
         const attempt = typeof msg.attempt === 'string' ? msg.attempt : '';
         const flow = msg.flow === 1 && /^[a-z0-9]{12,32}$/.test(attempt);
+        const integrity = flow && msg.integrity === 'sha256';
         if (link.mode !== 'p2p' && !flow) return;
         if (link.turn && (link.turn.sender || meta.id !== link.turn.fileId || link.recv)) return;
         if (link.turn) window.clearTimeout(link.turnTimer);
         if (link.recv) this.failReceive(link, link.recv, '文件接收被中断');
+        if (integrity && link.dc?.readyState === 'open') {
+          link.dc.send(JSON.stringify({ k: 'checking', id: meta.id, attempt }));
+        }
         const recv: Recv = {
-          meta, received: 0, written: 0, chunks: [], chunkBytes: 0,
-          writer: this.hooks.onIncomingStart(link.peerId, meta, flow, link.mode),
+          meta, integrity, received: 0, written: 0, chunks: [], chunkBytes: 0,
+          writer: this.hooks.onIncomingStart(link.peerId, meta, flow, link.mode, integrity),
           writing: Promise.resolve(), flow, attempt, failed: false, nextLogAt: Date.now() + 10_000, nextProgressAt: 0,
         };
         link.recv = recv;
@@ -504,18 +543,25 @@ export class RtcManager {
         void recv.writer.then((writer) => {
           if (flow && link.recv === recv && link.dc?.readyState === 'open') {
             const offset = writer.resumeOffset && writer.resumeOffset > 0 && writer.resumeOffset < meta.size ? writer.resumeOffset : 0;
+            if (integrity && !writer.verifies) recv.digest = sha256.create();
             if (offset > 0) {
+              if (!integrity || !writer.verifies || !writer.prefixSha256 || !writer.restart) {
+                throw new Error('无法校验已有文件，请重试');
+              }
+              recv.canRestart = true;
               recv.received = offset;
               recv.written = offset;
             }
             link.dc.send(JSON.stringify({ k: 'ready', id: meta.id, attempt,
+              integrity: integrity ? 'sha256' : undefined, prefixSha256: writer.prefixSha256,
               ackEvery: link.mode === 'turn' ? TURN_ACK : undefined, ...(offset > 0 ? { offset } : {}) }));
             diagnostic('transfer.ready', { ...fields, resumeOffset: offset || undefined });
           }
         }).catch((err) => this.failReceive(link, recv, errorText(err, '无法准备接收文件'), 'prepare-writer'));
       } else if (msg?.k === 'done' && link.recv) {
         const recv = link.recv;
-        if (msg.id !== recv.meta.id || (recv.flow && msg.attempt !== recv.attempt)) return;
+        if (recv.finishing || msg.id !== recv.meta.id || (recv.flow && msg.attempt !== recv.attempt)) return;
+        recv.finishing = true;
         if (recv.received !== recv.meta.size) {
           this.failReceive(link, recv, '数据不完整');
           return;
@@ -524,24 +570,30 @@ export class RtcManager {
         recv.writing = recv.writing.then(async () => {
           if (recv.failed) return;
           const writer = await recv.writer;
-          const result = await writer.finish();
+          if (recv.integrity && (typeof msg.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(msg.sha256)
+              || (recv.digest && bytesToHex(recv.digest.digest()) !== msg.sha256))) {
+            throw new Error('文件完整性校验失败，请重新发送');
+          }
+          const result = await writer.finish(recv.integrity ? msg.sha256 : undefined);
           if (recv.failed) return;
           if (link.recv === recv) link.recv = null;
           this.hooks.onIncomingDone(link.peerId, recv.meta, result);
           if (recv.flow && link.dc?.readyState === 'open') {
-            link.dc.send(JSON.stringify({ k: 'complete', id: recv.meta.id, attempt: recv.attempt }));
+            link.dc.send(JSON.stringify({ k: 'complete', id: recv.meta.id, attempt: recv.attempt,
+              sha256: recv.integrity ? msg.sha256 : undefined }));
           }
           diagnostic('transfer.complete', { direction: 'in', peer: link.peerId, transfer: recv.meta.id,
             attempt: recv.attempt, mode: link.mode, writtenBytes: recv.written });
         });
-        void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '保存接收文件失败'), 'finish-writer'));
+        void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '保存接收文件失败'), 'finish-writer', true));
       }
       return;
     }
 
     // 二进制分片
     const recv = link.recv;
-    if (!recv || recv.failed) return;
+    if (!recv || recv.failed || recv.finishing) return;
+    recv.canRestart = false;
     const received = recv.received + data.byteLength;
     if (received > recv.meta.size) {
       this.failReceive(link, recv, '接收数据超出文件大小');
@@ -569,6 +621,7 @@ export class RtcManager {
     recv.writing = recv.writing.then(async () => {
       if (recv.failed) return;
       const writer = await recv.writer;
+      recv.digest?.update(data);
       await writer.write(data.buffer);
       if (recv.failed) return;
       recv.written = written;
@@ -589,13 +642,13 @@ export class RtcManager {
     void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '写入接收文件失败'), 'write'));
   }
 
-  private failReceive(link: FileLink, recv: Recv, reason: string, stage = 'receive'): void {
+  private failReceive(link: FileLink, recv: Recv, reason: string, stage = 'receive', discard = false): void {
     if (recv.failed) return;
     recv.failed = true;
     diagnostic('transfer.failed', { direction: 'in', peer: link.peerId, transfer: recv.meta.id, attempt: recv.attempt,
       mode: link.mode, stage, error: failureKind(reason), bytes: recv.meta.size, receivedBytes: recv.received, writtenBytes: recv.written });
     if (link.recv === recv) link.recv = null;
-    void recv.writing.catch(() => {}).then(() => recv.writer.then((writer) => writer.abort()).catch(() => {}));
+    void recv.writing.catch(() => {}).then(() => recv.writer.then((writer) => writer.abort(discard)).catch(() => {}));
     this.hooks.onIncomingError(link.peerId, recv.meta.id, reason);
     if (link.dc?.readyState === 'open') {
       try { link.dc.send(JSON.stringify({ k: 'abort', id: recv.meta.id, attempt: recv.attempt, reason })); } catch { /* 已断开 */ }
@@ -713,7 +766,7 @@ export class RtcManager {
   cancelIncoming(id: string): boolean {
     for (const link of [...this.links.values(), ...this.liveLinks.values()]) {
       if (link.recv?.meta.id === id) {
-        this.failReceive(link, link.recv, '对方已取消接收');
+        this.failReceive(link, link.recv, '对方已取消接收', 'cancel', true);
         return true;
       }
     }
@@ -837,10 +890,13 @@ export class RtcManager {
     try {
       dc.send(JSON.stringify({
         k: 'meta', id: task.id, name: task.file.name.slice(0, 180), size: task.file.size,
-        mime: task.file.type || 'application/octet-stream', flow: 1, attempt: outgoing.attempt,
+        mime: task.file.type || 'application/octet-stream', flow: 1, integrity: 'sha256', attempt: outgoing.attempt,
       }));
       stage = 'wait-ready';
-      const flow = await this.waitOutgoing(link, outgoing, () => outgoing.ready, link.mode === 'p2p' ? 3000 : 15_000);
+      const flow = await this.waitOutgoing(link, outgoing, () => outgoing.ready || !!outgoing.checking, link.mode === 'p2p' ? 3000 : 15_000);
+      if (outgoing.checking && !outgoing.ready && !await this.waitOutgoing(link, outgoing, () => outgoing.ready, 300_000)) {
+        throw new Error('等待接收方校验断点超时，请重试');
+      }
       diagnostic('transfer.ready', { ...fields, flow, windowBytes: outgoing.turnWindow ? TURN_WINDOW : FLOW_WINDOW });
       const total = task.file.size;
       if (link.mode !== 'p2p' && !flow) throw new Error('接收方未准备好，请确认对方在线后重试');
@@ -849,7 +905,36 @@ export class RtcManager {
         throw new Error('接收方客户端版本过旧，请双方更新后重试大文件');
       }
 
-      const resumeFrom = flow ? Math.min(outgoing.resumeOffset, total) : 0;
+      let resumeFrom = flow ? outgoing.resumeOffset : 0;
+      let digest = outgoing.integrity ? sha256.create() : undefined;
+      if (resumeFrom !== 0) {
+        if (!digest || !Number.isSafeInteger(resumeFrom) || resumeFrom < 0 || resumeFrom >= total) {
+          throw new Error('无法校验断点，请双方更新后重新发送');
+        }
+        stage = 'verify-prefix';
+        const prefix = sourceStream(task.file, 0, resumeFrom).getReader();
+        try {
+          while (true) {
+            if (outgoing.error) throw new Error(outgoing.error);
+            const chunk = await prefix.read();
+            if (chunk.done) break;
+            digest.update(chunk.value);
+          }
+        } finally {
+          await prefix.cancel().catch(() => {});
+          prefix.releaseLock();
+        }
+        if (bytesToHex(digest.clone().digest()) !== outgoing.prefixSha256) {
+          outgoing.ready = false;
+          dc.send(JSON.stringify({ k: 'restart', id: task.id, attempt: outgoing.attempt }));
+          if (!await this.waitOutgoing(link, outgoing, () => outgoing.ready, 60_000)
+              || outgoing.resumeOffset !== 0 || !outgoing.integrity) {
+            throw new Error('旧断点不匹配，无法重新开始传输');
+          }
+          resumeFrom = 0;
+          digest = sha256.create();
+        }
+      }
       sent = resumeFrom;
       let lastAck = resumeFrom;
       if (resumeFrom > 0) {
@@ -864,6 +949,7 @@ export class RtcManager {
           if (done) break;
           if (!value) continue;
           const bytes = value instanceof Uint8Array ? value : new Uint8Array(value as ArrayBuffer);
+          digest?.update(bytes);
 
           const chunkSize = link.mode === 'live' ? LIVE_CHUNK_SIZE : CHUNK_SIZE;
           for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
@@ -902,7 +988,10 @@ export class RtcManager {
       }
 
       stage = 'wait-complete';
-      dc.send(JSON.stringify({ k: 'done', id: task.id, size: total, attempt: outgoing.attempt }));
+      if (sent !== total) throw new Error('源文件已变化，请重新选择');
+      outgoing.sha256 = digest ? bytesToHex(digest.digest()) : undefined;
+      outgoing.finishing = true;
+      dc.send(JSON.stringify({ k: 'done', id: task.id, size: total, sha256: outgoing.sha256, attempt: outgoing.attempt }));
       if (flow && !await this.waitOutgoing(link, outgoing, () => outgoing.complete, 60_000)) {
         throw new Error('接收方保存超时，请重试');
       }

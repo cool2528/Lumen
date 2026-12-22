@@ -31,7 +31,8 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
-use tokio::io::AsyncWriteExt;
+use lumen_file_io::{check_space, cleanup_old_incoming, Digest, Partial};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 #[cfg(feature = "native-transport")]
 mod native_bridge;
@@ -752,6 +753,7 @@ struct ConnState {
 }
 
 struct Incoming {
+    digest: Option<Digest>,
     file: Option<tokio::fs::File>,
     temp: PathBuf,
     size: u64,
@@ -1058,34 +1060,6 @@ async fn spawn_server(app: &AppHandle, shared: &Shared, tailnet_host: Option<Str
     Ok(format!("http://127.0.0.1:{port}"))
 }
 
-fn cleanup_old_incoming(root: &Path, keep: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path == keep || !path.is_dir() {
-            continue;
-        }
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let pid: Option<u64> = name.split('-').next().and_then(|p| p.parse().ok());
-        let alive = pid.map(|p| {
-            if p == std::process::id() as u64 {
-                return true;
-            }
-            #[cfg(unix)]
-            {
-                Command::new("kill").args(["-0", &p.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
-            }
-            #[cfg(not(unix))]
-            {
-                false
-            }
-        }).unwrap_or(false);
-        if !alive {
-            let _ = std::fs::remove_dir_all(&path);
-        }
-    }
-}
-
 /* ─────────────────────────── Tauri 命令 ─────────────────────────── */
 
 #[tauri::command]
@@ -1374,43 +1348,71 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
 }
 
 #[tauri::command]
-async fn receive_start(shared: State<'_, Shared>, id: String, size: i64) -> Result<Value, String> {
-    if size < 0 || id.is_empty() {
+async fn receive_start(
+    shared: State<'_, Shared>, id: String, size: i64, integrity: Option<bool>,
+) -> Result<Value, String> {
+    if size < 0 || id.is_empty() || id.len() > 512 {
         return Err("无效的接收文件信息".into());
     }
-    std::fs::create_dir_all(&shared.incoming_session_dir).map_err(|e| e.to_string())?;
-    let safe_id: String = id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(48)
-        .collect();
+    let size = size as u64;
+    let integrity = integrity.unwrap_or(false);
     let token = random_hex(16);
-    let temp = if safe_id.is_empty() {
-        shared.incoming_session_dir.join(format!("{token}.part"))
+    let dir = &shared.incoming_session_dir;
+    tokio::fs::create_dir_all(dir).await.map_err(|e| e.to_string())?;
+    let temp = if integrity {
+        dir.join(format!("resume-{}-{size}.part", lumen_file_io::key(&id)))
     } else {
-        shared.incoming_session_dir.join(format!("resume-{safe_id}.part"))
+        dir.join(format!("{token}.part"))
     };
-    let target_size = size as u64;
-    let existing_len = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
-    let (file, written) = if !safe_id.is_empty() && existing_len > 0 && existing_len < target_size {
-        let f = tokio::fs::OpenOptions::new()
-            .append(true)
-            .open(&temp)
-            .await
-            .map_err(|e| e.to_string())?;
-        (f, existing_len)
-    } else {
-        let f = tokio::fs::File::create(&temp).await.map_err(|e| e.to_string())?;
-        (f, 0)
+    {
+        let mut incoming = shared.incoming.lock().await;
+        if incoming.values().any(|entry| entry.temp == temp) {
+            return Err("正在接收同一文件".into());
+        }
+        incoming.insert(token.clone(), Incoming {
+            file: None, temp: temp.clone(), size, written: 0, complete: false, digest: None,
+        });
+    }
+    let result = tokio::task::spawn_blocking(move || Partial::open(&temp, size, integrity, || false))
+        .await.map_err(|e| e.to_string())
+        .and_then(|result| result.map_err(|reason| match reason {
+            "disk-full" => "接收磁盘空间不足".to_string(),
+            _ => "无法打开接收文件".to_string(),
+        }));
+    let mut incoming = shared.incoming.lock().await;
+    let part = match result {
+        Ok(part) => part,
+        Err(err) => {
+            if let Some(entry) = incoming.remove(&token) {
+                if std::fs::metadata(&entry.temp).is_ok_and(|m| m.len() == 0) {
+                    let _ = std::fs::remove_file(entry.temp);
+                }
+            }
+            return Err(err);
+        }
     };
-    shared.incoming.lock().await.insert(token.clone(), Incoming {
-        file: Some(file),
-        temp,
-        size: target_size,
-        written,
-        complete: false,
-    });
-    Ok(json!({ "token": token, "offset": written }))
+    let entry = incoming.get_mut(&token).unwrap();
+    let prefix = part.digest.as_ref().filter(|_| part.offset > 0).map(Digest::hex);
+    entry.written = part.offset;
+    entry.file = Some(tokio::fs::File::from_std(part.file));
+    entry.digest = part.digest;
+    Ok(json!({ "token": token, "offset": part.offset, "integrity": integrity, "prefixSha256": prefix }))
+}
+
+#[tauri::command]
+async fn receive_restart(shared: State<'_, Shared>, token: String) -> Result<(), String> {
+    let mut map = shared.incoming.lock().await;
+    let entry = map.get_mut(&token).ok_or("无效的文件令牌")?;
+    if entry.complete || entry.digest.is_none() || entry.written == 0 {
+        return Err("无效的续传请求".into());
+    }
+    let file = entry.file.as_mut().ok_or("无法重置临时文件")?;
+    file.set_len(0).await.map_err(|e| e.to_string())?;
+    file.rewind().await.map_err(|e| e.to_string())?;
+    check_space(&shared.incoming_session_dir, entry.size).map_err(|_| "接收磁盘空间不足")?;
+    entry.written = 0;
+    entry.digest = Some(Digest::new());
+    Ok(())
 }
 
 #[tauri::command]
@@ -1435,22 +1437,34 @@ async fn receive_write(shared: State<'_, Shared>, request: tauri::ipc::Request<'
         return Err("无效的文件分块".into());
     }
     let file = entry.file.as_mut().ok_or_else(|| "无效的文件分块".to_string())?;
-    file.write_all(data).await.map_err(|e| e.to_string())?;
+    file.write_all(data).await.map_err(|e| format!("接收文件写入失败，请检查磁盘空间。{e}"))?;
+    if let Some(digest) = &mut entry.digest {
+        digest.update(data);
+    }
     entry.written += data.len() as u64;
     Ok(())
 }
 
 #[tauri::command]
-async fn receive_finish(shared: State<'_, Shared>, token: String) -> Result<(), String> {
+async fn receive_finish(shared: State<'_, Shared>, token: String, sha256: Option<String>) -> Result<(), String> {
     let mut map = shared.incoming.lock().await;
     let entry = map.get_mut(&token).ok_or_else(|| "无效的文件分块".to_string())?;
     if entry.complete || entry.written != entry.size {
         return Err("接收的文件不完整".into());
     }
-    if let Some(mut f) = entry.file.take() {
-        f.flush().await.map_err(|e| e.to_string())?;
-        drop(f);
+    if entry.digest.as_ref().map(Digest::hex) != sha256 {
+        return Err("文件完整性校验失败，请重新发送".into());
     }
+    let mut file = entry.file.take().ok_or("文件尚未准备就绪")?;
+    file.flush().await.map_err(|e| e.to_string())?;
+    if file.metadata().await.map_err(|e| e.to_string())?.len() != entry.size {
+        return Err("接收的文件不完整".into());
+    }
+    drop(file);
+    let ready = shared.incoming_session_dir.join(format!("ready-{token}"));
+    tokio::fs::rename(&entry.temp, &ready).await.map_err(|e| e.to_string())?;
+    entry.temp = ready;
+    entry.digest = None;
     entry.complete = true;
     Ok(())
 }
@@ -1459,7 +1473,7 @@ async fn receive_finish(shared: State<'_, Shared>, token: String) -> Result<(), 
 async fn receive_discard(shared: State<'_, Shared>, token: String, keep_part: Option<bool>) -> Result<(), String> {
     if let Some(entry) = shared.incoming.lock().await.remove(&token) {
         drop(entry.file);
-        if !keep_part.unwrap_or(false) {
+        if entry.complete || entry.digest.is_none() || !keep_part.unwrap_or(false) {
             let _ = std::fs::remove_file(&entry.temp);
         }
     }
@@ -1469,15 +1483,14 @@ async fn receive_discard(shared: State<'_, Shared>, token: String, keep_part: Op
 #[tauri::command]
 async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, token: String, name: String) -> Result<Value, String> {
     let _ = id;
-    let (temp, complete) = {
+    let (temp, size) = {
         let map = shared.incoming.lock().await;
         let entry = map.get(&token).ok_or_else(|| "文件尚未接收完成或已失效".to_string())?;
         if !entry.complete {
             return Err("文件尚未接收完成或已失效".into());
         }
-        (entry.temp.clone(), entry.complete)
+        (entry.temp.clone(), entry.size)
     };
-    let _ = complete;
     let safe_name = sanitize_download_name(&name);
     let dest = match resolve_auto_save_dest(&app, &shared, &safe_name)? {
         Some(path) => path,
@@ -1498,8 +1511,25 @@ async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, tok
     match std::fs::rename(&temp, &dest) {
         Ok(()) => {}
         Err(_) => {
-            tokio::fs::copy(&temp, &dest).await.map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_file(&temp);
+            let dir = dest.parent().ok_or("无效的保存目录")?;
+            check_space(dir, size).map_err(|_| "保存目录磁盘空间不足")?;
+            let pending = dir.join(format!(".lumen-{}.part", random_hex(16)));
+            let copy = async {
+                let mut source = tokio::fs::File::open(&temp).await?;
+                let mut target = tokio::fs::File::create_new(&pending).await?;
+                let copied = tokio::io::copy(&mut source, &mut target).await?;
+                if copied != size {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                target.flush().await?;
+                drop(target);
+                tokio::fs::rename(&pending, &dest).await
+            }.await;
+            if let Err(error) = copy {
+                let _ = tokio::fs::remove_file(pending).await;
+                return Err(format!("保存失败，请检查磁盘空间和目录权限。{error}"));
+            }
+            let _ = tokio::fs::remove_file(&temp).await;
         }
     }
     shared.incoming.lock().await.remove(&token);
@@ -1998,6 +2028,7 @@ fn main() {
             release_rtc_udp,
             download,
             receive_start,
+            receive_restart,
             receive_write,
             receive_finish,
             receive_discard,

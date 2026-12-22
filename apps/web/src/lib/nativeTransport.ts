@@ -67,6 +67,10 @@ const reasonText = (reason: string) => {
   switch (reason) {
     case 'browser-limit': return '浏览器接收文件上限为 200 MiB，请使用桌面端接收更大的文件';
     case 'disk': return '接收文件写入失败，请检查磁盘空间';
+    case 'disk-full': return '接收方磁盘空间不足，请释放空间后重试';
+    case 'source-changed': return '源文件已变化，请重新选择';
+    case 'bad-offset': return '对方不支持校验续传，请更新客户端或重新发送';
+    case 'integrity': return '文件完整性校验失败，请重新发送';
     case 'source': case 'quic-source': return '源文件读取失败，请重新选择';
     case 'authentication': case 'rejected': return '安全码未确认，已停止本次传输';
     case 'peer-abort': return '对方已取消或无法接收文件';

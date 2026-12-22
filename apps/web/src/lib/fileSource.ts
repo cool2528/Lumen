@@ -50,13 +50,13 @@ export async function nativeToken(file: SendFile): Promise<string> {
   return pending;
 }
 
-export function sourceStream(file: SendFile, offset: number): ReadableStream<Uint8Array<ArrayBuffer>> {
-  if (!('token' in file)) return (offset ? file.slice(offset) : file).stream();
+export function sourceStream(file: SendFile, offset: number, end = file.size): ReadableStream<Uint8Array<ArrayBuffer>> {
+  if (!('token' in file)) return (offset || end !== file.size ? file.slice(offset, end) : file).stream();
   const transport = window.lumenDesktop!.transport!;
   return new ReadableStream({
     async pull(controller) {
-      if (offset === file.size) return controller.close();
-      const length = Math.min(file.size - offset, 1024 * 1024);
+      if (offset === end) return controller.close();
+      const length = Math.min(end - offset, 1024 * 1024);
       const bytes = await transport.read(file.token, offset, length);
       if (bytes.byteLength !== length) throw new Error('源文件已变化，请重新选择');
       offset += length;

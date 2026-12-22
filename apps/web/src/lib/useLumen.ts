@@ -199,7 +199,7 @@ export function useLumen() {
 
   /* ───────────── 接收文件（P2P 侧） ───────────── */
 
-  const handleIncomingStart = useCallback(async (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode): Promise<IncomingWriter> => {
+  const handleIncomingStart = useCallback(async (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode, integrity: boolean): Promise<IncomingWriter> => {
     if (!/^[a-z0-9-]{6,64}$/.test(meta.id) || !Number.isSafeInteger(meta.size) || meta.size < 0) {
       throw new Error('无效的接收文件信息');
     }
@@ -220,33 +220,42 @@ export function useLumen() {
     }
     if (IS_DESKTOP_APP && window.lumenDesktop?.receiveStart) {
       const desktop = window.lumenDesktop;
-      const previous = diskTokenById.current.get(meta.id);
+      const scope = JSON.stringify([generation.current, from, mode, meta.id]);
+      const previous = diskTokenById.current.get(scope);
       if (previous) {
         // 释放旧文件句柄但保留 .part，便于同一文件重试时从断点续传
         await desktop.receiveDiscard(previous, true).catch(() => {});
         diskTokens.current.delete(previous);
-        diskTokenById.current.delete(meta.id);
+        diskTokenById.current.delete(scope);
       }
-      const started = await desktop.receiveStart({ id: meta.id, size: meta.size });
+      const started = await desktop.receiveStart({ id: scope, size: meta.size, integrity });
       const token = typeof started === 'string' ? started : started.token;
+      const verifies = typeof started !== 'string' && !!started.integrity;
       const resumeOffset = typeof started === 'string' ? 0 : Math.max(0, Number(started.offset) || 0);
+      if (resumeOffset > 0 && !verifies) {
+        await desktop.receiveDiscard(token);
+        throw new Error('旧版客户端的断点无法校验，请重新发送');
+      }
       diskTokens.current.add(token);
-      diskTokenById.current.set(meta.id, token);
+      diskTokenById.current.set(scope, token);
       if (resumeOffset > 0 && meta.size > 0) {
         patchTransfer(meta.id, { progress: Math.min(resumeOffset / meta.size, 0.99), status: 'active' });
       }
       return {
-        resumeOffset,
+        resumeOffset, verifies,
+        prefixSha256: typeof started !== 'string' ? started.prefixSha256 : undefined,
+        restart: () => desktop.receiveRestart(token),
         write: (data) => desktop.receiveWrite(token, data),
-        finish: async () => {
-          await desktop.receiveFinish(token);
+        finish: async (expected) => {
+          await desktop.receiveFinish(token, verifies ? expected : undefined);
+          diskTokenById.current.delete(scope);
           return { onDisk: true, diskToken: token };
         },
-        abort: async () => {
-          const keepPart = !cancelledIds.current.has(meta.id);
+        abort: async (discard) => {
+          const keepPart = integrity && !discard && !cancelledIds.current.has(meta.id);
           await desktop.receiveDiscard(token, keepPart);
           diskTokens.current.delete(token);
-          if (diskTokenById.current.get(meta.id) === token) diskTokenById.current.delete(meta.id);
+          if (diskTokenById.current.get(scope) === token) diskTokenById.current.delete(scope);
         },
       };
     }

@@ -70,6 +70,7 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
                         _ => "quic",
                     })
                 }
+                Q::DiskFull(id) => session.failed(&id, "in", "disk-full"),
                 Q::Offer(tid, id, size, offset) => {
                     if transfers.contains_key(&tid) {
                         return Err("duplicate-content");

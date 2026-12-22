@@ -30,6 +30,8 @@ export function downloadBrowserDiagnostics(): void {
 export function failureKind(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/ENOSPC|磁盘空间/.test(message)) return 'disk-full';
+  if (/校验|integrity/.test(message)) return 'integrity';
+  if (/源文件已变化|source-changed/.test(message)) return 'source-changed';
   if (/EACCES|EPERM|写入权限/.test(message)) return 'permission-denied';
   if (/超时|timed? ?out/i.test(message)) return 'timeout';
   if (/lookup|resolve|DNS/i.test(message)) return 'dns';

@@ -211,6 +211,7 @@ pub enum QuicEvent {
     State(String),
     Error(c_int),
     Offer(u64, String, u64, u64),
+    DiskFull(String),
     Progress(u64, u64, u64),
     Complete(u64),
     Failed(u64, bool),
@@ -259,6 +260,10 @@ extern "C" fn quic_offer(
         return 0;
     };
     if id.len() != 12 || !valid_key(id) || bus.cancelled(id) || total > (1u64 << 53) - 1 {
+        return 0;
+    }
+    if lumen_file_io::check_space(&bus.folder, total.saturating_sub(resume)).is_err() {
+        bus.post(Message::Quic(QuicEvent::DiskFull(id.into())));
         return 0;
     }
     bus.post(Message::Quic(QuicEvent::Offer(

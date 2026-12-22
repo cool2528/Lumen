@@ -128,7 +128,18 @@ fn random_token() -> String {
 struct Source {
     path: PathBuf,
     size: u64,
+    modified: std::time::SystemTime,
     staged: bool,
+}
+
+impl Source {
+    fn check(&self) -> Result<(), &'static str> {
+        let info = fs::metadata(&self.path).map_err(|_| "source")?;
+        if info.len() != self.size || info.modified().ok() != Some(self.modified) {
+            return Err("source-changed");
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Source {
@@ -155,6 +166,7 @@ enum Message {
 }
 
 struct Bus {
+    folder: PathBuf,
     tx: SyncSender<Message>,
     stopping: AtomicBool,
     overloaded: AtomicBool,
@@ -284,6 +296,7 @@ impl Transport {
             Arc::new(Source {
                 path,
                 size: info.len(),
+                modified: info.modified().map_err(|_| "无法读取文件修改时间")?,
                 staged,
             }),
         );
@@ -307,10 +320,12 @@ impl Transport {
             return Err("文件读取范围无效".into());
         }
         let mut bytes = vec![0; length];
+        source.check().map_err(|_| "源文件已变化，请重新选择")?;
         let mut file = File::open(&source.path).map_err(|_| "无法打开文件")?;
         file.seek(SeekFrom::Start(offset))
             .and_then(|_| file.read_exact(&mut bytes))
             .map_err(|_| "文件读取失败")?;
+        source.check().map_err(|_| "源文件已变化，请重新选择")?;
         Ok(bytes)
     }
 
@@ -329,8 +344,14 @@ impl Transport {
                 if peers.contains_key(&session) || peers.len() >= 128 {
                     return Err("会话重复或已达上限".into());
                 }
+                let protocol = match engine {
+                    Engine::Rtc => "rtc",
+                    Engine::Quic => "quic",
+                };
+                let folder = self.partials.join(protocol).join(scope);
                 let (tx, rx) = mpsc::sync_channel(512);
                 let bus = Arc::new(Bus {
+                    folder: folder.clone(),
                     tx,
                     stopping: AtomicBool::new(false),
                     overloaded: AtomicBool::new(false),
@@ -338,13 +359,9 @@ impl Transport {
                     confirm: Condvar::new(),
                     cancelled: Mutex::new(HashSet::new()),
                 });
-                let protocol = match engine {
-                    Engine::Rtc => "rtc",
-                    Engine::Quic => "quic",
-                };
                 let owner = Session {
                     id: session.clone(),
-                    folder: self.partials.join(protocol).join(scope),
+                    folder,
                     host: self.host.clone(),
                     bus: bus.clone(),
                     rx,
@@ -390,10 +407,7 @@ impl Transport {
                 if !meta.valid()
                     || !valid_key(&attempt)
                     || source.size != meta.size
-                    || fs::metadata(&source.path)
-                        .map_err(|_| "无法读取源文件")?
-                        .len()
-                        != meta.size
+                    || source.check().is_err()
                 {
                     return Err("文件信息已变化，请重新选择".into());
                 }

@@ -103,6 +103,7 @@ def main():
                 output.write(f"NATIVEP2P_WEBRTC_PROBE={build / 'bin' / ('p2p_webrtc_probe' + suffix)}\n")
     if args.test:
         run("ctest", "--test-dir", build, "-C", "Release", "--output-on-failure")
+        run("cargo", "test", "--locked", cwd=DESKTOP / "file-io")
         run("cargo", "test", "--locked", cwd=DESKTOP / "native-transport")
         run("cargo", "build", "--locked", "--example", "room_peer", cwd=DESKTOP / "native-transport")
     if args.bundle:

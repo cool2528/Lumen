@@ -47,7 +47,8 @@ function installTauriShim(): void {
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as unknown as ArrayLike<number>);
       return invoke<void>('receive_write', bytes, { headers: { 'x-lumen-token': token } });
     },
-    receiveFinish: (token: string) => call('receive_finish', { token }),
+    receiveRestart: (token: string) => call('receive_restart', { token }),
+    receiveFinish: (token: string, sha256?: string) => call('receive_finish', { token, sha256 }),
     receiveDiscard: (token: string, keepPart?: boolean) => call('receive_discard', { token, keepPart }),
     receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
     transport: connection?.nativeTransport ? {
@@ -144,7 +145,7 @@ function installTauriShim(): void {
 installTauriShim();
 
 // 原生 App 的页面来自本地 WebView，服务端地址由用户设置，可随时修改。
-export const IS_NATIVE_APP = import.meta.env.VITE_LUMEN_NATIVE_APP === 'true';
+export const IS_NATIVE_APP = import.meta.env?.VITE_LUMEN_NATIVE_APP === 'true';
 export const IS_DESKTOP_APP = !!window.lumenDesktop?.isDesktop;
 export let DESKTOP_CONNECTION = IS_DESKTOP_APP ? window.lumenDesktop?.connection || null : null;
 const SERVER_KEY = 'lumen-server-origin';

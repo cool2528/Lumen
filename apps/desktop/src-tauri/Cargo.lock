@@ -2140,6 +2140,7 @@ version = "1.0.0"
 dependencies = [
  "auto-launch",
  "futures-util",
+ "lumen-file-io",
  "lumen-native-transport",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -2158,9 +2159,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-file-io"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lumen-native-transport"
 version = "0.1.0"
 dependencies = [
+ "lumen-file-io",
  "rand 0.8.8",
  "serde",
  "serde_json",

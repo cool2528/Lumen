@@ -75,6 +75,7 @@ pub(super) async fn native_room(
             incoming.blocking_lock().insert(
                 token,
                 Incoming {
+                    digest: None,
                     file: None,
                     temp,
                     size,

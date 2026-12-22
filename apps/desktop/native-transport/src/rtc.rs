@@ -2,15 +2,20 @@
 //! window live on the owning native thread, never on a WebView event loop.
 use super::*;
 use ffi::RtcEvent;
-use std::{collections::VecDeque, fs::OpenOptions, io::Write};
+use lumen_file_io::{check_space, Digest, Partial};
+use std::{collections::VecDeque, io::Write};
 
 const CHUNK: usize = 16 * 1024;
 const WINDOW: u64 = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 
 struct Sender {
     task: Outgoing,
     file: File,
+    digest: Option<Digest>,
+    restarting: bool,
+    checking: bool,
     ready: bool,
     sent: u64,
     acknowledged: u64,
@@ -24,6 +29,8 @@ struct ReceiverFile {
     attempt: String,
     path: PathBuf,
     file: File,
+    digest: Option<Digest>,
+    resumable: bool,
     written: u64,
     confirmed: u64,
     activity: Instant,
@@ -50,11 +57,14 @@ impl Channel<'_> {
         let m = &task.meta;
         self.control(
             json!({"k":"meta","id":m.id,"name":m.name,"mime":m.mime,"size":m.size,
-                            "flow":1,"attempt":task.attempt}),
+                            "flow":1,"integrity":"sha256","attempt":task.attempt}),
         );
         self.outgoing = Some(Sender {
             task,
             file,
+            digest: None,
+            restarting: false,
+            checking: false,
             ready: false,
             sent: 0,
             acknowledged: 0,
@@ -65,15 +75,22 @@ impl Channel<'_> {
         Ok(())
     }
 
-    fn pump(&mut self) -> Result<(), &'static str> {
+    fn flush_controls(&mut self) -> Result<bool, &'static str> {
         if self.controls.len() > 64 {
             return Err("control-overflow");
         }
         while let Some(control) = self.controls.front() {
             if !self.peer.send(control, false)? {
-                return Ok(());
+                return Ok(false);
             }
             self.controls.pop_front();
+        }
+        Ok(true)
+    }
+
+    fn pump(&mut self) -> Result<(), &'static str> {
+        if !self.flush_controls()? {
+            return Ok(());
         }
         let Some(tx) = &mut self.outgoing else {
             return Ok(());
@@ -98,12 +115,22 @@ impl Channel<'_> {
             if !self.peer.send(&tx.pending, true)? {
                 return Ok(());
             }
+            if let Some(digest) = &mut tx.digest {
+                digest.update(&tx.pending);
+            }
             tx.sent += tx.pending.len() as u64;
             tx.pending.clear();
         }
         if tx.acknowledged == total {
-            let done =
+            if let Err(reason) = tx.task.source.check() {
+                self.abort_send(reason);
+                return Ok(());
+            }
+            let mut done =
                 json!({"k":"done","id":tx.task.meta.id,"attempt":tx.task.attempt,"size":total});
+            if let Some(digest) = &tx.digest {
+                done["sha256"] = json!(digest.hex());
+            }
             if self.peer.send(done.to_string().as_bytes(), false)? {
                 tx.finishing = true;
             }
@@ -131,7 +158,7 @@ impl Channel<'_> {
         }
     }
 
-    fn begin(&mut self, meta: Meta, attempt: String) -> Result<(), &'static str> {
+    fn begin(&mut self, meta: Meta, attempt: String, integrity: bool) -> Result<(), &'static str> {
         let flow = !attempt.is_empty();
         if !meta.valid() || (flow && !valid_key(&attempt)) {
             return Err("metadata");
@@ -146,36 +173,62 @@ impl Channel<'_> {
             .session
             .folder
             .join(format!("{}-{}.part", meta.id, meta.size));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|_| "disk")?;
-        let existing = file.metadata().map_err(|_| "disk")?.len();
-        let offset = if flow && existing < meta.size {
-            existing
-        } else {
-            0
-        };
-        file.set_len(offset)
-            .and_then(|_| file.seek(SeekFrom::Start(offset)))
-            .map_err(|_| "disk")?;
+        if integrity && path.exists() {
+            self.control(json!({"k":"checking","id":meta.id,"attempt":attempt}));
+            self.flush_controls()?;
+        }
+        let Partial {
+            file,
+            offset,
+            digest,
+        } = Partial::open(&path, meta.size, integrity, || {
+            self.session.bus.cancelled(&meta.id)
+        })?;
         self.session
             .emit(json!({"kind":"incoming","meta":meta,"offset":offset}));
         if flow {
-            self.control(json!({"k":"ready","id":meta.id,"attempt":attempt,"offset":offset}));
+            let mut ready = json!({"k":"ready","id":meta.id,"attempt":attempt,"offset":offset});
+            if let Some(hash) = &digest {
+                ready["integrity"] = json!("sha256");
+                if offset != 0 {
+                    ready["prefixSha256"] = json!(hash.hex());
+                }
+            }
+            self.control(ready);
         }
         self.incoming = Some(ReceiverFile {
             meta,
             attempt,
             path,
             file,
+            digest,
+            resumable: offset > 0,
             written: offset,
             confirmed: offset,
             activity: Instant::now(),
         });
         Ok(())
+    }
+
+    fn restart(&mut self) {
+        let rx = self.incoming.as_mut().unwrap();
+        if !rx.resumable {
+            return self.abort_receive("bad-offset", true);
+        }
+        if Partial::restart(&mut rx.file).is_err() {
+            return self.abort_receive("disk", true);
+        }
+        if let Err(reason) = check_space(&self.session.folder, rx.meta.size) {
+            return self.abort_receive(reason, true);
+        }
+        rx.digest = Some(Digest::new());
+        rx.resumable = false;
+        rx.written = 0;
+        rx.confirmed = 0;
+        rx.activity = Instant::now();
+        self.session.progress(&rx.meta.id, "in", 0, rx.meta.size);
+        let ready = json!({"k":"ready","id":rx.meta.id,"attempt":rx.attempt,"offset":0,"integrity":"sha256"});
+        self.control(ready);
     }
 
     fn binary(&mut self, data: &[u8]) {
@@ -188,6 +241,10 @@ impl Channel<'_> {
         if rx.file.write_all(data).is_err() {
             return self.abort_receive("disk", false);
         }
+        if let Some(digest) = &mut rx.digest {
+            digest.update(data);
+        }
+        rx.resumable = false;
         rx.written += data.len() as u64;
         rx.activity = Instant::now();
         if rx.written - rx.confirmed >= WINDOW || rx.written == rx.meta.size {
@@ -202,17 +259,23 @@ impl Channel<'_> {
         }
     }
 
-    fn finish(&mut self) {
-        let Some(mut rx) = self.incoming.take() else {
-            return;
-        };
-        let ok = rx.written == rx.meta.size && rx.file.flush().is_ok();
+    fn finish(&mut self, expected: Option<&str>) {
+        let rx = self.incoming.as_mut().unwrap();
+        let hash = rx.digest.as_ref().map(Digest::hex);
+        if rx.written != rx.meta.size || (hash.is_some() && hash.as_deref() != expected) {
+            return self.abort_receive("integrity", true);
+        }
+        let ok =
+            rx.file.flush().is_ok() && rx.file.metadata().is_ok_and(|m| m.len() == rx.meta.size);
+        let rx = self.incoming.take().unwrap();
         drop(rx.file);
         if !ok || self.session.received(&rx.meta, rx.path).is_err() {
             self.session.failed(&rx.meta.id, "in", "disk");
             self.control(json!({"k":"abort","id":rx.meta.id,"attempt":rx.attempt,"reason":"disk"}));
         } else if !rx.attempt.is_empty() {
-            self.control(json!({"k":"complete","id":rx.meta.id,"attempt":rx.attempt}));
+            self.control(
+                json!({"k":"complete","id":rx.meta.id,"attempt":rx.attempt,"sha256":hash}),
+            );
         }
     }
 
@@ -224,7 +287,8 @@ impl Channel<'_> {
         if kind == "meta" {
             let meta: Meta = serde_json::from_value(msg.clone()).map_err(|_| "metadata")?;
             let attempt = if msg["flow"] == 1 { attempt } else { "" };
-            if let Err(reason) = self.begin(meta, attempt.into()) {
+            let integrity = !attempt.is_empty() && msg["integrity"] == "sha256";
+            if let Err(reason) = self.begin(meta, attempt.into(), integrity) {
                 self.session.failed(id, "in", reason);
                 self.control(json!({"k":"abort","id":id,"attempt":attempt,"reason":reason}));
             }
@@ -236,8 +300,15 @@ impl Channel<'_> {
             .is_some_and(|rx| rx.meta.id == id && (rx.attempt.is_empty() || rx.attempt == attempt))
         {
             match kind {
-                "done" => self.finish(),
-                "abort" => self.abort_receive("peer-abort", msg["reason"] == "cancelled"),
+                "done" => self.finish(msg["sha256"].as_str()),
+                "restart" => self.restart(),
+                "abort" => self.abort_receive(
+                    "peer-abort",
+                    matches!(
+                        msg["reason"].as_str(),
+                        Some("cancelled" | "source-changed" | "integrity")
+                    ),
+                ),
                 _ => {}
             }
         }
@@ -249,14 +320,35 @@ impl Channel<'_> {
         }
         let total = tx.task.meta.size;
         match kind {
+            "checking" if !tx.ready && !tx.checking => {
+                tx.checking = true;
+                tx.activity = Instant::now();
+            }
             "ready" if !tx.ready => {
                 let offset = msg["offset"].as_u64().unwrap_or(0);
-                if offset > total {
-                    return Err("bad-offset");
+                let integrity = msg["integrity"] == "sha256";
+                if offset > 0 && (!integrity || offset >= total || tx.restarting) {
+                    self.abort_send("bad-offset");
+                    return Ok(());
                 }
-                tx.file
-                    .seek(SeekFrom::Start(offset))
-                    .map_err(|_| "source")?;
+                if integrity {
+                    let Ok(hash) =
+                        Digest::prefix(&mut tx.file, offset, || self.session.bus.cancelled(id))
+                    else {
+                        if !self.session.bus.cancelled(id) {
+                            self.abort_send("source");
+                        }
+                        return Ok(());
+                    };
+                    if offset > 0 && msg["prefixSha256"] != hash.hex() {
+                        tx.file.rewind().map_err(|_| "source")?;
+                        tx.restarting = true;
+                        tx.activity = Instant::now();
+                        self.control(json!({"k":"restart","id":id,"attempt":attempt}));
+                        return Ok(());
+                    }
+                    tx.digest = Some(hash);
+                }
                 tx.sent = offset;
                 tx.acknowledged = offset;
                 tx.ready = true;
@@ -271,24 +363,36 @@ impl Channel<'_> {
                     return Err("bad-ack");
                 }
                 if received > tx.acknowledged {
+                    if let Err(reason) = tx.task.source.check() {
+                        self.abort_send(reason);
+                        return Ok(());
+                    }
                     tx.acknowledged = received;
                     tx.activity = Instant::now();
                     self.session.progress(id, "out", received, total);
                 }
             }
             "complete" if tx.finishing => {
+                if tx
+                    .digest
+                    .as_ref()
+                    .is_some_and(|hash| msg["sha256"] != hash.hex())
+                {
+                    self.abort_send("integrity");
+                    return Ok(());
+                }
                 self.session
                     .emit(json!({"kind":"sent","id":id,"attempt":attempt}));
                 self.outgoing = None;
             }
             "abort" => {
-                let reason = if msg["reason"]
-                    .as_str()
-                    .is_some_and(|s| s.contains("200 MiB"))
-                {
-                    "browser-limit"
-                } else {
-                    "peer-abort"
+                let reason = match msg["reason"].as_str().unwrap_or_default() {
+                    "disk-full" => "disk-full",
+                    "integrity" => "integrity",
+                    s if s.contains("200 MiB") => "browser-limit",
+                    s if s.contains("校验") => "integrity",
+                    s if s.contains("磁盘空间") => "disk-full",
+                    _ => "peer-abort",
                 };
                 self.outgoing = None;
                 self.session.failed(id, "out", reason);
@@ -355,18 +459,19 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
             Ok(msg) => link.process(msg)?,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if link
-            .outgoing
-            .as_ref()
-            .is_some_and(|s| s.activity.elapsed() > TIMEOUT)
-        {
+        if link.outgoing.as_ref().is_some_and(|s| {
+            s.activity.elapsed()
+                > if !s.ready && s.checking {
+                    CHECK_TIMEOUT
+                } else {
+                    TIMEOUT
+                }
+        }) {
             link.abort_send("timeout");
         }
-        if link
-            .incoming
-            .as_ref()
-            .is_some_and(|r| r.activity.elapsed() > TIMEOUT)
-        {
+        if link.incoming.as_ref().is_some_and(|r| {
+            r.activity.elapsed() > if r.resumable { CHECK_TIMEOUT } else { TIMEOUT }
+        }) {
             link.abort_receive("timeout", false);
         }
         link.pump()?;

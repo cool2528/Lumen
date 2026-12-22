@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 native-transport = ["dep:lumen-native-transport"]
 
 [dependencies]
+lumen-file-io = { path = "../file-io" }
 lumen-native-transport = { path = "../native-transport", optional = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"

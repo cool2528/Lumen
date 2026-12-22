@@ -1,12 +1,123 @@
 // node --import tsx --test scripts/rtc.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
 import { Delivery } from '../apps/web/src/lib/delivery.ts';
 import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
 import { turnServer } from '../apps/web/src/lib/turn.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
+
+// 用内存通道只改一处数据或控制帧，仍走实际的浏览器收发逻辑。
+async function channelPair(t, { intercept = x => x, writer } = {}) {
+  const original = { window: globalThis.window, location: globalThis.location };
+  globalThis.location = { origin: 'http://localhost' };
+  globalThis.window = { location: globalThis.location };
+  const { RtcManager } = await import('../apps/web/src/lib/rtc.ts');
+  const chunks = [], completed = [], errors = [], controls = [], aborted = [];
+  const receiver = new RtcManager('receiver', {
+    onIncomingStart: async () => writer ?? {
+      write: async data => chunks.push(Buffer.from(data)),
+      finish: async () => ({ onDisk: false }),
+      abort: async discard => aborted.push(discard),
+    },
+    onIncomingProgress() {},
+    onIncomingDone: (_, meta) => completed.push(meta.id),
+    onIncomingError: (_, id, reason) => errors.push(reason),
+  });
+  const sender = new RtcManager('sender', {});
+  const link = peerId => ({ peerId, mode: 'p2p', closed: false, queue: [], recv: null, outgoing: null });
+  const a = link('receiver'), b = link('sender');
+  const dc = (manager, dest) => ({
+    readyState: 'open', bufferedAmount: 0,
+    send(data) {
+      if (typeof data === 'string') {
+        const msg = intercept(JSON.parse(data));
+        controls.push(msg);
+        data = JSON.stringify(msg);
+      } else data = intercept(data.slice());
+      queueMicrotask(() => manager.onChannelMessage(dest, data));
+    },
+  });
+  a.dc = dc(receiver, b);
+  b.dc = dc(sender, a);
+  t.after(() => {
+    sender.dispose();
+    receiver.dispose();
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  return {
+    chunks, completed, errors, controls, aborted,
+    send: bytes => sender.sendOne(a, { id: 'samplefile01', file: new File([bytes], 'test.bin') }),
+  };
+}
+
+test('WebRTC 内容被修改或最终摘要缺失时双方都不能报成功', async t => {
+  for (const change of ['bytes', 'digest']) {
+    await t.test(change, async inner => {
+      const pair = await channelPair(inner, { intercept(data) {
+        if (change === 'bytes' && data instanceof Uint8Array) data[0] ^= 1;
+        if (change === 'digest' && data.k === 'done') delete data.sha256;
+        return data;
+      } });
+      await assert.rejects(pair.send(Buffer.from('test contents')), /校验失败/);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(pair.completed, []);
+      assert.deepEqual(pair.aborted, [true]);
+      assert.equal(pair.controls.some(m => m.k === 'complete'), false);
+    });
+  }
+});
+
+test('WebRTC 续传校验前缀，内容变化时自动从零开始，再核对完整摘要', async t => {
+  const source = Buffer.alloc(1024 * 1024 + 299, 0xa5);
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  for (const changed of [true, false]) {
+    await t.test(changed ? '同大小新内容' : '相同内容', async inner => {
+      const prefix = Buffer.alloc(12345, changed ? 0x5a : 0xa5);
+      const chunks = [prefix];
+      const writer = {
+        verifies: true, resumeOffset: prefix.length, prefixSha256: hash(prefix),
+        restart: async () => { chunks.length = 0; },
+        write: async data => chunks.push(Buffer.from(data)),
+        finish: async expected => {
+          assert.equal(hash(Buffer.concat(chunks)), expected);
+          return { onDisk: true };
+        },
+      };
+      const pair = await channelPair(inner, { writer });
+      await pair.send(source);
+      assert.equal(pair.controls.filter(m => m.k === 'restart').length, changed ? 1 : 0);
+      assert.deepEqual(Buffer.concat(chunks), source);
+      assert.equal(pair.controls.at(-1).sha256, hash(source));
+      assert.equal(pair.completed.length, 1);
+    });
+  }
+});
+
+test('旧版 flow 首传可以完成，不接续未经验证的旧版断点', async t => {
+  for (const offset of [0, 3]) {
+    await t.test(String(offset), async inner => {
+      const pair = await channelPair(inner, { intercept(msg) {
+        if (msg.k === 'meta') delete msg.integrity;
+        if (msg.k === 'ready') msg.offset = offset;
+        return msg;
+      } });
+      if (offset) {
+        await assert.rejects(pair.send('hello world'), /校验断点/);
+        assert.equal(pair.chunks.length, 0);
+      } else {
+        await pair.send('hello world');
+        assert.equal(Buffer.concat(pair.chunks).toString(), 'hello world');
+        assert.equal(pair.completed.length, 1);
+      }
+    });
+  }
+});
 
 test('混合房间固定原收件人，重试只补发未确认成员，空文件也要等确认', () => {
   const delivery = new Delivery();

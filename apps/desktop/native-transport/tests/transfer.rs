@@ -198,6 +198,25 @@ fn real_transports() {
     for engine in ["rtc", "quic"] {
         eprintln!("testing {engine}");
         pair.connect(engine);
+        let source = pair.root.join("changed.bin");
+        fs::write(&source, b"AAAA").unwrap();
+        let descriptor = pair.peers[0].source(source.clone(), false).unwrap();
+        fs::write(&source, b"BBBB").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86400))
+            .unwrap();
+        let token = descriptor["token"].as_str().unwrap();
+        assert!(pair.peers[0].read(token, 0, 4).is_err());
+        let send = json!({"op":"send","token":token,"session":pair.session,"attempt":"modifiedfile",
+            "meta":{"id":"changed00001","name":"changed.bin","size":4,"mime":"text/plain"}});
+        assert!(pair.peers[0]
+            .command(serde_json::from_value(send).unwrap())
+            .unwrap_err()
+            .contains("变化"));
+        pair.command(0, json!({"op":"release","token":token}));
         pair.start("emptyfile123", &[]);
         pair.finish(&[], false);
         pair.exchange_identical(&bytes[..(2 * 1024 * 1024 + 7)]);
@@ -214,6 +233,22 @@ fn real_transports() {
         pair.connect(engine);
         pair.start("largefile123", &bytes);
         pair.finish(&bytes, true);
+        // 同一个房间、文件 ID 和大小仍可能指向不同内容。旧前缀必须被丢弃。
+        pair.start("replacement1", &bytes);
+        loop {
+            let (side, event) = pair.next();
+            match event["kind"].as_str().unwrap() {
+                "progress" if side == 1 && event["bytes"].as_u64().unwrap() > 0 => break,
+                "progress" | "incoming" => {}
+                _ => panic!("expected partial file: {event}"),
+            }
+        }
+        pair.close();
+        pair.connect(engine);
+        let replacement = vec![0x5a; bytes.len()];
+        pair.start("replacement1", &replacement);
+        // WebRTC 对已有前缀做一次确认，QUIC 在 offer 前已经校验清单。
+        pair.finish(&replacement, engine == "rtc");
         pair.start("abortfile123", &bytes);
         loop {
             let (side, event) = pair.next();
