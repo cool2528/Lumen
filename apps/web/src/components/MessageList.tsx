@@ -565,7 +565,7 @@ function FileCard({
           </div>
         )}
 
-        {status === 'failed' && mine && transfer?.retryable !== false && (
+        {status === 'failed' && mine && transfer?.retryable !== false && !transfer?.directOnly && (
           <div className="filecard-live">
             {fallback.managed && <button className="link-btn free-turn" onClick={() => fallback.managed?.(file.id)}>
               免费 TURN 中继

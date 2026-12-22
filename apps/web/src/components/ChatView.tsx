@@ -639,6 +639,21 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
         />
       )}
 
+      {lumen.pair && (
+        <div className="sheet-mask pair-mask" key={lumen.pair.session}>
+          <section className="sheet" role="dialog" aria-modal="true" aria-label="核对安全码">
+            <h2>核对安全码</h2>
+            <p className="sheet-sub">与 {others.find(p => p.id === lumen.pair.peer)?.name || '对方'} 建立 NativeP2P QUIC 直连</p>
+            <div className="pair-sas" dir="ltr">{lumen.pair.sas}</div>
+            <p className="sheet-sub">请当面或通过电话核对两端的六位数字。两端都确认后才会传输文件。数字不同或不认识对方时，请拒绝。</p>
+            <div className="sheet-actions">
+              <button className="btn ghost" autoFocus onClick={() => lumen.confirmPair(lumen.pair.session, false)}>拒绝</button>
+              <button className="btn primary" onClick={() => lumen.confirmPair(lumen.pair.session, true)}>安全码一致</button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {dragOver && (
         <div className="drop-mask">
           <div className="drop-inner">

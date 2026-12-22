@@ -3,8 +3,56 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
+import { Delivery } from '../apps/web/src/lib/delivery.ts';
+import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
 import { turnServer } from '../apps/web/src/lib/turn.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
+
+test('混合房间固定原收件人，重试只补发未确认成员，空文件也要等确认', () => {
+  const delivery = new Delivery();
+  const a = { id: 'desktop' }, b = { id: 'browser' }, late = { id: 'new' };
+  assert.deepEqual(delivery.pending([]), []);
+  assert.deepEqual(delivery.pending([a, b]), [a, b]);
+  delivery.routes.set(a.id, 'quic');
+  delivery.routes.set(b.id, 'rtc');
+  assert.equal(delivery.directOnly, true);
+  assert.deepEqual(delivery.update(a.id, 0, 0), { progress: 0.5, complete: false });
+  assert.equal(delivery.directOnly, false);
+  assert.equal(delivery.pending([a, late]), null);
+  assert.deepEqual(delivery.pending([late, b]), [b]);
+  assert.deepEqual(delivery.update(b.id, 0, 0), { progress: 1, complete: true });
+  assert.deepEqual(delivery.pending([a, b, late]), []);
+});
+
+test('原生 WebRTC 接收方就绪后固定协议，聚合进度只计算每人最新确认', () => {
+  const delivery = new Delivery();
+  delivery.pending([{ id: 'a' }, { id: 'b' }]);
+  delivery.routes.set('a', 'rtc');
+  assert.equal(delivery.directOnly, false);
+  delivery.update('a', 0, 100);
+  assert.equal(delivery.directOnly, true);
+  delivery.update('b', 100, 100);
+  assert.deepEqual(delivery.update('a', 50, 100), { progress: 0.75, complete: false });
+  assert.deepEqual(delivery.update('a', 80, 100), { progress: 0.9, complete: false });
+  assert.equal(delivery.update('a', 100, 100).complete, true);
+  assert.equal(delivery.directOnly, false);
+});
+
+test('原生多路发送共享一次暂存，取消后停止写入并丢弃半成品', async t => {
+  const previous = globalThis.window;
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  const file = new File([new Uint8Array(3 * 1024 * 1024)], 'clip.bin');
+  const calls = [];
+  globalThis.window = { lumenDesktop: {
+    receiveStart: async () => { calls.push('start'); return { token: 'writing' }; },
+    receiveWrite: async () => { calls.push('write'); releaseSource(file); },
+    receiveDiscard: async token => { calls.push('discard-' + token); },
+    transport: {},
+  } };
+  const results = await Promise.allSettled([nativeToken(file), nativeToken(file)]);
+  for (const result of results) assert.equal(result.reason.name, 'AbortError');
+  assert.deepEqual(calls, ['start', 'write', 'discard-writing']);
+});
 
 test('免费 TURN 只使用项目 API，按需签发并过滤返回字段与上游错误', async t => {
   const env = { RSTREAM_PROJECT_ID: 'project', RSTREAM_API_TOKEN: 'test-only' };

@@ -3,7 +3,7 @@
  *
  * 传输策略（按优先级）：
  *   1. 图片 ≤ 512 KB      → base64 内嵌，一条消息直达，零握手
- *   2. 房间里有在线对端   → WebRTC DataChannel 点对点，局域网可跑满带宽
+ *   2. 房间里有在线对端   → 按成员协商 NativeP2P QUIC 或 WebRTC DataChannel
  *   3. 直连失败后手动选 TURN、实时转发或小文件暂存
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -23,7 +23,10 @@ import {
 } from '@lumen/shared';
 import { detectPlatform, fileUrl, IS_DESKTOP_APP, wsUrl } from './env';
 import { diagnostic, failureKind } from './diagnostics';
-import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type LinkDetailInfo, type SignalData, type StreamMode } from './rtc';
+import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type LinkDetailInfo, type RtcHooks, type SignalData, type StreamMode } from './rtc';
+import { NativeTransport, desktopEngineEnabled, type PairRequest } from './nativeTransport';
+import { releaseSource, smallWebFile, type SendFile } from './fileSource';
+import { Delivery, type Route } from './delivery';
 import { downloadFile, uploadFile } from './relay';
 import { beep, getPeerId, notify, pushRoom } from './session';
 
@@ -40,6 +43,7 @@ export type TransferState = {
   blobUrl?: string;
   diskToken?: string;
   retryable?: boolean;
+  directOnly?: boolean;
   retryingDirect?: boolean;
   managedTurn?: boolean;
   requestingTurn?: boolean;
@@ -91,8 +95,11 @@ export function useLumen() {
   const [tailnet, setTailnet] = useState(false);
   const [locked, setLocked] = useState(false);
   const [nativeSignal, setNativeSignal] = useState<{ from: string; kind: 'native-offer' | 'native-answer'; code: string; ts: number } | null>(null);
+  const [pairs, setPairs] = useState<PairRequest[]>([]);
+  const [nativeEnabled, setNativeEnabled] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const nativeRef = useRef<NativeTransport | null>(null);
   const rtcRef = useRef<RtcManager | null>(null);
   const meRef = useRef<Peer | null>(null);
   const peersRef = useRef<Peer[]>([]);
@@ -108,14 +115,22 @@ export function useLumen() {
   const lastTypingSent = useRef(0);
   /** 发送中的原始 File，用于失败后重试。 */
   const cancelledIds = useRef<Set<string>>(new Set());
-  const pendingFiles = useRef<Map<string, File>>(new Map());
-  const announcedFiles = useRef<Set<string>>(new Set());
+  const pendingFiles = useRef(new Map<string, SendFile>());
+  const deliveries = useRef(new Map<string, Delivery>());
+  const incomingMeta = useRef(new Map<string, { peer: string; meta: IncomingMeta }>());
   const activeUploads = useRef<Map<string, AbortController>>(new Map());
   const turnRequests = useRef(new Map<string, { requestId: string; finish: (result: TurnResult) => void }>());
   const generation = useRef(0);
   const blobUrls = useRef<Set<string>>(new Set());
   const diskTokens = useRef<Set<string>>(new Set());
   const diskTokenById = useRef<Map<string, string>>(new Map());
+
+  const releaseFile = useCallback((id: string) => {
+    const file = pendingFiles.current.get(id);
+    if (file) releaseSource(file);
+    pendingFiles.current.delete(id);
+    deliveries.current.delete(id);
+  }, []);
 
   useEffect(() => {
     if (!IS_DESKTOP_APP || !window.lumenDesktop?.onDownloadProgress) return;
@@ -258,10 +273,11 @@ export function useLumen() {
     (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => {
       const url = result.blob ? URL.createObjectURL(result.blob) : undefined;
       if (url) blobUrls.current.add(url);
+      if (result.diskToken) diskTokens.current.add(result.diskToken);
       patchTransfer(meta.id, { progress: 1, status: 'done', blobUrl: url, diskToken: result.diskToken });
       beep('in');
-      notify(`收到文件：${meta.name}`, '接收完成 · 点击查看');
-      void from;
+      const info = incomingMeta.current.get(meta.id);
+      notify(`收到文件：${info?.peer === from ? info.meta.name : meta.name}`, '接收完成 · 点击查看');
     },
     [patchTransfer],
   );
@@ -286,11 +302,17 @@ export function useLumen() {
     activeUploads.current.get(fileId)?.abort();
     rtcRef.current?.cancelFile(fileId);
     rtcRef.current?.cancelIncoming(fileId);
-    pendingFiles.current.delete(fileId);
+    nativeRef.current?.cancel(fileId, true);
+    releaseFile(fileId);
     patchTransfer(fileId, { status: 'failed', error: '已取消', retryable: false, cancelled: true });
-  }, [patchTransfer]);
+  }, [patchTransfer, releaseFile]);
 
   /* ───────────── WebSocket 生命周期 ───────────── */
+
+  const connectPeer = useCallback((peerId: string) => {
+    if (nativeRef.current?.rtc) nativeRef.current.connect(peerId);
+    else rtcRef.current?.connectPeer(peerId);
+  }, []);
 
   const bindSocket = useCallback(
     (ws: WebSocket, peer: Peer, roomCode: string) => {
@@ -334,11 +356,12 @@ export function useLumen() {
               meRef.current = msg.you;
               setMe(msg.you);
               rtcRef.current?.setMyId(msg.you.id);
+              nativeRef.current?.setMyId(msg.you.id);
             }
             peersRef.current = msg.peers || [];
             setPeers(msg.peers || []);
             for (const p of msg.peers || []) {
-              if (!tailnetRef.current && p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
+              if (!tailnetRef.current && p.id !== meRef.current?.id) connectPeer(p.id);
             }
             const history = msg.history || [];
             for (const record of history) msgIdsRef.current.add(record.id);
@@ -373,16 +396,15 @@ export function useLumen() {
             const livePeers = new Set(incoming.filter((p) => p.liveFiles).map((p) => p.id));
             for (const old of peersRef.current) {
               if (!livePeers.has(old.id)) rtcRef.current?.closeLivePeer(old.id, '接收方已离开房间，请重试');
+              if (!incoming.some(p => p.id === old.id)) {
+                rtcRef.current?.destroy(old.id);
+                nativeRef.current?.destroy(old.id);
+              }
             }
             peersRef.current = msg.peers || [];
             setPeers(msg.peers || []);
             for (const p of msg.peers || []) {
-              if (!tailnetRef.current && p.id !== meRef.current?.id) rtcRef.current?.connectPeer(p.id);
-            }
-            // 对端离线时主动回收链路
-            const alive = new Set((msg.peers || []).map((p) => p.id));
-            for (const id of Object.keys(linksRef.current)) {
-              if (!alive.has(id)) rtcRef.current?.destroy(id);
+              if (!tailnetRef.current && p.id !== meRef.current?.id) connectPeer(p.id);
             }
             break;
           }
@@ -395,6 +417,7 @@ export function useLumen() {
 
             if (record.kind === 'file' && record.file) {
               if ((record.file.mode === 'p2p' || record.file.mode === 'live' || record.file.mode === 'turn') && !mine) {
+                incomingMeta.current.set(record.file.id, { peer: record.from, meta: record.file });
                 const incoming: TransferState = {
                   id: record.file.id,
                   name: record.file.name,
@@ -407,7 +430,12 @@ export function useLumen() {
                   mode: record.file.mode,
                   ts: record.ts,
                 };
-                setTransfers((prev) => prev[incoming.id] ? prev : { ...prev, [incoming.id]: incoming });
+                setTransfers(prev => {
+                  const existing = prev[incoming.id];
+                  if (existing && existing.peer !== record.from) return prev;
+                  return { ...prev, [incoming.id]: existing
+                    ? { ...existing, name: incoming.name, mime: incoming.mime } : incoming };
+                });
               } else if (record.file.mode === 'relay' && !mine) {
                 const incoming: TransferState = {
                   id: record.file.id,
@@ -440,8 +468,16 @@ export function useLumen() {
               setNativeSignal({ from: msg.from, kind: sig.kind, code: sig.code, ts: Date.now() });
               break;
             }
-            if (!tailnetRef.current && (sig?.kind !== 'turn' || peersRef.current.some(p => p.id === msg.from))) {
-              void rtcRef.current?.handleSignal(msg.from, msg.data as SignalData);
+            if (tailnetRef.current || !sig || msg.from === meRef.current?.id) break;
+            const sender = peersRef.current.find(p => p.id === msg.from);
+            if (!sender) break;
+            const native = nativeRef.current;
+            if (sig.kind === 'native-file') {
+              if (sender.nativeFiles === 1) native?.quicSignal(msg.from, sig);
+            } else if (sig.kind === 'turn' || !native?.rtc) {
+              void rtcRef.current?.handleSignal(msg.from, sig);
+            } else if (sig.kind !== 'native-offer' && sig.kind !== 'native-answer') {
+              native.rtcSignal(msg.from, sig);
             }
             break;
           }
@@ -529,13 +565,8 @@ export function useLumen() {
       ws.onerror = () => { if (wsRef.current === ws) diagnostic('socket.error'); };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [addTransfer, patchTransfer, pushMessage, sendRaw],
+    [addTransfer, connectPeer, patchTransfer, pushMessage, sendRaw],
   );
-
-  const linksRef = useRef<Record<string, LinkState>>({});
-  useEffect(() => {
-    linksRef.current = links;
-  }, [links]);
 
   const reconnectTickTimer = useRef<number | null>(null);
   const scheduleReconnect = useCallback((peer: Peer, roomCode: string) => {
@@ -626,7 +657,11 @@ export function useLumen() {
 
       rtcRef.current?.destroyAll();
       rtcRef.current?.dispose();
-      rtcRef.current = new RtcManager(id, {
+      nativeRef.current?.dispose();
+      nativeRef.current = null;
+      setPairs([]);
+      setNativeEnabled(false);
+      const hooks: RtcHooks = {
         sendSignal: (to, data) => sendRaw({ t: 'signal', to, data }),
         onIncomingStart: handleIncomingStart,
         onIncomingProgress: handleIncomingProgress,
@@ -641,6 +676,13 @@ export function useLumen() {
           });
         },
         onLinkState: (peerId, state) => {
+          if (state !== 'open' && nativeRef.current?.isOpen(peerId, 'quic')) return;
+          if (state === 'closed' && !nativeRef.current?.rtc && rtcRef.current?.isOpen(peerId)) {
+            // A lazy QUIC attempt ended while the WebView channel stayed open.
+            setLinks(prev => ({ ...prev, [peerId]: 'open' }));
+            setLinkDetails(prev => ({ ...prev, [peerId]: { engine: 'webrtc' } }));
+            return;
+          }
           setLinks((prev) => ({ ...prev, [peerId]: state }));
           if (state === 'closed') {
             setLinkDetails((prev) => {
@@ -652,13 +694,45 @@ export function useLumen() {
           }
         },
         onLinkDetail: (peerId, detail) => {
+          if (detail.engine !== 'native-quic' && nativeRef.current?.isOpen(peerId, 'quic')) return;
           setLinkDetails((prev) => ({ ...prev, [peerId]: detail }));
         },
-      });
+      };
+      rtcRef.current = new RtcManager(id, hooks);
 
-      openSocket(peer, roomCode);
+      if (!desktopEngineEnabled()) return openSocket(peer, roomCode);
+      const native = new NativeTransport(id, {
+        ...hooks,
+        onPair: pair => setPairs(previous => {
+          const others = previous.filter(p => p.session !== pair.session);
+          return pair.sas ? [...others, pair] : others;
+        }),
+        onNativeStart: (from, meta, offset) => {
+          const card = incomingMeta.current.get(meta.id);
+          const display = card?.peer === from ? card.meta : meta;
+          addTransfer({
+            id: meta.id, peer: from, name: display.name, mime: display.mime, size: meta.size,
+            status: 'active', dir: 'in', mode: 'p2p', ts: Date.now(),
+            progress: meta.size ? offset / meta.size : 0,
+          });
+        },
+      });
+      nativeRef.current = native;
+      // Publish capabilities only after the IPC listener and native host are ready.
+      void native.init().then(() => {
+        if (nativeRef.current !== native) return;
+        if (native.quic) peer.nativeFiles = 1;
+        setNativeEnabled(true);
+        openSocket(peer, roomCode);
+      }).catch(() => {
+        if (nativeRef.current !== native) return;
+        diagnostic('native.unavailable', { stage: 'init' });
+        native.dispose();
+        nativeRef.current = null;
+        openSocket(peer, roomCode);
+      });
     },
-    [handleIncomingDone, handleIncomingError, handleIncomingProgress, handleIncomingStart, openSocket, sendRaw],
+    [addTransfer, handleIncomingDone, handleIncomingError, handleIncomingProgress, handleIncomingStart, openSocket, sendRaw],
   );
 
   const disconnect = useCallback(() => {
@@ -676,14 +750,20 @@ export function useLumen() {
     rtcRef.current?.destroyAll();
     rtcRef.current?.dispose();
     rtcRef.current = null;
+    nativeRef.current?.dispose();
+    nativeRef.current = null;
+    setNativeEnabled(false);
+    setPairs([]);
     cancelledIds.current.clear();
     for (const url of blobUrls.current) URL.revokeObjectURL(url);
     blobUrls.current.clear();
     for (const token of diskTokens.current) void window.lumenDesktop?.receiveDiscard(token).catch(() => {});
     diskTokens.current.clear();
     diskTokenById.current.clear();
+    pendingFiles.current.forEach(releaseSource);
     pendingFiles.current.clear();
-    announcedFiles.current.clear();
+    incomingMeta.current.clear();
+    deliveries.current.clear();
     setStatus('idle');
     setPeers([]);
     setLinks({});
@@ -713,7 +793,7 @@ export function useLumen() {
 
   /** 默认内嵌或直连，其他方式只由用户主动选择。 */
   const sendOneFile = useCallback(
-    async (file: File, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p', server?: RTCIceServer | 'managed') => {
+    async (file: SendFile, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p', server?: RTCIceServer | 'managed') => {
       const mode = tailnetRef.current ? 'live' : requestedMode;
       const currentGeneration = generation.current;
       if (!Number.isSafeInteger(file.size) || file.size < 0) {
@@ -725,13 +805,22 @@ export function useLumen() {
       cancelledIds.current.delete(fileId);
       const mime = file.type || 'application/octet-stream';
       pendingFiles.current.set(fileId, file);
+      const delivery = deliveries.current.get(fileId) ?? new Delivery();
+      deliveries.current.set(fileId, delivery);
+      if (mode !== 'p2p' && delivery.directOnly) {
+        patchTransfer(fileId, { error: '文件已开始直连传输，请通过原通道重试', directOnly: true });
+        return;
+      }
+      const attempt = ++delivery.attempt;
+      const active = () => currentGeneration === generation.current && !cancelledIds.current.has(fileId)
+        && delivery.attempt === attempt && deliveries.current.get(fileId) === delivery;
       diagnostic('transfer.request', { transfer: fileId, direction: 'out', mode, retry: Boolean(retryId), bytes: file.size });
 
       /* 1. 小图片内嵌 */
       if (mode === 'p2p' && file.size <= INLINE_LIMIT && isImageMime(mime)) {
         try {
-          const dataUrl = await toDataUrl(file);
-          if (generation.current !== currentGeneration) return;
+          const dataUrl = await toDataUrl(await smallWebFile(file));
+          if (!active()) return;
           sendRaw({
             t: 'chat',
             kind: 'image',
@@ -742,7 +831,7 @@ export function useLumen() {
             id: fileId, name: file.name, size: file.size, mime,
             dir: 'out', progress: 1, status: 'done', mode: 'inline', ts: Date.now(),
           });
-          pendingFiles.current.delete(fileId);
+          releaseFile(fileId);
           diagnostic('transfer.route', { transfer: fileId, mode: 'inline' });
           return;
         } catch {
@@ -751,17 +840,23 @@ export function useLumen() {
       }
 
       /* 缩略图：图片/视频在发送前生成小图随消息发出，接收端卡片立刻有预览（协议 thumb 字段） */
-      const thumb = (isImageMime(mime) || mime.startsWith('video/'))
+      const thumb = !('token' in file) && (isImageMime(mime) || mime.startsWith('video/'))
         ? await makeThumbnail(file).catch(() => undefined)
         : undefined;
       /* 2. Tailnet 房间直接使用私有连接。普通房间优先尝试 WebRTC。 */
-      if (generation.current !== currentGeneration || cancelledIds.current.has(fileId) || turnRequests.current.has(fileId)) return;
+      if (!active() || turnRequests.current.has(fileId)) return;
       addTransfer({
         id: fileId, name: file.name, size: file.size, mime,
         dir: 'out', progress: 0, status: 'pending', mode, ts: Date.now(),
         managedTurn: server === 'managed', requestingTurn: server === 'managed',
       });
-      const targets = peersRef.current.filter((p) => p.id !== meRef.current?.id);
+      const targets = delivery.pending(peersRef.current.filter(p => p.id !== meRef.current?.id));
+      if (!targets) {
+        patchTransfer(fileId, { status: 'failed', error: '原接收方已离线，请等对方重新入房后重试', directOnly: delivery.directOnly });
+        return;
+      }
+      const native = nativeRef.current;
+      const routes = new Map<string, Route>();
       let reachable: string[] = [];
       if (mode === 'live') {
         const socket = wsRef.current;
@@ -806,94 +901,116 @@ export function useLumen() {
         const results = await Promise.all(targets.map(p => rtc.waitTurnOpen(p.id, fileId, iceServer)));
         if (generation.current !== currentGeneration || cancelledIds.current.has(fileId)) return;
         reachable = targets.filter((_, i) => results[i]).map(p => p.id);
-      } else if (mode === 'p2p' && rtcSupported && rtcRef.current && targets.length > 0) {
+      } else if (mode === 'p2p' && rtcRef.current && targets.length > 0) {
         const rtc = rtcRef.current;
-        if (retryId) {
-          for (const peer of targets) {
-            if (!rtc.isOpen(peer.id)) rtc.restart(peer.id);
+        const selfCapable = native?.quic && peersRef.current.some(p => p.id === meRef.current?.id && p.nativeFiles === 1);
+        const results = await Promise.all(targets.map(async p => {
+          const previous = delivery.routes.get(p.id);
+          if (previous === 'quic' && (!selfCapable || p.nativeFiles !== 1)) return 'denied';
+          if (selfCapable && p.nativeFiles === 1 && (!previous || previous === 'quic')) {
+            const result = await native!.waitQuic(p.id, fileId);
+            if (!active()) return 'unavailable';
+            if (result === 'open') {
+              routes.set(p.id, 'quic');
+              delivery.routes.set(p.id, 'quic');
+              return 'open';
+            }
+            if (result === 'denied' || previous === 'quic') {
+              delivery.routes.set(p.id, 'quic');
+              native!.cancel(fileId, false);
+              return 'denied';
+            }
           }
-        }
-        const results = await Promise.all(targets.map(async (p) => {
-          if (rtc.isOpen(p.id) || await rtc.waitOpen(p.id, P2P_WAIT, fileId)) return true;
-          if (retryId || generation.current !== currentGeneration || cancelledIds.current.has(fileId) ||
-              !peersRef.current.some(peer => peer.id === p.id) || wsRef.current?.readyState !== WebSocket.OPEN) return false;
+          const direct = native?.rtc ? native : null;
+          routes.set(p.id, direct ? 'rtc' : 'webview');
+          if (direct) {
+            if (await direct.waitRtc(p.id, P2P_WAIT, !!retryId)) return 'open';
+          } else {
+            if (!rtcSupported) return 'unavailable';
+            if (retryId && !rtc.isOpen(p.id)) rtc.restart(p.id);
+            if (rtc.isOpen(p.id) || await rtc.waitOpen(p.id, P2P_WAIT, fileId)) return 'open';
+          }
+          if (retryId || !active() || !peersRef.current.some(peer => peer.id === p.id)
+            || wsRef.current?.readyState !== WebSocket.OPEN) return 'unavailable';
           diagnostic('rtc.auto-retry', { transfer: fileId, peer: p.id, retry: 1 });
           patchTransfer(fileId, { retryingDirect: true });
-          return rtc.retryOpen(p.id, fileId);
+          const ready = direct ? await direct.waitRtc(p.id, 8000, true) : await rtc.retryOpen(p.id, fileId);
+          return ready ? 'open' : 'unavailable';
         }));
-        if (generation.current !== currentGeneration || cancelledIds.current.has(fileId)) return;
-        reachable = targets.filter((_, i) => results[i]).map((p) => p.id);
+        if (!active()) return;
+        if (results.includes('denied')) {
+          patchTransfer(fileId, { status: 'failed', directOnly: true,
+            error: 'NativeP2P 安全配对未完成，已停止发送。请重新核对安全码后重试' });
+          return;
+        }
+        reachable = targets.filter((_, i) => results[i] === 'open').map(p => p.id);
       }
-      const currentTargets = peersRef.current.filter((p) => p.id !== meRef.current?.id);
-      const currentIds = new Set(currentTargets.map((p) => p.id));
-      reachable = reachable.filter((id) => currentIds.has(id));
-
-      if (mode !== 'relay' && currentTargets.length > 0 && reachable.length === currentTargets.length) {
-        diagnostic('transfer.route', { transfer: fileId, mode, peers: currentTargets.length, reachable: reachable.length });
-        if (!announcedFiles.current.has(fileId)) {
+      if (!active()) return;
+      const currentIds = new Set(peersRef.current.filter(p => p.id !== meRef.current?.id).map(p => p.id));
+      reachable = reachable.filter(id => currentIds.has(id));
+      if (mode !== 'relay' && targets.length > 0 && reachable.length === targets.length) {
+        diagnostic('transfer.route', { transfer: fileId, mode, peers: targets.length, reachable: reachable.length });
+        if (!delivery.announced) {
           const sent = sendRaw({
-            t: 'chat',
-            kind: 'file',
-            text: '',
+            t: 'chat', kind: 'file', text: '',
             file: { id: fileId, name: file.name, size: file.size, mime, mode, thumb },
           });
           if (!sent) {
             if (mode === 'turn') rtcRef.current?.closeTurn(fileId);
             diagnostic('transfer.failed', { transfer: fileId, mode, stage: 'announce', reason: 'socket-closed' });
-            patchTransfer(fileId, { status: 'failed', error: '房间连接已断开，请重试' });
+            patchTransfer(fileId, { status: 'failed', error: '房间连接已断开，请重试', directOnly: delivery.directOnly });
             return;
           }
-          announcedFiles.current.add(fileId);
+          delivery.announced = true;
         }
         patchTransfer(fileId, { progress: 0, status: 'active', mode });
-        const sentByPeer = new Map(reachable.map((id) => [id, 0]));
-        const completed = new Set<string>();
-        let failed = false;
+        const remaining = new Set(reachable);
+        let failure = '';
         let lastUpdate = 0;
+        const settle = (peer: string, error?: string) => {
+          remaining.delete(peer);
+          if (error) failure ||= error;
+          if (remaining.size) return;
+          if (mode === 'turn') rtcRef.current?.closeTurn(fileId);
+          if (failure) {
+            patchTransfer(fileId, { status: 'failed', error: failure, directOnly: delivery.directOnly });
+          } else {
+            patchTransfer(fileId, { status: 'done', progress: 1 });
+            releaseFile(fileId);
+            beep('out');
+          }
+        };
 
         for (const peerId of reachable) {
-          if (failed) break;
-          rtcRef.current?.enqueue(peerId, mode, fileId, file, (sent, total) => {
-            if (failed || cancelledIds.current.has(fileId)) return;
-            sentByPeer.set(peerId, sent);
-            if (sent >= total) completed.add(peerId);
-            const finished = completed.size === reachable.length;
+          const route = routes.get(peerId) ?? (mode === 'turn' ? 'turn' : 'live');
+          delivery.routes.set(peerId, route);
+          const progress = (sent: number, total: number) => {
+            if (!active() || !remaining.has(peerId)) return;
+            const update = delivery.update(peerId, sent, total);
             const now = Date.now();
-            if (finished || now - lastUpdate >= 100) {
-              const sum = [...sentByPeer.values()].reduce((a, b) => a + b, 0);
-              patchTransfer(fileId, {
-                progress: total ? sum / (total * reachable.length) : completed.size / reachable.length,
-                status: finished ? 'done' : 'active',
-              });
+            if (update.complete || now - lastUpdate >= 100) {
+              patchTransfer(fileId, { progress: update.progress });
               lastUpdate = now;
             }
-            if (finished) {
-              pendingFiles.current.delete(fileId);
-              if (mode === 'turn') rtcRef.current?.closeTurn(fileId);
-              beep('out');
-            }
-          }, (reason) => {
-            if (failed) return;
-            failed = true;
-            rtcRef.current?.cancelFile(fileId);
-            if (cancelledIds.current.has(fileId)) {
-              patchTransfer(fileId, { status: 'failed', error: '已取消', retryable: false, cancelled: true });
-            } else {
-              patchTransfer(fileId, { status: 'failed', error: reason });
-            }
-          });
+            if (sent === total) settle(peerId);
+          };
+          const error = (reason: string) => {
+            if (active() && remaining.has(peerId)) settle(peerId, reason);
+          };
+          if (route === 'rtc' || route === 'quic') native!.enqueue(peerId, route, fileId, file, progress, error);
+          else rtcRef.current?.enqueue(peerId, mode, fileId, file, progress, error);
         }
         return;
       }
 
-      if (mode !== 'relay' || file.size > MAX_STORAGE_RELAY || announcedFiles.current.has(fileId)) {
+      if (mode !== 'relay' || file.size > MAX_STORAGE_RELAY || delivery.announced) {
         if (mode === 'turn') rtcRef.current?.closeTurn(fileId);
-        diagnostic('transfer.unavailable', { transfer: fileId, mode, stage: 'connect', peers: currentTargets.length, reachable: reachable.length });
+        diagnostic('transfer.unavailable', { transfer: fileId, mode, stage: 'connect', peers: targets.length, reachable: reachable.length });
         patchTransfer(fileId, {
-          status: 'failed',
+          status: 'failed', directOnly: delivery.directOnly,
           error: mode === 'live' ? '房间中缺少可接收的成员，请重试'
             : mode === 'relay' ? '此文件无法使用暂存，请选择其他传输方式'
-            : currentTargets.length === 0 ? '没有接收方在线，文件未上传云端'
+            : targets.length === 0 ? '没有接收方在线，文件未上传云端'
             : mode === 'turn' ? 'TURN 中继未建立，请检查服务器、凭据和双方版本'
             : '与接收方的直连未建立，文件未上传云端',
         });
@@ -909,7 +1026,7 @@ export function useLumen() {
       const controller = new AbortController();
       activeUploads.current.set(fileId, controller);
       try {
-        const res = await uploadFile(file, (sent, total) => {
+        const res = await uploadFile(await smallWebFile(file), (sent, total) => {
           if (generation.current !== currentGeneration || cancelledIds.current.has(fileId)) return;
           patchTransfer(fileId, { progress: total ? sent / total : 0, status: 'active' });
         }, controller.signal);
@@ -930,7 +1047,7 @@ export function useLumen() {
         })) throw new Error('文件上传完成，但房间连接已断开，请重试');
         patchTransfer(fileId, { progress: 1, status: 'done' });
         diagnostic('transfer.complete', { transfer: fileId, direction: 'out', mode: 'relay', bytes: file.size });
-        pendingFiles.current.delete(fileId);
+        releaseFile(fileId);
       } catch (err: any) {
         if (generation.current !== currentGeneration) return;
         if (cancelledIds.current.has(fileId)) {
@@ -944,11 +1061,11 @@ export function useLumen() {
         if (activeUploads.current.get(fileId) === controller) activeUploads.current.delete(fileId);
       }
     },
-    [addTransfer, patchTransfer, sendRaw],
+    [addTransfer, patchTransfer, releaseFile, sendRaw],
   );
 
   const sendFiles = useCallback(
-    async (files: FileList | File[]) => {
+    async (files: FileList | SendFile[]) => {
       const list = Array.from(files).filter((f) => f && f.size >= 0);
       const currentGeneration = generation.current;
       // 最多 3 并发：多文件不再逐个串行等待（内嵌小图本身很快，大文件受益明显）
@@ -1028,6 +1145,10 @@ export function useLumen() {
       wsRef.current?.close();
       rtcRef.current?.dispose();
       rtcRef.current?.destroyAll();
+      pendingFiles.current.forEach(releaseSource);
+      pendingFiles.current.clear();
+      nativeRef.current?.dispose();
+      nativeRef.current = null;
       for (const url of blobUrls.current) URL.revokeObjectURL(url);
       blobUrls.current.clear();
       for (const token of diskTokens.current) void window.lumenDesktop?.receiveDiscard(token).catch(() => {});
@@ -1038,6 +1159,9 @@ export function useLumen() {
 
   return {
     status,
+    nativeEnabled,
+    pair: pairs[0],
+    confirmPair: (session: string, accept: boolean) => nativeRef.current?.confirm(session, accept),
     room,
     me,
     peers,
