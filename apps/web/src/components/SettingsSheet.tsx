@@ -263,6 +263,17 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
           {DESKTOP_CONNECTION?.nativeTransport && (
             <section className="set-section">
               <h3>桌面直连 · 试用</h3>
+              <div className="engine-presets" role="group" aria-label="直连协议预设">
+                <button type="button" aria-pressed={s.nativeRtc && s.nativeQuic}
+                  onClick={() => { s.setNativeRtc(true); s.setNativeQuic(true); }}>自动选择</button>
+                <button type="button" aria-pressed={!s.nativeRtc && !s.nativeQuic}
+                  onClick={() => { s.setNativeRtc(false); s.setNativeQuic(false); }}>系统 WebView</button>
+              </div>
+              <p className="field-hint">{s.nativeRtc && s.nativeQuic
+                ? '按收件人自动选择。支持 QUIC 的桌面优先配对，网页和旧客户端使用原生 WebRTC。配对被拒绝时停止发送。'
+                : s.nativeRtc || s.nativeQuic ? '当前使用下方的自定义组合。' : '使用系统自带的 WebRTC 传输文件。'}</p>
+              {!s.nativeRtc && typeof RTCPeerConnection === 'undefined' &&
+                <p className="field-hint">当前系统没有 WebRTC，请选择自动模式或开启原生 WebRTC 与网页互传。</p>}
               <label className="set-switch-row">
                 <span>原生 WebRTC<small>与网页和旧客户端互传，文件在桌面端分块读写。</small></span>
                 <span className="switch">
@@ -275,7 +286,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                   <input type="checkbox" checked={s.nativeQuic} onChange={e => s.setNativeQuic(e.target.checked)} />
                 </span>
               </label>
-              <p className="field-hint">仅在普通房间生效。关闭后重新入房即可恢复原有传输方式。</p>
+              <p className="field-hint">仅在普通房间生效。保存后重新入房，TURN 和实时转发仍需手动选择。</p>
             </section>
           )}
 
