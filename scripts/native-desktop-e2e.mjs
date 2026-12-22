@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, createReadStream } from 'node:fs';
 import { mkdtemp, mkdir, readdir, rm, writeFile, open } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { root, launchBrowser, startRoom } from './native-room.mjs';
@@ -20,6 +20,8 @@ const errors = [];
 const hosts = [];
 const room = 'P2P123';
 const large = process.argv.includes('--large');
+const testTurn = process.argv.includes('--turn');
+const turnOnly = process.argv.includes('--turn-only');
 
 async function digest(file) {
   const hash = createHash('sha256');
@@ -88,7 +90,7 @@ async function desktop(page, folder, sources) {
   };
   hosts.push(host);
   await page.exposeFunction('nativeCommand', action => {
-    if (action.op === 'open') engines.set(action.session, action.engine);
+    if (action.op === 'open') engines.set(action.session, action.turn ? 'turn' : action.engine);
     if (action.op === 'send' && engines.get(action.session) === 'quic' && failQuicSend) {
       failQuicSend = false;
       throw new Error('injected disconnect before file send');
@@ -113,18 +115,27 @@ async function join(browser, url, id, sources, options = {}) {
     localStorage.setItem('lumen.peerId', id);
     const BrowserRtc = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends BrowserRtc {
-      constructor(config) { super({ ...config, iceServers: [] }); }
+      constructor(config) { super({ ...config, iceServers: config.iceTransportPolicy === 'relay' ? config.iceServers : [] }); }
     };
+    if (options.noRtc) window.RTCPeerConnection = undefined;
     const send = WebSocket.prototype.send;
     window.announced = [];
     window.wire = [];
     window.liveFrames = 0;
+    window.turnScopes = [];
     WebSocket.prototype.send = function (data) {
       if (typeof data !== 'string') window.liveFrames++;
       else {
         const msg = JSON.parse(data);
         if (msg.t === 'chat' && msg.file) window.announced.push(msg.file);
         if (msg.t === 'signal') window.wire.push(msg.data.kind);
+        if (options.dropDirect && msg.t === 'signal' && msg.data.kind === 'ice') return;
+        if (msg.t === 'signal' && msg.data.kind === 'turn' && /"credential"|"username"|"urls"/.test(data)) window.leakedTurn = true;
+        if (msg.t === 'signal' && msg.data.kind === 'turn' && msg.data.data?.kind === 'ice') {
+          const fields = msg.data.data.candidate.candidate.split(/\s+/);
+          const addr = fields[4] || '';
+          window.turnScopes.push([fields[7],addr.endsWith('.local') ? 'mdns' : addr.startsWith('127.') ? 'loopback' : 'interface']);
+        }
         if (window.dropQuicRequest && msg.t === 'signal' && msg.data.kind === 'native-file' && msg.data.op === 'request') {
           window.dropQuicRequest = false;
           return;
@@ -149,7 +160,7 @@ async function join(browser, url, id, sources, options = {}) {
       },
     };
   }, { url, id, files: native?.files, options });
-  await page.goto(url + '/?room=' + room);
+  await page.goto(url + '/?room=' + (options.room || room));
   await page.fill('input[placeholder*="MacBook"]', id);
   await page.click('button[type="submit"]');
   await page.waitForSelector('.composer-input');
@@ -191,6 +202,62 @@ async function verifyBrowser(page, source) {
   assert.equal(await digest(await download.path()),await digest(source));
 }
 
+async function checkTurn(browser, url) {
+  const iceServer = process.env.NATIVEP2P_ICE_SERVER || path.join(root,
+    '../native-p2p/build-desktop/bin/p2p_ice_server' + (process.platform === 'win32' ? '.exe' : ''));
+  const password = randomBytes(18).toString('hex');
+  // Chromium may only advertise a local interface. The relay must be able
+  // to reach that interface. Never bind to a wildcard or a remote address.
+  const local = Object.values(networkInterfaces()).flat().filter(i => i.family === 'IPv4');
+  const lan = local.find(i => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address));
+  const bind = process.env.LUMEN_TEST_TURN_BIND || lan?.address || '127.0.0.1';
+  assert.ok(local.some(i => i.address === bind));
+  const relay = spawn(iceServer, ['--bind', bind, '--external', bind, '--port','0','--seconds','120'], {
+    env: { ...process.env, P2P_TURN_USER: 'test', P2P_TURN_PASS: password }, windowsHide: true,
+    stdio: ['ignore','pipe','inherit'],
+  });
+  try {
+    const [line] = await Promise.race([
+      once(createInterface({ input: relay.stdout }), 'line'),
+      once(relay, 'exit').then(() => { throw new Error('本地 TURN 服务启动失败'); }),
+    ]);
+    const { port } = JSON.parse(line);
+    const file = path.join(temp, 'turn-only.bin');
+    await writeFile(file, randomBytes(2 * 1024 * 1024 + 333));
+    const options = { room: 'TURN94', noRtc: true, dropDirect: true, nativeQuic: false };
+    process.env.LUMEN_TEST_BIND = bind;
+    const left = await join(browser, url, 'turnleft1', [file], options);
+    const right = await join(browser, url, 'turnright2', [], options);
+    const web = await join(browser, url, 'turnweb03', null, { room: options.room, dropDirect: true });
+    pages.push(left.page, right.page, web.page);
+    await left.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
+    await choose(left.page);
+    const failed = await fileCard(left.page, 'turn-only.bin', 'failed', 40000);
+    assert.equal(await left.page.evaluate(() => window.announced.length), 0);
+    await failed.getByText('使用 TURN 中继', { exact: true }).click();
+    const panel = left.page.getByRole('dialog', { name: '使用 TURN 中继' });
+    const inputs = panel.locator('input.input');
+    await inputs.nth(0).fill(`turn:${bind}:${port}?transport=udp`);
+    await inputs.nth(1).fill('test');
+    await inputs.nth(2).fill(password);
+    await panel.locator('button[type=submit]').click();
+    await Promise.all([left.page, right.page, web.page].map(page => fileCard(page, 'turn-only.bin')));
+    const [sent] = await left.page.evaluate(() => window.announced);
+    assert.equal(sent.mode, 'turn');
+    assert.deepEqual(left.host.sent.map(r => r.engine), ['turn','turn']);
+    await verifyNative(right.host, file, sent.id, 'turn');
+    await verifyBrowser(web.page, file);
+    const logs = await left.page.evaluate(() => window.nativeDiagnostics);
+    assert.equal(logs.filter(e => e.name === 'native.ice-stats' && e.candidateType === 'relay').length >= 2, true);
+    assert.ok(!JSON.stringify(logs).includes(password));
+    assert.ok(!await left.page.evaluate(() => window.leakedTurn));
+    console.log('✓ 直连候选不可达，禁用系统 RTC 后手选本地 TURN/UDP，原生与浏览器分别确认，凭据未进入信令或诊断');
+  } finally {
+    relay.kill();
+    if (relay.exitCode === null && relay.signalCode === null) await once(relay, 'exit');
+  }
+}
+
 const sources = ['reject.bin', '双协议.bin', 'retry.bin', 'limit.bin'].map(name => path.join(temp,name));
 await writeFile(sources[0], randomBytes(256));
 await writeFile(sources[1], randomBytes(3 * 1024 * 1024 + 57));
@@ -206,7 +273,7 @@ const data = path.join(temp, 'server');
 const { url, server } = await startRoom(data);
 const browser = await launchBrowser();
 const pages = [];
-try {
+async function checkDirect() {
   const a = await join(browser, url, 'aanative01', sources);
   const b = await join(browser, url, 'zznative02', [fallback]);
   const c = await join(browser, url, 'middleweb');
@@ -271,6 +338,11 @@ try {
     await verifyNative(b.host,sources[3],big.id,'quic');
     console.log('✓ 200 MiB + 1 字节的文件，浏览器拒绝，桌面端完成并核对一致');
   }
+}
+
+try {
+  if (!turnOnly) await checkDirect();
+  if (testTurn || turnOnly) await checkTurn(browser, url);
   for (const page of pages) {
     assert.equal(await page.evaluate(() => window.liveFrames),0);
     const diagnostics = await page.evaluate(() => window.nativeDiagnostics || []);
@@ -282,8 +354,10 @@ try {
     console.error(await page.evaluate(() => ({
       errors:[...document.querySelectorAll('.filecard-err, .toast')].map(e=>e.textContent),
       links:document.querySelector('.link-head')?.textContent,
+      turnScopes:window.turnScopes,
       wire:window.wire.slice(-10),
-      events:window.nativeDiagnostics?.slice(-12).map(e=>[e.name,e.engine,e.reason]),
+      events:window.nativeDiagnostics?.filter(e => e.route === 'turn').slice(-14)
+        .map(e => [e.name, e.peer, e.reason, e.candidateType, e.pairs, e.checks, e.responses, e.scope]),
     })).catch(()=>null));
   }
   throw err;

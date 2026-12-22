@@ -41,7 +41,7 @@ export default function TurnSheet({ file, initial, onClose, onSend }: Props) {
             <span className="field-label">TURN 地址</span>
             <input className="input" value={config.address} placeholder="turn:example.com:3478" required
               autoCapitalize="none" spellCheck={false} onChange={e => setConfig({ ...config, address: e.target.value })} />
-            <span className="field-hint">支持自建服务。只填主机和端口时，自动尝试 UDP 和 TCP。</span>
+            <span className="field-hint">支持自建服务。原生通道使用 TURN/UDP，TCP 和 TLS 地址需要系统 WebRTC 支持。</span>
           </label>
           <label className="field">
             <span className="field-label">TURN 用户名</span>

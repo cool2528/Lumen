@@ -80,7 +80,7 @@ def main():
         "-DOPENSSL_USE_STATIC_LIBS=ON", f"-DOPENSSL_ROOT_DIR={openssl}", *extra)
     targets = ["p2p_desktop_sdk", "p2p_peer"]
     if args.test:
-        targets += ["p2p_tests", "p2p_webrtc_tests", "p2p_webrtc_probe"]
+        targets += ["p2p_tests", "p2p_webrtc_tests", "p2p_webrtc_probe", "p2p_ice_server"]
     run("cmake", "--build", build, "--config", "Release", "--parallel", args.jobs, "--target", *targets)
     manifest = build / "nativep2p-Release.txt"
     for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -101,6 +101,7 @@ def main():
             output.write(f"NATIVEP2P_LINK_MANIFEST={manifest}\n")
             if args.test:
                 output.write(f"NATIVEP2P_WEBRTC_PROBE={build / 'bin' / ('p2p_webrtc_probe' + suffix)}\n")
+                output.write(f"NATIVEP2P_ICE_SERVER={build / 'bin' / ('p2p_ice_server' + suffix)}\n")
     if args.test:
         run("ctest", "--test-dir", build, "-C", "Release", "--output-on-failure")
         run("cargo", "test", "--locked", cwd=DESKTOP / "file-io")

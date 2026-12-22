@@ -1,6 +1,6 @@
 import type { Peer } from '@lumen/shared';
 
-export type Route = 'rtc' | 'quic' | 'webview' | 'turn' | 'live';
+export type Route = 'rtc' | 'quic' | 'webview' | 'turn' | 'native-turn' | 'live';
 
 /** One file card, a fixed recipient set and independent per-peer commits. */
 export class Delivery {

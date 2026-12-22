@@ -59,6 +59,7 @@ export type LinkDetailInfo = {
   localPort?: number;
   remotePort?: number;
   rttMs?: number;
+  family?: number;
   bytesSent?: number;
   bytesReceived?: number;
   natProfile?: string;
@@ -229,6 +230,7 @@ export class RtcManager {
       engine: 'webrtc',
       candidateType: local?.candidateType,
       remoteCandidateType: remote?.candidateType,
+      family: remote?.address?.includes(':') ? 6 : remote?.address?.includes('.') && !remote.address.endsWith('.local') ? 4 : undefined,
       protocol: local?.protocol,
       localPort: local?.port,
       remotePort: remote?.port,

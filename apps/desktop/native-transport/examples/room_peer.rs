@@ -13,7 +13,10 @@ fn main() {
     let transport = Transport::new(Host {
         config: Config {
             root,
-            stun: vec![],
+            stun: std::env::var("LUMEN_TEST_STUN")
+                .ok()
+                .map(|servers| servers.split(',').map(str::to_owned).collect())
+                .unwrap_or_default(),
             ports: None,
             // Loopback by default. A test can select a specific LAN interface
             // or use the system's interfaces for Firefox interoperability.

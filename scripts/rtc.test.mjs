@@ -6,7 +6,8 @@ import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
 import { Delivery } from '../apps/web/src/lib/delivery.ts';
 import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
-import { turnServer } from '../apps/web/src/lib/turn.ts';
+import { nativeTurnServer, turnServer } from '../apps/web/src/lib/turn.ts';
+import { NetworkMetrics } from '../apps/web/src/lib/networkMetrics.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
 
 // 用内存通道只改一处数据或控制帧，仍走实际的浏览器收发逻辑。
@@ -117,6 +118,46 @@ test('旧版 flow 首传可以完成，不接续未经验证的旧版断点', as
       }
     });
   }
+});
+
+test('原生候选解析不依赖系统 RTC，保留双栈和实际 UDP 端口', async t => {
+  const previous = { window: globalThis.window, location: globalThis.location };
+  globalThis.location = { origin: 'http://localhost' };
+  globalThis.window = { location: globalThis.location };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  const { nativeCandidate } = await import('../apps/web/src/lib/rtcPorts.ts');
+  const v6 = nativeCandidate({ candidate: 'candidate:1 1 UDP 2116026367 2001:db8::1 3456 typ host', sdpMid: '0' });
+  assert.equal(v6.address, '2001:db8::1');
+  assert.equal(v6.port, 3456);
+  const v4 = nativeCandidate({ candidate: 'a=candidate:2 1 udp 16777215 192.0.2.2 7890 typ srflx raddr 0.0.0.0 rport 0' }, 3456);
+  assert.equal(v4.relatedPort, 3456);
+  assert.equal(v4.port, 7890);
+  assert.equal(nativeCandidate({ candidate: 'candidate:bad' }), undefined);
+  const server = { username: 'test', credential: 'local', urls: [
+    'turns:relay.test:443', 'turn:relay.test:3478?transport=tcp', 'turn:relay.test:3478?transport=udp',
+  ] };
+  assert.deepEqual(nativeTurnServer(server).urls, [server.urls[2]]);
+  assert.equal(nativeTurnServer({ ...server, urls: server.urls.slice(0, 2) }), undefined);
+});
+
+test('按发送尝试和已确认成员分别统计直连和中继', t => {
+  const previous = globalThis.window;
+  globalThis.window = {};
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  const metrics = new NetworkMetrics();
+  metrics.connection('open', 10);
+  metrics.connection('unavailable', 2000);
+  metrics.connection('open', 20);
+  for (const route of ['rtc', 'quic', 'webview', 'native-turn']) metrics.complete(route);
+  assert.deepEqual(metrics.snapshot(), {
+    attempts: 3, opened: 2, direct: 3, relayed: 1, successPercent: 67, meanWaitMs: 15,
+    relayPercent: 25, failures: { unavailable: 1 },
+  });
 });
 
 test('混合房间固定原收件人，重试只补发未确认成员，空文件也要等确认', () => {

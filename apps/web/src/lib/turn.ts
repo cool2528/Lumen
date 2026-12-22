@@ -1,5 +1,12 @@
 export type TurnConfig = { address: string; username: string; password: string };
 
+export function nativeTurnServer(server: RTCIceServer) {
+  const urls = (Array.isArray(server.urls) ? server.urls : [server.urls]).filter(url =>
+    /^turn:(?:[a-z0-9.-]+|\[[\da-f:]+\])(?::\d{1,5})?(?:\?transport=udp)?$/i.test(url)).slice(0, 2);
+  if (!urls.length || !server.username || typeof server.credential !== 'string' || !server.credential) return;
+  return { urls, username: server.username, credential: server.credential };
+}
+
 /** 标准 TURN URI 或控制台给出的主机和端口。凭据始终与地址分开处理。 */
 export function turnServer({ address, username, password }: TurnConfig): RTCIceServer {
   const input = address.trim();

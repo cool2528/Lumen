@@ -1,11 +1,21 @@
 import { randomId } from '@lumen/shared';
-import { diagnostic } from './diagnostics';
+import { addressScope, diagnostic } from './diagnostics';
 import { DESKTOP_CONNECTION } from './env';
 import { nativeToken, type FileToken, type SendFile } from './fileSource';
-import { rtcPorts } from './rtcPorts';
-import type { IncomingMeta, RtcHooks, RtcSignal } from './rtc';
+import { nativeCandidate, rtcPorts } from './rtcPorts';
+import type { IncomingMeta, LinkDetailInfo, RtcHooks, RtcSignal, SignalData } from './rtc';
+import type { nativeTurnServer } from './turn';
 
 type Engine = 'rtc' | 'quic';
+type TurnServer = NonNullable<ReturnType<typeof nativeTurnServer>>;
+type Turn = { fileId: string; session: string; sender: boolean };
+type IceStats = {
+  kind: 'stats'; family: number; localPort: number; remotePort: number; candidateType: string;
+  remoteCandidateType: string; rttMs: number; bytesSent: number; bytesReceived: number;
+  mapping4: string; mapping6: string; mappings4: number; mappings6: number; probes: number;
+  pairs: number; failedPairs: number; checks: number; checkErrors: number;
+  unreachable: number; requests: number; responses: number;
+};
 type QuicData = { kind: 'key'; key: number[] } | { kind: 'frame'; frame: number[] };
 export type NativeSignal = {
   kind: 'native-file'; v: 1; session: string;
@@ -14,6 +24,7 @@ export type NativeSignal = {
 };
 export type PairRequest = { peer: string; session: string; sas: string };
 type NativeEvent = { session: string } & (
+  | IceStats
   | { kind: 'state'; state: 'open'; elapsedMs: number }
   | { kind: 'signal'; data: RtcSignal | QuicData }
   | { kind: 'pair'; sas: string }
@@ -36,7 +47,7 @@ export interface NativeBridge {
 
 type Hooks = RtcHooks & {
   onPair: (pair: PairRequest) => void;
-  onNativeStart: (peer: string, meta: IncomingMeta, offset: number) => void;
+  onNativeStart: (peer: string, meta: IncomingMeta, offset: number, mode: 'p2p' | 'turn') => void;
 };
 type Result = 'open' | 'unavailable' | 'denied';
 type Task = {
@@ -54,6 +65,10 @@ class Link {
   timer?: number;
   generation?: string;
   ports?: ReturnType<typeof rtcPorts>;
+  port?: number;
+  stats?: IceStats;
+  readonly since = performance.now();
+  turn?: Turn;
   retrying = false;
   started = false;
   authenticating = false;
@@ -98,6 +113,7 @@ export class NativeTransport {
   readonly quic = !!DESKTOP_CONNECTION?.nativeQuic;
   private readonly bridge = window.lumenDesktop!.transport!;
   private readonly links = { rtc: new Map<string, Link>(), quic: new Map<string, Link>() };
+  private readonly turns = new Map<string, Link>();
   private readonly sessions = new Map<string, Link>();
   private readonly scopes = new Map<string, string>();
   private unlisten?: () => void;
@@ -129,8 +145,12 @@ export class NativeTransport {
     if (!this.scopes.has(peer)) this.scopes.set(peer, randomId(16));
     if (engine === 'rtc') this.hooks.onLinkState(peer, 'connecting');
     else link.timer = window.setTimeout(() => {
-      if (!link.open) this.close(link, 'timeout', true);
-    }, 10_000);
+      if (link.open || link.authenticating) return;
+      if (this.isOpen(peer, 'rtc')) this.close(link, 'pre-key-timeout', true);
+      else link.timer = window.setTimeout(() => {
+        if (!link.open && !link.authenticating) this.close(link, 'pre-key-timeout', true);
+      }, 4500);
+    }, 2500);
     return link;
   }
 
@@ -145,20 +165,25 @@ export class NativeTransport {
     }).catch(() => this.close(link, 'bridge', true));
   }
 
-  private start(link: Link): void {
+  private start(link: Link, server?: TurnServer): void {
     link.started = true;
-    const offer = this.self < link.peer;
-    if (link.engine === 'rtc') {
+    const offer = link.turn ? link.turn.sender : this.self < link.peer;
+    if (link.engine === 'rtc' && !link.turn) {
       if (offer) link.generation = link.session;
       link.ports = rtcPorts(candidate => this.rtcOut(link, { kind: 'ice', candidate }),
         () => !link.open && this.sessions.get(link.session) === link,
         (event, fields) => diagnostic(event, { ...fields, engine: 'native-rtc', peer: link.peer }));
     }
-    this.command(link, { op: 'open', engine: link.engine, offer, scope: this.scopes.get(link.peer) });
+    this.command(link, { op: 'open', engine: link.engine, offer, scope: this.scopes.get(link.peer),
+      turn: link.turn ? { fileId: link.turn.fileId, server } : undefined });
   }
 
   private rtcOut(link: Link, data: RtcSignal): void {
-    if (!this.hooks.sendSignal(link.peer, { ...data, generation: link.generation })) this.close(link, 'signaling');
+    const turn = link.turn;
+    const signal: SignalData = turn
+      ? { kind: 'turn', session: turn.session, fileId: turn.fileId, data }
+      : { ...data, generation: link.generation };
+    if (!this.hooks.sendSignal(link.peer, signal)) this.close(link, 'signaling');
   }
 
   private nativeSignal(link: Link, op: NativeSignal['op'], data?: QuicData): void {
@@ -176,10 +201,31 @@ export class NativeTransport {
           this.nativeSignal(link, 'signal', event.data);
         } else {
           this.rtcOut(link, event.data);
-          if (link.ports && event.data.kind === 'ice' && typeof RTCIceCandidate !== 'undefined') {
-            link.ports.observe(new RTCIceCandidate(event.data.candidate));
+          if (event.data.kind === 'ice') {
+            const candidate = nativeCandidate(event.data.candidate, link.port);
+            if (!candidate) break;
+            if (candidate.type === 'host' && candidate.port) link.port = candidate.port;
+            link.ports?.observe(candidate);
+            diagnostic('native.ice', { peer, candidateType: candidate.type || 'unknown',
+              scope: addressScope(candidate.address), route: link.turn ? 'turn' : 'direct' });
           }
         }
+        break;
+      }
+      case 'stats': {
+        const previous = link.stats;
+        link.stats = event;
+        if (!previous || previous.pairs !== event.pairs || previous.failedPairs !== event.failedPairs
+            || previous.mapping4 !== event.mapping4 || previous.mapping6 !== event.mapping6
+            || previous.candidateType !== event.candidateType || !link.open) {
+          diagnostic('native.ice-stats', { peer, family: event.family, route: link.turn ? 'turn' : 'direct',
+            candidateType: event.candidateType, remoteCandidateType: event.remoteCandidateType,
+            probes: event.probes, mappings4: event.mappings4, mappings6: event.mappings6,
+            mapping4: event.mapping4, mapping6: event.mapping6, pairs: event.pairs, failedPairs: event.failedPairs,
+            checks: event.checks, responses: event.responses, requests: event.requests,
+            checkErrors: event.checkErrors, unreachable: event.unreachable, rttMs: event.rttMs });
+        }
+        if (link.open && !link.turn && !this.isOpen(peer, 'quic')) this.detail(link);
         break;
       }
       case 'pair':
@@ -194,15 +240,19 @@ export class NativeTransport {
         link.open = true;
         if (!link.ports?.announced) link.ports?.release();
         link.resolve('open');
-        this.detail(link);
-        diagnostic('native.open', { peer, engine, elapsedMs: event.elapsedMs, route: 'direct' });
+        if (link.turn) {
+          this.hooks.onTurnState?.(link.turn.session, peer, true);
+          link.timer = window.setTimeout(() => this.close(link, 'turn-idle'), 45_000);
+        } else this.detail(link);
+        diagnostic('native.open', { peer, engine, elapsedMs: event.elapsedMs, route: link.turn ? 'turn' : 'direct' });
         break;
       case 'error':
         this.close(link, event.reason, true);
         break;
       case 'incoming':
+        if (link.turn) window.clearTimeout(link.timer);
         link.incoming.set(event.meta.id, event.meta);
-        this.hooks.onNativeStart(peer, event.meta, event.offset);
+        this.hooks.onNativeStart(peer, event.meta, event.offset, link.turn ? 'turn' : 'p2p');
         diagnostic('transfer.start', { peer, engine, direction: 'in', transfer: event.meta.id,
           bytes: event.meta.size, resumeOffset: event.offset });
         break;
@@ -215,6 +265,7 @@ export class NativeTransport {
         link.incoming.delete(event.meta.id);
         this.hooks.onIncomingDone(peer, event.meta, { onDisk: true, diskToken: event.token });
         diagnostic('transfer.complete', { peer, engine, transfer: event.meta.id, direction: 'in', bytes: event.meta.size });
+        if (link.turn) link.timer = window.setTimeout(() => this.close(link, 'turn-ended'), 5000);
         break;
       case 'sent': {
         const task = link.current;
@@ -236,15 +287,24 @@ export class NativeTransport {
           task.error(reasonText(event.reason));
           this.pump(link);
         }
+        if (link.turn) this.close(link, 'turn-failed');
         break;
     }
   }
 
   private detail(link: Link): void {
+    const stats = link.stats;
+    const ice: LinkDetailInfo = stats ? {
+      candidateType: stats.candidateType, remoteCandidateType: stats.remoteCandidateType,
+      localPort: stats.localPort || undefined, remotePort: stats.remotePort || undefined,
+      family: stats.family || undefined, rttMs: stats.rttMs || undefined,
+      bytesSent: stats.bytesSent, bytesReceived: stats.bytesReceived,
+      natProfile: stats.family === 6 ? stats.mapping6 : stats.mapping4,
+    } : {};
     this.hooks.onLinkState(link.peer, 'open');
     this.hooks.onLinkDetail?.(link.peer, {
       engine: link.engine === 'rtc' ? 'native-rtc' : 'native-quic',
-      protocol: link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP', pairType: 'direct',
+      protocol: link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP', pairType: 'direct', ...ice,
     });
   }
 
@@ -331,7 +391,12 @@ export class NativeTransport {
     } else if (link && link.session === session) {
       if (op === 'reject' || op === 'close') return this.close(link, op === 'reject' ? 'rejected' : 'closed');
       if (op !== 'signal' || !link.started || !data) return;
-      if (data.kind === 'key') link.authenticating = true;
+      if (data.kind === 'key' && !link.authenticating) {
+        link.authenticating = true;
+        window.clearTimeout(link.timer);
+        const authenticating = link;
+        link.timer = window.setTimeout(() => this.close(authenticating, 'timeout', true), 20_000);
+      }
       else if (data.kind !== 'frame') return;
       this.command(link, { op: 'signal', data });
     }
@@ -345,9 +410,49 @@ export class NativeTransport {
     this.command(link, { op: 'confirm', accept });
   }
 
-  enqueue(peer: string, engine: Engine, id: string, file: SendFile, progress: Task['progress'], error: Task['error']): void {
-    const link = this.links[engine].get(peer);
+  private createTurn(peer: string, turn: Turn, server?: TurnServer): Link {
+    const link = new Link(peer, 'rtc', randomId(16));
+    link.turn = turn;
+    if (!this.scopes.has(peer)) this.scopes.set(peer, randomId(16));
+    this.turns.set(peer + '/' + turn.fileId, link);
+    this.sessions.set(link.session, link);
+    link.timer = window.setTimeout(() => this.close(link, 'turn-timeout'), 20_000);
+    this.start(link, server);
+    return link;
+  }
+
+  async waitTurnOpen(peer: string, fileId: string, server: TurnServer): Promise<boolean> {
+    if (this.turns.has(peer + '/' + fileId)) return false;
+    const link = this.createTurn(peer, { fileId, session: randomId(16), sender: true }, server);
+    return await link.ready === 'open' && link.open;
+  }
+
+  turnSignal(peer: string, signal: Extract<SignalData, { kind: 'turn' }>): boolean {
+    const { session, fileId, data } = signal;
+    if (typeof session !== 'string' || !/^[a-z0-9]{16}$/.test(session)
+        || typeof fileId !== 'string' || !/^[a-z0-9]{12}$/.test(fileId) || !data) return true;
+    let link = this.turns.get(peer + '/' + fileId);
+    if (data.kind === 'offer') {
+      if (link?.turn?.sender || link?.turn?.session === session || typeof data.sdp !== 'string') return true;
+      if (link) this.close(link, 'turn-retry');
+      if ([...this.turns.values()].filter(item => item.peer === peer && !item.turn?.sender).length >= 4) return true;
+      link = this.createTurn(peer, { fileId, session, sender: false });
+    } else if (!link || link.turn?.session !== session) return false;
+    else if (data.kind !== 'ice' && !(link.turn.sender && data.kind === 'answer')) return true;
+    this.command(link, { op: 'signal', data });
+    return true;
+  }
+
+  closeTurn(id: string): void {
+    for (const link of this.turns.values()) {
+      if (link.turn?.sender && link.turn.fileId === id) this.close(link, 'turn-ended');
+    }
+  }
+
+  enqueue(peer: string, engine: Engine | 'native-turn', id: string, file: SendFile, progress: Task['progress'], error: Task['error']): void {
+    const link = engine === 'native-turn' ? this.turns.get(peer + '/' + id) : this.links[engine].get(peer);
     if (!link?.open) return error(reasonText('closed'));
+    if (link.turn) window.clearTimeout(link.timer);
     link.queue.push({ id, file, attempt: randomId(16), progress, error });
     this.pump(link);
   }
@@ -373,6 +478,10 @@ export class NativeTransport {
 
   cancel(id: string, discard: boolean): void {
     for (const link of this.sessions.values()) {
+      if (link.turn?.fileId === id && !link.current && !link.incoming.size) {
+        this.close(link, 'cancelled');
+        continue;
+      }
       if (link.engine === 'quic' && link.waiting.delete(id) && !link.waiting.size && !link.open) {
         this.close(link, 'cancelled', true);
         continue;
@@ -393,7 +502,10 @@ export class NativeTransport {
     if (this.sessions.get(link.session) !== link) return;
     this.sessions.delete(link.session);
     const { peer, engine } = link;
-    this.links[engine].delete(peer);
+    if (link.turn) {
+      this.turns.delete(peer + '/' + link.turn.fileId);
+      this.hooks.onTurnState?.(link.turn.session, peer, false);
+    } else this.links[engine].delete(peer);
     window.clearTimeout(link.timer);
     link.ports?.release();
     const denied = link.authenticating || ['authentication', 'rejected', 'cancelled'].includes(reason);
@@ -407,13 +519,17 @@ export class NativeTransport {
     for (const id of link.incoming.keys()) this.hooks.onIncomingError(peer, id, reasonText(reason));
     if (link.current) link.current.error(reasonText(reason));
     for (const task of link.queue) task.error(reasonText(reason));
-    const other = this.links[engine === 'rtc' ? 'quic' : 'rtc'].get(peer);
-    if (other?.open) this.detail(other);
-    else if (engine === 'rtc' || !this.rtc) this.hooks.onLinkState(peer, 'closed');
-    diagnostic('native.close', { peer, engine, reason });
+    if (!link.turn) {
+      const other = this.links[engine === 'rtc' ? 'quic' : 'rtc'].get(peer);
+      if (other?.open) this.detail(other);
+      else if (engine === 'rtc' || !this.rtc) this.hooks.onLinkState(peer, 'closed');
+    }
+    diagnostic('native.close', { peer, engine, reason, elapsedMs: Math.round(performance.now() - link.since),
+      route: link.turn ? 'turn' : 'direct' });
   }
 
   destroy(peer: string): void {
+    for (const link of this.turns.values()) if (link.peer === peer) this.close(link, 'peer-left');
     for (const link of [this.links.rtc.get(peer), this.links.quic.get(peer)]) {
       if (link) this.close(link, 'peer-left');
     }

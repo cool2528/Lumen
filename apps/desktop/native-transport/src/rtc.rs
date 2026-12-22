@@ -45,11 +45,25 @@ struct Channel<'a> {
 }
 
 impl Channel<'_> {
+    fn stats(&self) {
+        if let Some(event) = self.peer.stats() {
+            self.session.emit(event);
+        }
+    }
+
     fn control(&mut self, msg: Value) {
         self.controls.push_back(msg.to_string().into_bytes());
     }
 
     fn send(&mut self, task: Outgoing) -> Result<(), &'static str> {
+        if self
+            .session
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.server.is_none() || t.file_id != task.meta.id)
+        {
+            return Err("turn-file");
+        }
         if self.outgoing.is_some() {
             return Err("busy");
         }
@@ -160,6 +174,14 @@ impl Channel<'_> {
 
     fn begin(&mut self, meta: Meta, attempt: String, integrity: bool) -> Result<(), &'static str> {
         let flow = !attempt.is_empty();
+        if self
+            .session
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.server.is_some() || t.file_id != meta.id || !flow)
+        {
+            return Err("turn-file");
+        }
         if !meta.valid() || (flow && !valid_key(&attempt)) {
             return Err("metadata");
         }
@@ -411,10 +433,14 @@ impl Channel<'_> {
                         return Err("closed");
                     }
                     if state == "open" {
+                        self.stats();
                         self.session.state("open");
                     }
                 }
-                RtcEvent::Error => return Err("rtc"),
+                RtcEvent::Error(reason) => {
+                    self.stats();
+                    return Err(reason);
+                }
                 RtcEvent::Text(data) => self.text(&data)?,
                 RtcEvent::Binary(data) => self.binary(&data),
                 RtcEvent::Writable => {}
@@ -450,14 +476,35 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
         incoming: None,
         controls: VecDeque::new(),
     };
+    let mut next_stats = Instant::now() + Duration::from_secs(2);
+    let mut probe_index = 0;
+    let mut probing = session.probes.is_some();
     while !session.bus.stopping.load(Ordering::Acquire) {
         if session.bus.overloaded.load(Ordering::Acquire) {
             return Err("overloaded");
         }
-        match session.rx.recv_timeout(Duration::from_secs(1)) {
+        let wait = if probing {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
+        match session.rx.recv_timeout(wait) {
             Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(msg) => link.process(msg)?,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if probing {
+            if let Some(servers) = session.probes.as_ref().and_then(|pool| pool.get()) {
+                while probe_index < servers.len() && link.peer.probe(servers[probe_index]) {
+                    probe_index += 1;
+                }
+                probing = probe_index < servers.len();
+            }
+            probing &= session.start.elapsed() < Duration::from_secs(12);
+        }
+        if Instant::now() >= next_stats {
+            link.stats();
+            next_stats = Instant::now() + Duration::from_secs(3);
         }
         if link.outgoing.as_ref().is_some_and(|s| {
             s.activity.elapsed()

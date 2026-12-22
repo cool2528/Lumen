@@ -54,7 +54,7 @@ impl Pair {
             }
             if event["kind"] == "signal" {
                 self.command(1 - side, json!({"op":"signal","data":event["data"]}));
-            } else {
+            } else if event["kind"] != "stats" {
                 return (side, event);
             }
         }

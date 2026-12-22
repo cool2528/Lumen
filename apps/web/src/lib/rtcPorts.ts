@@ -2,8 +2,28 @@ import { randomId } from '@lumen/shared';
 import { diagnostic, failureKind } from './diagnostics';
 import { DESKTOP_CONNECTION } from './env';
 
+// WebKitGTK 可能没有 RTCIceCandidate 构造器。只解析本机 SDK 产生的 UDP 候选。
+type LocalCandidate = Pick<RTCIceCandidate, 'candidate' | 'sdpMid' | 'type' | 'protocol' |
+  'port' | 'relatedPort' | 'address' | 'priority' | 'toJSON'>;
+
+export function nativeCandidate(data: RTCIceCandidateInit, localPort?: number): LocalCandidate | undefined {
+  const candidate = data.candidate?.replace(/^a=/, '');
+  const fields = candidate?.split(/\s+/);
+  if (!candidate || !fields || !fields[0].startsWith('candidate:') || fields[2]?.toLowerCase() !== 'udp'
+      || fields[6] !== 'typ' || !['host', 'srflx', 'prflx', 'relay'].includes(fields[7])) return;
+  const port = Number(fields[5]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+  const related = fields.indexOf('rport');
+  return {
+    candidate, sdpMid: data.sdpMid ?? null, protocol: 'udp', type: fields[7] as RTCIceCandidateType,
+    address: fields[4], priority: Number(fields[3]), port,
+    relatedPort: (related > 0 && Number(fields[related + 1])) || (fields[7] === 'srflx' && localPort) || null,
+    toJSON: () => ({ ...data, candidate }),
+  };
+}
+
 // An explicit same-port router rule can differ from the mapping STUN observed on its own connection.
-function forwardedCandidate(ice: RTCIceCandidate, range: LumenDesktopConnection['webrtcUdpRange']): RTCIceCandidateInit | null {
+function forwardedCandidate(ice: LocalCandidate, range: LumenDesktopConnection['webrtcUdpRange']): RTCIceCandidateInit | null {
   const port = ice.relatedPort;
   if (!range?.min || ice.type !== 'srflx' || ice.protocol !== 'udp' || !port || port === ice.port ||
       port < range.min || port > range.max || !ice.address || !/^\d+\.\d+\.\d+\.\d+$/.test(ice.address)) return null;
@@ -15,7 +35,7 @@ function forwardedCandidate(ice: RTCIceCandidate, range: LumenDesktopConnection[
   return result;
 }
 
-function routerCandidate(base: RTCIceCandidate, mapping: LumenRtcPortMapping): RTCIceCandidateInit {
+function routerCandidate(base: LocalCandidate, mapping: LumenRtcPortMapping): RTCIceCandidateInit {
   const fields = base.candidate.split(/\s+/);
   fields[0] = 'candidate:M' + fields[0].slice('candidate:'.length, 'candidate:'.length + 31);
   fields[3] = String(100 * 0x1000000 + ((base.priority || 0) & 0xffffff));
@@ -50,7 +70,7 @@ export function rtcPorts(
     if (automatic) window.lumenDesktop?.releaseRtcUdp?.(owner);
   };
 
-  function observe(candidate: RTCIceCandidate) {
+  function observe(candidate: LocalCandidate) {
     if (config?.forwardedPorts) {
       const mapped = forwardedCandidate(candidate, config.webrtcUdpRange);
       const key = [candidate.sdpMid, candidate.address, candidate.relatedPort].join('/');

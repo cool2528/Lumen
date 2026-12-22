@@ -25,6 +25,38 @@ struct RtcConfig {
 }
 
 #[repr(C)]
+struct RtcTurn {
+    url: Str,
+    username: Str,
+    credential: Str,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct RtcStats {
+    sent: u64,
+    received: u64,
+    checks: u64,
+    failed: u64,
+    unreachable: u64,
+    requests: u64,
+    responses: u64,
+    pairs: u32,
+    pairs_failed: u32,
+    rtt_ms: u32,
+    probes: u32,
+    mappings_v4: u32,
+    mappings_v6: u32,
+    local_port: u16,
+    remote_port: u16,
+    local_type: u8,
+    remote_type: u8,
+    family: u8,
+    mapping_v4: u8,
+    mapping_v6: u8,
+}
+
+#[repr(C)]
 struct ExternalConfig {
     version: u32,
     room: Str,
@@ -56,6 +88,9 @@ struct TransferConfig {
 
 extern "C" {
     fn np2p_rtc_create(config: &RtcConfig) -> Handle;
+    fn np2p_rtc_create_turn(config: &RtcConfig, servers: *const RtcTurn, count: usize) -> Handle;
+    fn np2p_rtc_probe_stun(peer: Handle, ip: Str, port: u16) -> c_int;
+    fn np2p_rtc_get_stats(peer: Handle, stats: *mut RtcStats) -> c_int;
     fn np2p_rtc_start(peer: Handle) -> c_int;
     fn np2p_rtc_description(peer: Handle, offer: c_int, sdp: Str) -> c_int;
     fn np2p_rtc_candidate(peer: Handle, candidate: Str, mid: Str) -> c_int;
@@ -101,7 +136,7 @@ pub enum RtcEvent {
     Text(Vec<u8>),
     Binary(Vec<u8>),
     Writable,
-    Error,
+    Error(&'static str),
 }
 
 extern "C" fn rtc_event(
@@ -126,7 +161,12 @@ extern "C" fn rtc_event(
         5 => RtcEvent::Text(data.to_vec()),
         6 => RtcEvent::Binary(data.to_vec()),
         7 => RtcEvent::Writable,
-        _ => RtcEvent::Error,
+        _ => RtcEvent::Error(match data {
+            b"connection" => "ice",
+            b"channel" => "channel",
+            b"unexpected-channel" => "unexpected-channel",
+            _ => "rtc",
+        }),
     };
     unsafe { &*user }.post(Message::Rtc(event));
 }
@@ -147,7 +187,7 @@ impl<'a> Rtc<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         let urls: Vec<_> = stun.iter().map(|s| s.as_ptr()).collect();
         let (begin, end) = config.ports.unwrap_or_default();
-        let c = RtcConfig {
+        let mut c = RtcConfig {
             version: 1,
             offer: offer.into(),
             label: ptr::null(),
@@ -160,14 +200,65 @@ impl<'a> Rtc<'a> {
             event: rtc_event,
             user: &*session.bus,
         };
+        let handle = if let Some(server) = session.turn.as_ref().and_then(|t| t.server.as_ref()) {
+            c.stun = ptr::null();
+            c.count = 0;
+            let user = cstr(&server.username)?;
+            let password = cstr(&server.credential)?;
+            let urls = server
+                .urls
+                .iter()
+                .map(|s| cstr(s))
+                .collect::<Result<Vec<_>, _>>()?;
+            let entries: Vec<_> = urls
+                .iter()
+                .map(|url| RtcTurn {
+                    url: url.as_ptr(),
+                    username: user.as_ptr(),
+                    credential: password.as_ptr(),
+                })
+                .collect();
+            unsafe { np2p_rtc_create_turn(&c, entries.as_ptr(), entries.len()) }
+        } else {
+            unsafe { np2p_rtc_create(&c) }
+        };
         let peer = Self {
-            peer: unsafe { np2p_rtc_create(&c) },
+            peer: handle,
             _bus: &session.bus,
         };
         if peer.peer.is_null() || unsafe { np2p_rtc_start(peer.peer) } != 0 {
             return Err("rtc-start");
         }
         Ok(peer)
+    }
+
+    pub fn probe(&self, endpoint: SocketAddr) -> bool {
+        let ip = CString::new(endpoint.ip().to_string()).unwrap();
+        unsafe { np2p_rtc_probe_stun(self.peer, ip.as_ptr(), endpoint.port()) != 0 }
+    }
+
+    pub fn stats(&self) -> Option<Value> {
+        let mut s = RtcStats::default();
+        if unsafe { np2p_rtc_get_stats(self.peer, &mut s) } != 0 {
+            return None;
+        }
+        let candidate = ["unknown", "host", "srflx", "prflx", "relay"];
+        let mapping = [
+            "unobserved",
+            "single",
+            "stable",
+            "port-changed",
+            "address-changed",
+        ];
+        Some(
+            json!({"kind":"stats","bytesSent":s.sent,"bytesReceived":s.received,
+            "checks":s.checks,"checkErrors":s.failed,"unreachable":s.unreachable,
+            "requests":s.requests,"responses":s.responses,"pairs":s.pairs,"failedPairs":s.pairs_failed,
+            "rttMs":s.rtt_ms,"probes":s.probes,"mappings4":s.mappings_v4,"mappings6":s.mappings_v6,
+            "localPort":s.local_port,"remotePort":s.remote_port,
+            "candidateType":candidate[s.local_type as usize],"remoteCandidateType":candidate[s.remote_type as usize],
+            "family":s.family,"mapping4":mapping[s.mapping_v4 as usize],"mapping6":mapping[s.mapping_v6 as usize]}),
+        )
     }
 
     pub fn signal(&self, signal: Signal) -> Result<(), &'static str> {

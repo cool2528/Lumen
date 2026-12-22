@@ -10,11 +10,12 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
+    net::{SocketAddr, ToSocketAddrs},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -34,6 +35,48 @@ pub struct Host {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    file_id: String,
+    server: Option<TurnServer>,
+}
+
+#[derive(Deserialize)]
+pub struct TurnServer {
+    urls: Vec<String>,
+    username: String,
+    credential: String,
+}
+
+// Resolve only the local host's configured STUN pool. A single background
+// lookup per room leaves host ICE candidates and local transfers unblocked.
+type StunDestinations = Arc<OnceLock<Vec<SocketAddr>>>;
+
+fn resolve_stun(servers: Vec<String>) -> StunDestinations {
+    let result = Arc::new(OnceLock::new());
+    let dest = result.clone();
+    thread::spawn(move || {
+        let mut addresses = Vec::new();
+        for server in servers {
+            if let Ok(resolved) = server.to_socket_addrs() {
+                let ips: Vec<_> = resolved.collect();
+                for v6 in [false, true] {
+                    if let Some(addr) = ips
+                        .iter()
+                        .find(|addr| addr.is_ipv6() == v6 && !addresses.contains(*addr))
+                    {
+                        addresses.push(*addr);
+                    }
+                }
+            }
+        }
+        addresses.truncate(8);
+        let _ = dest.set(addresses);
+    });
+    result
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Action {
     Open {
@@ -41,6 +84,7 @@ pub enum Action {
         scope: String,
         engine: Engine,
         offer: bool,
+        turn: Option<Turn>,
     },
     Signal {
         session: String,
@@ -200,6 +244,8 @@ struct Session {
     bus: Arc<Bus>,
     rx: Receiver<Message>,
     start: Instant,
+    probes: Option<StunDestinations>,
+    turn: Option<Turn>,
 }
 
 impl Session {
@@ -267,6 +313,7 @@ pub struct Transport {
     partials: PathBuf,
     peers: Mutex<HashMap<String, Worker>>,
     sources: Mutex<HashMap<String, Arc<Source>>>,
+    probes: OnceLock<StunDestinations>,
 }
 
 impl Transport {
@@ -276,6 +323,7 @@ impl Transport {
             host: Arc::new(host),
             peers: Mutex::new(HashMap::new()),
             sources: Mutex::new(HashMap::new()),
+            probes: OnceLock::new(),
         }
     }
 
@@ -336,15 +384,26 @@ impl Transport {
                 scope,
                 engine,
                 offer,
+                turn,
             } => {
                 if !valid_key(&session) || !valid_key(&scope) {
                     return Err("无效的会话标识".into());
+                }
+                if let Some(relay) = &turn {
+                    if !matches!(engine, Engine::Rtc)
+                        || relay.file_id.len() != 12
+                        || !valid_key(&relay.file_id)
+                        || offer != relay.server.is_some()
+                    {
+                        return Err("无效的中继会话".into());
+                    }
                 }
                 let mut peers = self.peers.lock().unwrap();
                 if peers.contains_key(&session) || peers.len() >= 128 {
                     return Err("会话重复或已达上限".into());
                 }
                 let protocol = match engine {
+                    Engine::Rtc if turn.is_some() => "turn",
                     Engine::Rtc => "rtc",
                     Engine::Quic => "quic",
                 };
@@ -366,6 +425,15 @@ impl Transport {
                     bus: bus.clone(),
                     rx,
                     start: Instant::now(),
+                    probes: (matches!(engine, Engine::Rtc)
+                        && turn.is_none()
+                        && !self.host.config.stun.is_empty())
+                    .then(|| {
+                        self.probes
+                            .get_or_init(|| resolve_stun(self.host.config.stun.clone()))
+                            .clone()
+                    }),
+                    turn,
                 };
                 let join = thread::Builder::new()
                     .name(format!("lumen-{protocol}"))
