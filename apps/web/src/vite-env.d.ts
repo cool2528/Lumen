@@ -47,6 +47,7 @@ interface LumenDownloadProgress {
 }
 
 interface Window {
+  showDirectoryPicker?: (options: { mode: 'readwrite'; startIn: 'downloads' }) => Promise<FileSystemDirectoryHandle>;
   lumenDesktop?: {
     isDesktop: boolean;
     platform?: string;
@@ -66,7 +67,7 @@ interface Window {
     receiveRestart: (token: string) => Promise<void>;
     receiveFinish: (token: string, sha256?: string) => Promise<void>;
     receiveDiscard: (token: string, keepPart?: boolean) => Promise<void>;
-    receiveSave: (id: string, token: string, name: string) => Promise<{ cancelled: boolean; path?: string }>;
+    receiveSave: (id: string, token: string, name: string, mode?: 'quick' | 'as') => Promise<{ cancelled: boolean; path?: string }>;
     openSaved?: (path: string, kind: 'file' | 'folder') => Promise<boolean>;
     nativeP2pStatus?: () => Promise<{ available: boolean; path?: string; version?: string }>;
     nativeP2pStunTest?: (stunServer?: string) => Promise<any>;

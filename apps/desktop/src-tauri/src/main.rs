@@ -36,6 +36,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 #[cfg(feature = "native-transport")]
 mod native_bridge;
+mod save;
 
 const DEFAULT_CLOUD_URL: &str = "https://glmd.de5.net";
 const AUTO_UDP_MIN: u16 = 48328;
@@ -80,61 +81,6 @@ struct ConnectionSettingsInput {
     download_dir: Option<String>,
     native_rtc: Option<bool>,
     native_quic: Option<bool>,
-}
-
-fn sanitize_download_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if "\\/:*?\"<>|\0".contains(c) || c.is_control() { '_' } else { c })
-        .take(180)
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "file".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// 生成目录内不重名的保存路径（foo.pdf -> foo (1).pdf），避免自动保存覆盖已有文件
-fn unique_dest_path(dir: &Path, safe_name: &str) -> PathBuf {
-    let candidate = dir.join(safe_name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let path = Path::new(safe_name);
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
-    let ext = path.extension().and_then(|s| s.to_str());
-    for i in 1..=9999 {
-        let name = match ext {
-            Some(e) if !e.is_empty() => format!("{stem} ({i}).{e}"),
-            _ => format!("{stem} ({i})"),
-        };
-        let next = dir.join(name);
-        if !next.exists() {
-            return next;
-        }
-    }
-    dir.join(format!("{stem}-{}", random_hex(4)))
-}
-
-fn resolve_auto_save_dest(app: &AppHandle, shared: &Shared, safe_name: &str) -> Result<Option<PathBuf>, String> {
-    let (auto_save, custom_dir) = {
-        let conn = shared.conn.lock().unwrap();
-        (conn.settings.auto_save, conn.settings.download_dir.clone())
-    };
-    if !auto_save {
-        return Ok(None);
-    }
-    let dir = if !custom_dir.trim().is_empty() {
-        PathBuf::from(custom_dir.trim())
-    } else {
-        app.path()
-            .download_dir()
-            .map_err(|_| "无法获取系统下载目录，请手动选择保存位置".to_string())?
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建下载目录: {e}"))?;
-    Ok(Some(unique_dest_path(&dir, safe_name)))
 }
 
 #[cfg(target_os = "windows")]
@@ -1351,21 +1297,8 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
     if size < 0 {
         return Err("无效的文件信息".into());
     }
-    let safe_name = sanitize_download_name(&name);
-    let dest = match resolve_auto_save_dest(&app, &shared, &safe_name)? {
-        Some(path) => path,
-        None => {
-            let app_for_dialog = app.clone();
-            let picked = tokio::task::spawn_blocking(move || {
-                app_for_dialog.dialog().file().set_file_name(safe_name).blocking_save_file()
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
-                return Ok(json!({ "cancelled": true }));
-            };
-            path
-        }
+    let Some(target) = save::choose(&app, &shared, &name, None).await? else {
+        return Ok(json!({ "cancelled": true }));
     };
     // 不设总超时：大文件中转下载的 body 流式读取可能持续数分钟。
     // 代理按设置生效（自定义走 reqwest Proxy，直连强制不走代理，系统默认走环境代理）。
@@ -1382,13 +1315,8 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
     if !resp.status().is_success() {
         return Err(format!("下载失败（{}）", resp.status().as_u16()));
     }
-    let tmp_name = format!(
-        "{}.lumen-{}.part",
-        dest.file_name().and_then(|n| n.to_str()).unwrap_or("download"),
-        random_hex(4)
-    );
-    let tmp = dest.with_file_name(tmp_name);
-    let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
+    let tmp = target.temporary();
+    let mut file = tokio::fs::File::create_new(&tmp).await.map_err(|e| e.to_string())?;
     let mut stream = resp.bytes_stream();
     let mut received: u64 = 0;
     let mut last_emit = Instant::now();
@@ -1422,10 +1350,10 @@ async fn download(app: AppHandle, shared: State<'_, Shared>, id: String, url: St
         let _ = std::fs::remove_file(&tmp);
         return Err("下载数据不完整，请重试".into());
     }
-    if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+    let dest = target.commit(&tmp).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
+        format!("保存失败，请检查下载目录和剩余空间。{e}")
+    })?;
     shared.saved.lock().unwrap().insert(dest.clone());
     Ok(json!({ "cancelled": false, "path": dest.to_string_lossy() }))
 }
@@ -1564,8 +1492,8 @@ async fn receive_discard(shared: State<'_, Shared>, token: String, keep_part: Op
 }
 
 #[tauri::command]
-async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, token: String, name: String) -> Result<Value, String> {
-    let _ = id;
+async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, token: String,
+                      name: String, mode: Option<save::Mode>) -> Result<Value, String> {
     let (temp, size) = {
         let map = shared.incoming.lock().await;
         let entry = map.get(&token).ok_or_else(|| "文件尚未接收完成或已失效".to_string())?;
@@ -1574,47 +1502,49 @@ async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, tok
         }
         (entry.temp.clone(), entry.size)
     };
-    let safe_name = sanitize_download_name(&name);
-    let dest = match resolve_auto_save_dest(&app, &shared, &safe_name)? {
-        Some(path) => path,
-        None => {
-            let app_for_dialog = app.clone();
-            let picked = tokio::task::spawn_blocking(move || {
-                app_for_dialog.dialog().file().set_file_name(safe_name).blocking_save_file()
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
-                return Ok(json!({ "cancelled": true }));
+    let Some(target) = save::choose(&app, &shared, &name, mode).await? else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    let dest = match target.commit(&temp) {
+        Ok(path) => path,
+        Err(_) => {
+            // 跨盘先在目标目录写完临时文件。失败时保留接收令牌供重试。
+            check_space(target.directory(), size).map_err(|_| "保存目录磁盘空间不足")?;
+            let pending = target.temporary();
+            let copy = async {
+                let mut source = tokio::fs::File::open(&temp).await?;
+                let mut file = tokio::fs::File::create_new(&pending).await?;
+                let mut buffer = vec![0; 1024 * 1024];
+                let mut received = 0u64;
+                let mut last_emit = Instant::now();
+                loop {
+                    let count = tokio::io::AsyncReadExt::read(&mut source, &mut buffer).await?;
+                    if count == 0 { break; }
+                    file.write_all(&buffer[..count]).await?;
+                    received += count as u64;
+                    if last_emit.elapsed() >= Duration::from_millis(150) {
+                        let _ = app.emit("lumen:download-progress", json!({ "id": id, "received": received, "total": size }));
+                        last_emit = Instant::now();
+                    }
+                }
+                if received != size {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                file.flush().await?;
+                drop(file);
+                target.commit(&pending)
+            }.await;
+            let path = match copy {
+                Ok(path) => path,
+                Err(error) => {
+                    let _ = tokio::fs::remove_file(pending).await;
+                    return Err(format!("保存失败，请检查磁盘空间和目录权限。{error}"));
+                }
             };
+            let _ = tokio::fs::remove_file(&temp).await;
             path
         }
     };
-    // 同盘 rename，跨盘 copy（与 Electron 版一致）
-    match std::fs::rename(&temp, &dest) {
-        Ok(()) => {}
-        Err(_) => {
-            let dir = dest.parent().ok_or("无效的保存目录")?;
-            check_space(dir, size).map_err(|_| "保存目录磁盘空间不足")?;
-            let pending = dir.join(format!(".lumen-{}.part", random_hex(16)));
-            let copy = async {
-                let mut source = tokio::fs::File::open(&temp).await?;
-                let mut target = tokio::fs::File::create_new(&pending).await?;
-                let copied = tokio::io::copy(&mut source, &mut target).await?;
-                if copied != size {
-                    return Err(std::io::ErrorKind::UnexpectedEof.into());
-                }
-                target.flush().await?;
-                drop(target);
-                tokio::fs::rename(&pending, &dest).await
-            }.await;
-            if let Err(error) = copy {
-                let _ = tokio::fs::remove_file(pending).await;
-                return Err(format!("保存失败，请检查磁盘空间和目录权限。{error}"));
-            }
-            let _ = tokio::fs::remove_file(&temp).await;
-        }
-    }
     shared.incoming.lock().await.remove(&token);
     shared.saved.lock().unwrap().insert(dest.clone());
     Ok(json!({ "cancelled": false, "path": dest.to_string_lossy() }))

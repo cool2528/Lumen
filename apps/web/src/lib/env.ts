@@ -52,7 +52,7 @@ function installTauriShim(): void {
     receiveRestart: (token: string) => call('receive_restart', { token }),
     receiveFinish: (token: string, sha256?: string) => call('receive_finish', { token, sha256 }),
     receiveDiscard: (token: string, keepPart?: boolean) => call('receive_discard', { token, keepPart }),
-    receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
+    receiveSave: (id: string, token: string, name: string, mode?: 'quick' | 'as') => call('receive_save', { id, token, name, mode }),
     transport: connection?.nativeTransport ? {
       room: (enabled: boolean) => call('native_room', { enabled }),
       devices: (forget?: string) => call('native_devices', { forget }),
