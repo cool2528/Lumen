@@ -9,6 +9,7 @@
   "permissions": [
     "allow-get-connection",
     "allow-set-connection",
+    "allow-set-room-endpoint",
     "allow-check-tailnet",
     "allow-diagnostic",
     "allow-export-diagnostics",

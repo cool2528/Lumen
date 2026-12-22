@@ -5,6 +5,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "get_connection",
             "set_connection",
+            "set_room_endpoint",
             "check_tailnet",
             "diagnostic",
             "export_diagnostics",
