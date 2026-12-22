@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-receive-ready"
+description = "Enables the receive_ready command without any pre-configured scope."
+commands.allow = ["receive_ready"]
+
+[[permission]]
+identifier = "deny-receive-ready"
+description = "Denies the receive_ready command without any pre-configured scope."
+commands.deny = ["receive_ready"]

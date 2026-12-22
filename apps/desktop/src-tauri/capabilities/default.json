@@ -23,6 +23,8 @@
     "allow-receive-restart",
     "allow-receive-write",
     "allow-receive-finish",
+    "allow-receive-ready",
+    "allow-receive-recovered",
     "allow-receive-discard",
     "allow-receive-save",
     "allow-pick-download-dir",

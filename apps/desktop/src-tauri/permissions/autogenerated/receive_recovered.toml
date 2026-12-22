@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-receive-recovered"
+description = "Enables the receive_recovered command without any pre-configured scope."
+commands.allow = ["receive_recovered"]
+
+[[permission]]
+identifier = "deny-receive-recovered"
+description = "Denies the receive_recovered command without any pre-configured scope."
+commands.deny = ["receive_recovered"]

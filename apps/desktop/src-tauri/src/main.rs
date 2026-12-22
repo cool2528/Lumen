@@ -36,6 +36,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 #[cfg(feature = "native-transport")]
 mod native_bridge;
+mod recovery;
 mod save;
 
 const DEFAULT_CLOUD_URL: &str = "https://glmd.de5.net";
@@ -740,6 +741,7 @@ struct Incoming {
     size: u64,
     written: u64,
     complete: bool,
+    recovered_name: Option<String>,
 }
 
 /// NativeP2P 手动配对子进程会话（std 子进程，stdout 由读线程转发为事件）
@@ -1382,6 +1384,7 @@ async fn receive_start(
         }
         incoming.insert(token.clone(), Incoming {
             file: None, temp: temp.clone(), size, written: 0, complete: false, digest: None,
+            recovered_name: None,
         });
     }
     let result = tokio::task::spawn_blocking(move || Partial::open(&temp, size, integrity, || false))
@@ -1484,6 +1487,9 @@ async fn receive_finish(shared: State<'_, Shared>, token: String, sha256: Option
 async fn receive_discard(shared: State<'_, Shared>, token: String, keep_part: Option<bool>) -> Result<(), String> {
     if let Some(entry) = shared.incoming.lock().await.remove(&token) {
         drop(entry.file);
+        if entry.complete {
+            let _ = std::fs::remove_file(entry.temp.with_extension("receipt"));
+        }
         if entry.complete || entry.digest.is_none() || !keep_part.unwrap_or(false) {
             let _ = std::fs::remove_file(&entry.temp);
         }
@@ -1546,6 +1552,7 @@ async fn receive_save(app: AppHandle, shared: State<'_, Shared>, id: String, tok
         }
     };
     shared.incoming.lock().await.remove(&token);
+    let _ = std::fs::remove_file(temp.with_extension("receipt"));
     shared.saved.lock().unwrap().insert(dest.clone());
     Ok(json!({ "cancelled": false, "path": dest.to_string_lossy() }))
 }
@@ -1939,7 +1946,12 @@ fn platform_slug() -> &'static str {
 
 async fn init_and_show(app: &AppHandle) -> Result<(), String> {
     let shared = app.state::<Shared>().inner().clone();
-    cleanup_old_incoming(&shared.incoming_root, &shared.incoming_session_dir);
+    let mut restored = HashMap::new();
+    let active = &shared.incoming_session_dir;
+    if cleanup_old_incoming(&shared.incoming_root, active, |old| recovery::restore(old, active, &mut restored)).is_err() {
+        record_diagnostic(&shared, "inbox.restore-failed", json!({}));
+    }
+    shared.incoming.lock().await.extend(restored);
 
     let uses_tailnet = shared.conn.lock().unwrap().settings.mode == "tailnet";
     let detected_tailnet = if uses_tailnet { find_tailnet_address().await } else { None };
@@ -2046,6 +2058,8 @@ fn main() {
             receive_restart,
             receive_write,
             receive_finish,
+            recovery::receive_ready,
+            recovery::receive_recovered,
             receive_discard,
             receive_save,
             pick_download_dir,
@@ -2157,7 +2171,24 @@ fn main() {
                             }
                         });
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let count = handle.state::<Shared>().incoming.lock().await.values()
+                                .filter(|file| file.complete).count();
+                            if count == 0 {
+                                handle.exit(0);
+                                return;
+                            }
+                            show_main_window(&handle);
+                            let exit = handle.clone();
+                            handle.dialog().message(format!("还有 {count} 个文件未保存。退出后将清除这些临时文件。"))
+                                .title("退出 Lumen？")
+                                .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                                    "仍然退出".into(), "返回保存".into()))
+                                .show(move |confirmed| { if confirmed { exit.exit(0); } });
+                        });
+                    }
                     _ => {}
                 });
             // macOS 点击图标只弹出菜单，避免选中「打开」后又切换窗口可见性。

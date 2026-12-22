@@ -96,6 +96,7 @@ pub(super) async fn native_room(
                         size,
                         written: size,
                         complete: true,
+                        recovered_name: None,
                     },
                 );
             }),

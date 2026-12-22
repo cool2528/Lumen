@@ -19,6 +19,8 @@ fn main() {
             "receive_restart",
             "receive_write",
             "receive_finish",
+            "receive_ready",
+            "receive_recovered",
             "receive_discard",
             "receive_save",
             "pick_download_dir",

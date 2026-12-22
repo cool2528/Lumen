@@ -66,6 +66,8 @@ interface Window {
     receiveWrite: (token: string, data: ArrayBuffer) => Promise<void>;
     receiveRestart: (token: string) => Promise<void>;
     receiveFinish: (token: string, sha256?: string) => Promise<void>;
+    receiveReady?: (token: string, name: string) => Promise<void>;
+    receiveRecovered?: () => Promise<{ token: string; name: string; size: number }[]>;
     receiveDiscard: (token: string, keepPart?: boolean) => Promise<void>;
     receiveSave: (id: string, token: string, name: string, mode?: 'quick' | 'as') => Promise<{ cancelled: boolean; path?: string }>;
     openSaved?: (path: string, kind: 'file' | 'folder') => Promise<boolean>;

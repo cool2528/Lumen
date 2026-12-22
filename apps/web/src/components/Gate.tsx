@@ -13,6 +13,7 @@ import type { Theme } from '../lib/theme';
 import { IconBolt, IconCheck, IconCloud, IconCopy, IconSettings, IconWifi } from './icons';
 import ThemeToggle from './ThemeToggle';
 import SettingsSheet from './SettingsSheet';
+import RecoveredFiles from './RecoveredFiles';
 import ServiceLink from './ServiceLink';
 
 type Props = {
@@ -137,6 +138,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
           </button>
         </header>
 
+        {IS_DESKTOP_APP && <RecoveredFiles />}
         <form className="card gate-card" onSubmit={submit}>
           <div className="gate-intro">
             <h2>{visiting ? '收到房间邀请' : target ? '加入房间 ' + target.room : '开始互传'}</h2>

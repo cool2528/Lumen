@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use tauri_plugin_dialog::DialogExt;
 
-fn download_name(name: &str) -> String {
+pub(super) fn download_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {

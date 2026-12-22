@@ -166,9 +166,15 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
-pub fn cleanup_old_incoming(root: &Path, keep: &Path) {
+/// Only reclaim a previous process's private session once its completed
+/// downloads have been moved to the active inbox. Leave it intact on IO errors.
+pub fn cleanup_old_incoming(
+    root: &Path,
+    keep: &Path,
+    mut recover: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let Ok(entries) = fs::read_dir(root) else {
-        return;
+        return Ok(());
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -187,9 +193,11 @@ pub fn cleanup_old_incoming(root: &Path, keep: &Path) {
             && suffix.bytes().all(|b| b.is_ascii_hexdigit())
             && !process_alive(pid)
         {
+            recover(&path)?;
             let _ = fs::remove_dir_all(path);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -221,7 +229,7 @@ mod tests {
         let unknown = dir.join("123-files");
         fs::create_dir(&kept).unwrap();
         fs::create_dir(&unknown).unwrap();
-        cleanup_old_incoming(&dir, &dir.join("new"));
+        cleanup_old_incoming(&dir, &dir.join("new"), |_| panic!("live session")).unwrap();
         assert!(kept.is_dir() && unknown.is_dir());
         fs::remove_dir_all(dir).unwrap();
     }

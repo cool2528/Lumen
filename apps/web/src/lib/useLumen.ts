@@ -283,7 +283,14 @@ export function useLumen() {
       beep('in');
       const info = incomingMeta.current.get(meta.id);
       if (info?.peer === from) incomingMeta.current.delete(meta.id);
-      notify(`收到文件：${info?.peer === from ? info.meta.name : meta.name}`, '接收完成 · 点击查看');
+      const name = info?.peer === from ? info.meta.name : meta.name;
+      if (result.diskToken) {
+        const token = result.diskToken;
+        void window.lumenDesktop?.receiveReady?.(token, name).catch(() => {
+          if (diskTokens.current.has(token)) setError('无法记录待保存文件，请在退出前保存到本机。');
+        });
+      }
+      notify(`收到文件：${name}`, '接收完成 · 点击查看');
     },
     [patchTransfer],
   );
