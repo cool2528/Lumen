@@ -22,6 +22,9 @@ interface LumenDesktopConnection {
   forwardedPorts?: string;
   autoMapPorts?: boolean;
   autoSave?: boolean;
+  nativeTransport?: boolean;
+  nativeRtc?: boolean;
+  nativeQuic?: boolean;
   downloadDir?: string;
   defaultDownloadDir?: string;
   webrtcUdpRange?: { min: number; max: number };
@@ -50,7 +53,8 @@ interface Window {
     version?: string;
     recordDiagnostic?: (name: string, fields: Record<string, string | number | boolean | undefined>) => void;
     connection: LumenDesktopConnection;
-    setConnection: (settings: { mode: LumenDesktopMode; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string; forwardedPorts?: string; autoMapPorts?: boolean; autoSave?: boolean; downloadDir?: string }) => Promise<LumenDesktopConnection>;
+    setConnection: (settings: { mode: LumenDesktopMode; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string; forwardedPorts?: string; autoMapPorts?: boolean; autoSave?: boolean; downloadDir?: string; nativeRtc?: boolean; nativeQuic?: boolean }) => Promise<LumenDesktopConnection>;
+    transport?: import('./lib/nativeTransport').NativeBridge;
     pickDownloadDir?: () => Promise<string | null>;
     checkTailnet?: () => Promise<boolean>;
     mapRtcUdp?: (details: { owner: string; port: number; address?: string }) => Promise<LumenRtcPortMapping | null>;

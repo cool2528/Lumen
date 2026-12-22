@@ -13,17 +13,20 @@ import { addressScope, diagnostic, failureKind, observeRtc } from './diagnostics
 import { adjacentMapping } from './iceMapping';
 import { rtcPorts } from './rtcPorts';
 import { DESKTOP_CONNECTION } from './env';
+import { sourceStream, type SendFile } from './fileSource';
+import type { NativeSignal } from './nativeTransport';
 
-type RtcSignal =
+export type RtcSignal = { generation?: string } & (
   | { kind: 'start' }
   | { kind: 'reset' }
   | { kind: 'offer'; sdp: string }
   | { kind: 'answer'; sdp: string }
-  | { kind: 'ice'; candidate: RTCIceCandidateInit };
+  | { kind: 'ice'; candidate: RTCIceCandidateInit });
 
 type TurnAttempt = { fileId: string; session: string; sender: boolean };
 export type SignalData =
   | RtcSignal
+  | NativeSignal
   | { kind: 'turn'; fileId: string; session: string; data: RtcSignal }
   | { kind: 'native-offer'; code: string }
   | { kind: 'native-answer'; code: string };
@@ -40,11 +43,10 @@ export type IncomingWriter = {
 };
 
 /**
- * 单条直连链路的诊断信息（来自 RTCStats 选中的 candidate-pair）。
- * engine/pairType/natProfile 为 native-p2p 接入预留：原生引擎产出同形状数据后 UI 无需改造。
+ * WebRTC 和原生通道共用的链路信息。浏览器的可选字段来自选中的 candidate-pair。
  */
 export type LinkDetailInfo = {
-  engine?: 'webrtc' | 'native';
+  engine?: 'webrtc' | 'native' | 'native-rtc' | 'native-quic';
   pairType?: 'direct' | 'relay' | 'predicted' | 'manual';
   candidateType?: string;
   remoteCandidateType?: string;
@@ -70,7 +72,7 @@ export type RtcHooks = {
 
 type Task = {
   id: string;
-  file: File;
+  file: SendFile;
   onProgress?: (sent: number, total: number) => void;
   onError?: (reason: string) => void;
 };
@@ -124,6 +126,7 @@ type FileLink = {
 
 type Link = FileLink & {
   key: string;
+  generation?: string;
   pc: RTCPeerConnection;
   trace: ReturnType<typeof observeRtc>;
   dc: RTCDataChannel | null;
@@ -265,6 +268,7 @@ export class RtcManager {
     }
     const link: Link = {
       key, peerId, turn,
+      generation: !turn && isOfferer ? randomId(16) : undefined,
       mode: turn ? 'turn' : 'p2p',
       pc,
       trace: observeRtc(pc, this.myId, peerId, isOfferer),
@@ -620,7 +624,7 @@ export class RtcManager {
         link = current;
       }
     } else {
-      if (signal.kind === 'native-offer' || signal.kind === 'native-answer') return;
+      if (signal.kind === 'native-offer' || signal.kind === 'native-answer' || signal.kind === 'native-file') return;
       data = signal;
       if (data.kind === 'reset') {
         const previous = this.links.get(from);
@@ -631,6 +635,11 @@ export class RtcManager {
         return;
       }
       link = this.ensure(from);
+      if (link && data.generation) {
+        if (typeof data.generation !== 'string' || !/^[a-z0-9]{16}$/.test(data.generation)) return;
+        if (link.generation && link.generation !== data.generation) return;
+        if (data.kind === 'offer') link.generation = data.generation;
+      }
     }
     if (!link) return;
     link.trace?.signal('in', data);
@@ -729,7 +738,8 @@ export class RtcManager {
   private sendSignal(link: Link, data: RtcSignal): void {
     const turn = link.turn;
     const sent = this.hooks.sendSignal(link.peerId, turn
-      ? { kind: 'turn', fileId: turn.fileId, session: turn.session, data } : data);
+      ? { kind: 'turn', fileId: turn.fileId, session: turn.session, data }
+      : link.generation ? { ...data, generation: link.generation } : data);
     link.trace?.signal('out', data, sent);
   }
 
@@ -781,7 +791,7 @@ export class RtcManager {
   }
 
   /** 把文件排进该对端的发送队列 */
-  enqueue(peerId: string, mode: StreamMode, id: string, file: File, onProgress?: (s: number, t: number) => void, onError?: (reason: string) => void): void {
+  enqueue(peerId: string, mode: StreamMode, id: string, file: SendFile, onProgress?: (s: number, t: number) => void, onError?: (reason: string) => void): void {
     const link = mode === 'live' ? this.liveLinks.get(peerId) : this.links.get(mode === 'turn' ? turnKey(peerId, id) : peerId);
     if (link?.dc?.readyState !== 'open') {
       onError?.(mode === 'live' ? '房间连接已断开，请重试' : mode === 'turn' ? 'TURN 中继已断开，请重试' : '点对点连接已断开，请重试');
@@ -844,11 +854,10 @@ export class RtcManager {
       let lastAck = resumeFrom;
       if (resumeFrom > 0) {
         outgoing.acknowledged = Math.max(outgoing.acknowledged, resumeFrom);
-        task.onProgress?.(sent, total);
+        if (sent < total) task.onProgress?.(sent, total);
       }
       stage = 'stream';
-      const source = resumeFrom > 0 ? task.file.slice(resumeFrom) : task.file;
-      const reader = source.stream().getReader();
+      const reader = sourceStream(task.file, resumeFrom).getReader();
       try {
         while (true) {
           const { done, value } = await reader.read();

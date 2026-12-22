@@ -50,6 +50,17 @@ function installTauriShim(): void {
     receiveFinish: (token: string) => call('receive_finish', { token }),
     receiveDiscard: (token: string, keepPart?: boolean) => call('receive_discard', { token, keepPart }),
     receiveSave: (id: string, token: string, name: string) => call('receive_save', { id, token, name }),
+    transport: connection?.nativeTransport ? {
+      room: (enabled: boolean) => call('native_room', { enabled }),
+      command: (action: unknown) => call('native_transport', { action }),
+      listen: (callback: (payload: unknown) => void) =>
+        listen('lumen:transport', event => callback(event.payload)),
+      listenFiles: (callback: (payload: unknown) => void) =>
+        listen('lumen:files', event => callback(event.payload)),
+      pick: () => call('native_pick'),
+      read: (token: string, offset: number, length: number) => call('native_read', { token, offset, length }),
+      stage: (token: string) => call('native_stage', { token }),
+    } : undefined,
     pickDownloadDir: () => call<string | null>('pick_download_dir'),
     openSaved: (path: string, kind: string) => call('open_saved', { path, kind }),
     nativeP2pStatus: () => call('native_p2p_status'),
@@ -193,6 +204,8 @@ export async function setDesktopConnection(
   autoMapPorts?: boolean,
   autoSave?: boolean,
   downloadDir?: string,
+  nativeRtc?: boolean,
+  nativeQuic?: boolean,
 ): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
   const info = await window.lumenDesktop.setConnection({
@@ -204,6 +217,8 @@ export async function setDesktopConnection(
     autoMapPorts,
     autoSave,
     downloadDir: downloadDir?.trim(),
+    nativeRtc,
+    nativeQuic,
   }).catch((error: unknown) => {
     // Electron 拒绝值是 Error 对象，Tauri 是字符串——两种都归一成可读消息
     const message = typeof error === 'string'
