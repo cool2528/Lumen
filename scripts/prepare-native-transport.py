@@ -1,10 +1,14 @@
 """Build the opt-in desktop SDK and stage its sidecar and notices for Tauri."""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "apps/desktop"
@@ -47,34 +51,69 @@ def stage_notices(source, openssl):
         "For libdatachannel and its dependencies see THIRD_PARTY_NOTICES.md.\n", encoding="utf-8")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=ROOT.parent / "native-p2p")
-    parser.add_argument("--openssl", type=Path, default=os.environ.get("OPENSSL_ROOT_DIR"))
-    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
-    parser.add_argument("--test", action="store_true", help="Run CTest and Rust transfers, build the browser fixtures")
-    parser.add_argument("--bundle", action="store_true", help="Build a local NSIS, DMG or DEB with Tauri")
-    args = parser.parse_args()
-    if not args.openssl:
-        parser.error("Provide a static OpenSSL 3.5+ prefix via --openssl or OPENSSL_ROOT_DIR")
+def stage_sdk(archive, expected, host):
+    # Validate the digest supplied by the caller before reading any archive metadata.
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != expected.lower():
+        raise SystemExit("NativeP2P SDK SHA-256 mismatch")
+    platforms = {
+        "x86_64-pc-windows-msvc": "windows-x64",
+        "x86_64-unknown-linux-gnu": "linux-x64",
+        "aarch64-unknown-linux-gnu": "linux-arm64",
+        "aarch64-apple-darwin": "macos-arm64",
+        "x86_64-apple-darwin": "macos-x64",
+    }
+    build = DESKTOP / "native-transport/target" / f"sdk-{digest}"
+    peer = "bin/p2p_peer" + (".exe" if WINDOWS else "")
+    notices = ["NativeP2P.txt", "THIRD_PARTY_NOTICES.md", "libjuice.txt", "ngtcp2.txt",
+               "libdatachannel.txt", "usrsctp.md", "plog.txt", "OpenSSL.txt", "SOURCE.txt"]
+    with zipfile.ZipFile(archive) as package:
+        delivery = json.loads(package.read("DELIVERY.json"))
+        sdk = delivery.get("sdk", {})
+        if (delivery.get("format") != "NativeP2PDelivery/v1" or delivery.get("project") != "NativeP2P"
+                or not re.fullmatch(r"[a-f0-9]{40}", delivery.get("git_revision", ""))
+                or not re.fullmatch(r"0\.4\.\d+", sdk.get("version", ""))):
+            raise SystemExit("Expected a NativeP2P 0.4 desktop SDK")
+        if host not in platforms or sdk.get("platform") != platforms[host] or sdk.get("peer") != peer:
+            raise SystemExit(f"NativeP2P SDK does not match Rust host {host}")
+        libraries = sdk["libraries"]
+        pattern = r"lib/[\w-]+\.lib" if WINDOWS else r"lib/lib[\w-]+\.a"
+        if (not libraries or len(libraries) != len(set(libraries))
+                or not all(re.fullmatch(pattern, name, re.ASCII) for name in libraries)):
+            raise SystemExit("Invalid NativeP2P library list")
+        records = {item["path"]: item for item in delivery["files"]}
+        for name in [*libraries, peer, *("native-notices/" + n for n in notices)]:
+            record = records[name]
+            payload = package.read(name)
+            if len(payload) != record["bytes"] or hashlib.sha256(payload).hexdigest() != record["sha256"]:
+                raise SystemExit(f"Damaged SDK file: {name}")
+            path = build / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            if not path.is_file() or path.read_bytes() != payload:
+                path.write_bytes(payload)
+    (build / peer).chmod(0o755)
+    shutil.copytree(build / "native-notices", BIN / "native-notices", dirs_exist_ok=True)
+    manifest = build / "nativep2p-Release.txt"
+    contents = "".join(f"{build / name}\n" for name in libraries)
+    if not manifest.is_file() or manifest.read_text(encoding="utf-8") != contents:
+        manifest.write_text(contents, encoding="utf-8")
+    print(f"Using verified NativeP2P {sdk['version']} {sdk['platform']} {delivery['git_revision']}", flush=True)
+    return build
+
+
+def build_sdk(args):
     source = args.source.resolve()
     openssl = args.openssl.resolve()
     build = source / "build-desktop"
     if not (source / "include/nativep2p/webrtc.h").is_file():
-        parser.error("--source must contain a NativeP2P checkout with the WebRTC SDK")
-    host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
-    suffix = ".exe" if WINDOWS else ""
-    node = BIN / f"node-{host}{suffix}"
-    node_license = Path(f"{node}.LICENSE")
-    if args.bundle and not (node.is_file() and node_license.is_file()):
-        parser.error("Run bash scripts/fetch-node-sidecar.sh to stage Node and its license before bundling")
+        raise SystemExit("--source must contain a NativeP2P checkout with the WebRTC SDK")
     run(sys.executable, source / "scripts/prepare_webrtc.py", *([] if args.test else ["--sdk-only"]))
     extra = []
     if WINDOWS:
         extra = ["-G", "Visual Studio 17 2022", "-A", "x64", "-DOPENSSL_MSVC_STATIC_RT=OFF"]
     elif sys.platform == "darwin":
         extra = ["-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"]
-        os.environ["MACOSX_DEPLOYMENT_TARGET"] = "12.0"
     run("cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
         "-DNATIVEP2P_ENABLE_WEBRTC=ON", "-DNATIVEP2P_BUILD_WEBRTC_PROBE=" + ("ON" if args.test else "OFF"),
         "-DOPENSSL_USE_STATIC_LIBS=ON", f"-DOPENSSL_ROOT_DIR={openssl}", *extra)
@@ -82,12 +121,39 @@ def main():
     if args.test:
         targets += ["p2p_tests", "p2p_webrtc_tests", "p2p_webrtc_probe", "p2p_ice_server"]
     run("cmake", "--build", build, "--config", "Release", "--parallel", args.jobs, "--target", *targets)
+    stage_notices(source, openssl)
+    return build
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--source", type=Path, default=ROOT.parent / "native-p2p")
+    inputs.add_argument("--sdk", type=Path, help="Use a local NativeP2P desktop SDK ZIP without building C++")
+    parser.add_argument("--sdk-sha256", help="Trusted SHA-256 digest of --sdk")
+    parser.add_argument("--openssl", type=Path, default=os.environ.get("OPENSSL_ROOT_DIR"))
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--test", action="store_true", help="Run Rust transfers and, for source builds, CTest")
+    parser.add_argument("--bundle", action="store_true", help="Build a local NSIS, DMG or DEB with Tauri")
+    args = parser.parse_args()
+    if bool(args.sdk) != bool(args.sdk_sha256):
+        parser.error("--sdk and --sdk-sha256 must be supplied together")
+    if not args.sdk and not args.openssl:
+        parser.error("Provide a static OpenSSL 3.5+ prefix via --openssl or OPENSSL_ROOT_DIR")
+    if sys.platform == "darwin":
+        os.environ["MACOSX_DEPLOYMENT_TARGET"] = "12.0"
+    host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
+    suffix = ".exe" if WINDOWS else ""
+    node = BIN / f"node-{host}{suffix}"
+    node_license = Path(f"{node}.LICENSE")
+    if args.bundle and not (node.is_file() and node_license.is_file()):
+        parser.error("Run bash scripts/fetch-node-sidecar.sh to stage Node and its license before bundling")
+    build = stage_sdk(args.sdk, args.sdk_sha256, host) if args.sdk else build_sdk(args)
     manifest = build / "nativep2p-Release.txt"
     for line in manifest.read_text(encoding="utf-8").splitlines():
         path = Path(line)
         if path.suffix not in (".lib", ".a") or not path.is_file():
             raise SystemExit(f"Expected a static SDK library: {path}")
-    stage_notices(source, openssl)
     # Keep the preview's installed executables distinct from the stable app
     # and from the system Node.js executable in /usr/bin.
     shutil.copy2(build / "bin" / f"p2p_peer{suffix}", BIN / f"lumen-native-peer-{host}{suffix}")
@@ -99,11 +165,12 @@ def main():
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
             output.write(f"NATIVEP2P_LINK_MANIFEST={manifest}\n")
-            if args.test:
+            if args.test and not args.sdk:
                 output.write(f"NATIVEP2P_WEBRTC_PROBE={build / 'bin' / ('p2p_webrtc_probe' + suffix)}\n")
                 output.write(f"NATIVEP2P_ICE_SERVER={build / 'bin' / ('p2p_ice_server' + suffix)}\n")
     if args.test:
-        run("ctest", "--test-dir", build, "-C", "Release", "--output-on-failure")
+        if not args.sdk:
+            run("ctest", "--test-dir", build, "-C", "Release", "--output-on-failure", "--no-tests=error")
         run("cargo", "test", "--locked", cwd=DESKTOP / "file-io")
         run("cargo", "test", "--locked", cwd=DESKTOP / "native-transport")
         run("cargo", "build", "--locked", "--example", "room_peer", cwd=DESKTOP / "native-transport")
@@ -111,6 +178,10 @@ def main():
         target = {"win32": "nsis", "darwin": "dmg", "linux": "deb"}[sys.platform]
         run("node", ROOT / "node_modules/@tauri-apps/cli/tauri.js", "build", "--features", "native-transport",
             "--config", "src-tauri/tauri.native.conf.json", "--bundles", target, "--", "--locked", cwd=DESKTOP)
+        if args.test:
+            tauri = DESKTOP / "src-tauri"
+            os.environ["TAURI_CONFIG"] = (tauri / "tauri.native.conf.json").read_text(encoding="utf-8")
+            run("cargo", "test", "--locked", "--features", "native-transport", cwd=tauri)
 
 
 if __name__ == "__main__":
