@@ -86,6 +86,7 @@ export class RoomHub {
       platform: (incoming.platform || '').slice(0, 32),
       joinedAt: Date.now(),
       liveFiles: this.tailnet && incoming.liveFiles === true && isLivePeerId(id) ? true : undefined,
+      nativeFiles: !this.tailnet && incoming.nativeFiles === 1 ? 1 : undefined,
     };
 
     const conn: Conn = { ws, peer, room: roomCode, alive: true };

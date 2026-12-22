@@ -426,6 +426,7 @@ export class ChatRoom implements DurableObject {
       platform: String(incoming?.platform || '').slice(0, 32),
       joinedAt: Date.now(),
       liveFiles: incoming?.liveFiles === true && isLivePeerId(id) ? true : undefined,
+      nativeFiles: incoming?.nativeFiles === 1 ? 1 : undefined,
     };
     const history = await this.history();
     if (ws.readyState !== WebSocket.OPEN) return;

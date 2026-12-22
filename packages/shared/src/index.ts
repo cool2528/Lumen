@@ -60,6 +60,8 @@ export type Peer = {
   /** 客户端声明的平台，用于 UI 标识 */
   platform?: string;
   liveFiles?: true;
+  /** 仅声明可尝试通过外部信令配对，传输前仍需两端核对安全码。 */
+  nativeFiles?: 1;
   joinedAt: number;
 };
 

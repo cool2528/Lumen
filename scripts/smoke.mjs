@@ -100,6 +100,7 @@ async function main() {
   const a = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
   const b = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
   const got = { welcomeA: false, welcomeB: false, peersA: false, chatB: false, signalB: false };
+  let capabilities = false;
   let idA = '';
   let idB = '';
 
@@ -124,7 +125,11 @@ async function main() {
             idB = m.you.id;
           }
         }
-        if (m.t === 'peers' && label === 'a' && m.peers.length === 2) got.peersA = true;
+        if (m.t === 'peers' && label === 'a' && m.peers.length === 2) {
+          got.peersA = true;
+          capabilities = m.peers.find(p => p.name === '甲')?.nativeFiles === 1
+            && !('nativeFiles' in m.peers.find(p => p.name === '乙'));
+        }
         if (m.t === 'chat' && label === 'b' && m.record?.text === 'hello-lumen') got.chatB = true;
         if (m.t === 'signal' && label === 'b' && m.data?.kind === 'offer') got.signalB = true;
         maybeDone();
@@ -132,8 +137,8 @@ async function main() {
     };
     wire(a, 'a');
     wire(b, 'b');
-    a.on('open', () => a.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '甲' } })));
-    b.on('open', () => setTimeout(() => b.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '乙' } })), 80));
+    a.on('open', () => a.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '甲', nativeFiles: 1 } })));
+    b.on('open', () => setTimeout(() => b.send(JSON.stringify({ t: 'join', room: 'SMOKE', peer: { name: '乙', nativeFiles: 2 } })), 80));
     a.on('error', reject);
     b.on('error', reject);
 
@@ -145,6 +150,7 @@ async function main() {
   });
 
   check('WebSocket 双人入房', got.welcomeA && got.welcomeB && got.peersA);
+  check('仅转发已支持的 NativeP2P 文件协议版本', capabilities);
   check('聊天广播', got.chatB);
   check('WebRTC 信令定向转发', got.signalB);
 
