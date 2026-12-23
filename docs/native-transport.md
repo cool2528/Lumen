@@ -81,7 +81,8 @@ python3 scripts/prepare-native-transport.py --test --bundle
 - [准备脚本](../scripts/prepare-native-transport.py) 支持 `--source` 指定 NativeP2P 源码目录，`--openssl` 指定静态 OpenSSL 3.5+ 前缀。非标准布局可用 `OPENSSL_LICENSE_FILE` 指向该版本许可。它构建 SDK 和诊断程序，生成链接清单，收集许可，并调用 Tauri。`--test` 运行 CTest 和 Rust 传输测试，构建两个互通测试程序。省略 `--bundle` 可只准备 SDK 和测试。
 - 自行运行 Cargo 时，将 `NATIVEP2P_LINK_MANIFEST` 设为脚本打印的 `build-desktop/nativep2p-Release.txt` 绝对路径。清单只在该构建环境有效。Tauri 的 `native-transport` feature 与 [试用包配置](../apps/desktop/src-tauri/tauri.native.conf.json) 配套使用。
 - 输出位于 `apps/desktop/src-tauri/target/release/bundle/` 下的 `nsis`、`deb` 或 `dmg`。应用标识为 `com.lumen.desktop.native`，主程序及两个子程序使用 `lumen-native` 前缀，许可文件位于资源目录的 `native-notices`。保留原有发行工作流和常规版应用标识。
-- [独立 GitHub Actions 工作流](../.github/workflows/native-transport.yml) 只接受手动触发。两个仓库的改动都提交并可访问后，输入 NativeP2P 完整 40 位提交 SHA。工作流先验证源码和 SDK，再用 SDK 构建安装包。Windows、Linux 临时运行器还会执行安装和卸载，macOS 挂载并校验应用签名。保留试用产物 7 天，不部署 Worker 或创建发行版。本轮未触发远端构建。
+- 手动运行 [NativeP2P 桌面试验包](../.github/workflows/native-transport.yml) 时，输入 NativeP2P 完整 40 位提交 SHA。工作流先验证源码和 SDK，再用 SDK 构建安装包。Windows、Linux 临时运行器还会执行安装和卸载，macOS 挂载并校验应用签名。完整试用产物保留 7 天，不部署 Worker 或创建发行版。
+- 公开发布时，手动运行 [Lumen App Release](../.github/workflows/release.yml)，填写版本号，勾选「同时构建 Lumen Native 双协议桌面版」和「发布到 GitHub Releases」。流程使用固定的 NativeP2P 提交，给普通版与双协议版写入同一版本号。四个双协议安装包通过测试后，随常规安装包一起发布。带有 `-rc.` 的版本标为预发布。
 - 在干净的 Lumen 提交上运行 `python scripts/package-native-preview.py --pair "$SDK_ZIP" "$INSTALLER" --output release/preview` 可收集同一版本的两仓源码、SDK、安装包和校验清单。SDK 旁需有 `native-p2p-source.zip`。多平台时重复传入 `--pair`，使用新的输出目录。
 
 ## 测试与排查
@@ -109,7 +110,7 @@ node scripts/native-desktop-e2e.mjs --worker --large
 - 从 Windows NSIS 和 Linux DEB 分别解包启动 Release 客户端。Linux（WSL2、WebKitGTK）建局域网房间，Windows（WebView2）粘贴完整邀请链接加入，Chrome 作为第三端。三端各发一个文件，其余两端保存，六份内容核对一致。Windows 退出邀请房间后，确认配置未改并重新在原服务一键建房。两包各自的内置 Node 均通过 13 项冒烟测试。两个平台的桌面桥测试各通过 7 项。
 - Chrome 159、Edge 159 和 Firefox 159 各完成三组原生 WebRTC 往返，覆盖双方发起协商、空文件和非整块数据。Node 服务源码版和打包版各通过 13 项冒烟测试，RTC 与房间测试通过 29 项，网页端到端检查通过 53 项。预览和生产 Worker 均通过本地构建预检，未部署线上服务。
 - WSL2 的 Ubuntu 24.04 隔离网络中，两个协议在 IPv4、IPv6、延迟和模拟移动网络共八项内容核对通过。16 MiB 文件在延迟环境下原生 WebRTC 和 QUIC 分别为 9.27 和 25.87 MiB/s，在限速并有抖动丢包的环境下分别为 0.38 和 3.66 MiB/s。仅为本机各一次测量，不能代表实际公网。
-- 本轮没有在用户系统上安装卸载、发布签名、部署线上服务或验证 macOS、Safari、手机真机和跨运营商网络。
+- Windows 与 Linux 已在临时运行器上试装和卸载，macOS 的两种架构已在 GitHub Actions 上通过构建、签名完整性和传输测试。用户电脑上的安装与跨系统互传、Safari、手机真机和跨运营商网络仍需验证。本轮没有部署线上服务。
 
 ### 前一版验证记录
 
@@ -120,7 +121,7 @@ node scripts/native-desktop-e2e.mjs --worker --large
 - Windows 两个 Tauri 进程与一个网页端实测双开、各开一项、全关及旧服务和旧网页（`9258d8e`）五种组合，核对保存内容。另在真实 WebView2 中验证了信任勾选、跨房间配对、撤销、单方信任和两个设置预设。
 - Windows NSIS 解包运行。Linux DEB 在 WSL2 的隔离 Ubuntu 24.04 根目录安装，核对依赖、文件和版本后，使用其中的 Release 客户端建局域网房间。Windows 客户端和 Chrome 加入。三个发送方各发一个文件，其余两端保存，六次内容核对全部通过。两台桌面间使用 QUIC，双方与 Chrome 使用原生 WebRTC。该 Linux 环境的 WebKitGTK 未提供 `RTCPeerConnection`，验证了原生引擎可以独立工作。结束后执行 `dpkg --purge`，确认客户端及资源已清除。
 - 两个安装包均已核对内置资源和许可，使用各自包内的 Node 运行服务冒烟测试，各 13/13 通过。Linux 图形测试环境缺少部分 GStreamer 音频插件，未验证提示音。Linux 包使用同一版本的 Web 和 Node 构建产物，桌面程序、SDK 和 DEB 在 WSL2 内编译打包。
-- Windows 版 Playwright WebKit 27.2 没有提供 `RTCPeerConnection`。尚未在实机验证 Windows 安装卸载、macOS 构建、Safari、跨运营商、公网 IPv6、热点切换和真实受限 UDP 网络。各平台的签名和公证尚未进入正式发布流程。
+- Windows 版 Playwright WebKit 27.2 没有提供 `RTCPeerConnection`。Safari、跨运营商、公网 IPv6、热点切换和真实受限 UDP 网络尚待实测。各平台的正式发行签名和公证尚未进入发布流程。
 
 ### 大文件实测
 
