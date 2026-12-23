@@ -135,8 +135,21 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          find apps/desktop/src-tauri/target/release/bundle -type f -name 'Lumen*' \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release/ \;
+          find apps/desktop/src-tauri/target/release/bundle -type f -name 'Lumen*' \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' \) -exec cp {} release/ \;
           ls -lh release/
+      - name: 整理 Linux 普通版 deb，试装并卸载
+        if: matrix.platform == 'linux'
+        run: |
+          bash scripts/package-linux-deb.sh apps/desktop/src-tauri/target/release/bundle/deb/Lumen*.deb release
+          sudo dpkg -i release/lumen-desktop_*.deb
+          test -x /usr/bin/lumen-desktop
+          bin=/usr/lib/lumen-desktop/bin
+          "$bin/node" --version
+          "$bin/p2p-peer" --version
+          cmp apps/server/dist/index.mjs "/usr/lib/lumen-desktop/lib/Lumen 流明/server/server.mjs"
+          sudo dpkg --purge lumen-desktop
+          test ! -L /usr/bin/lumen-desktop
+          test ! -d /usr/lib/lumen-desktop
       - name: 检查安装包
         env:
           EXPECTED: ${{ matrix.expected }}
