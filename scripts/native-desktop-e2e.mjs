@@ -116,7 +116,10 @@ async function join(browser, url, id, sources, options = {}) {
     localStorage.setItem(files ? 'lumen.peerId@' + url : 'lumen.peerId', id);
     const BrowserRtc = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends BrowserRtc {
-      constructor(config) { super({ ...config, iceServers: config.iceTransportPolicy === 'relay' ? config.iceServers : [] }); }
+      constructor(config) {
+        const local = options.stun ? [{ urls: options.stun }] : [];
+        super({ ...config, iceServers: config.iceTransportPolicy === 'relay' ? config.iceServers : local });
+      }
     };
     if (options.noRtc) window.RTCPeerConnection = undefined;
     const send = WebSocket.prototype.send;
@@ -251,7 +254,11 @@ async function checkTurn(browser, url) {
     process.env.LUMEN_TEST_BIND = bind;
     const left = await join(browser, url, 'turnleft1', [file], options);
     const right = await join(browser, url, 'turnright2', [], options);
-    const web = await join(browser, url, 'turnweb03', null, { room: options.room, dropDirect: true });
+    // Use the fixture's STUN endpoint in place of the app's public STUN servers.
+    // A host-only browser may advertise just an mDNS name that CI cannot resolve.
+    const web = await join(browser, url, 'turnweb03', null, {
+      room: options.room, dropDirect: true, stun: `stun:${bind}:${port}`,
+    });
     pages.push(left.page, right.page, web.page);
     await left.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
     await choose(left.page);
