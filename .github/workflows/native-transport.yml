@@ -1,6 +1,14 @@
 name: NativeP2P 桌面试验包
 
 on:
+  workflow_call:
+    inputs:
+      native_commit:
+        required: true
+        type: string
+      app_version:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       native_commit:
@@ -20,7 +28,7 @@ jobs:
       matrix:
         include:
           - { os: windows-2022, platform: windows-x64, bundle: 'nsis/Lumen Native_*.exe' }
-          - { os: macos-26, platform: macos-arm64, bundle: 'dmg/Lumen Native_*.dmg' }
+          - { os: macos-15, platform: macos-arm64, bundle: 'dmg/Lumen Native_*.dmg' }
           - { os: macos-15-intel, platform: macos-x64, bundle: 'dmg/Lumen Native_*.dmg' }
           - { os: ubuntu-24.04, platform: linux-x64, bundle: 'deb/Lumen Native_*.deb' }
     defaults:
@@ -87,6 +95,11 @@ jobs:
           bash scripts/fetch-node-sidecar.sh
           python scripts/prepare-native-transport.py --test
           python ../native-p2p/scripts/package.py --sdk
+      - name: 同步发布版本
+        if: inputs.app_version != ''
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
+        run: node scripts/set-version.mjs
       - name: 使用已校验的 SDK 构建试用包
         env:
           APPLE_SIGNING_IDENTITY: '-'
@@ -164,12 +177,24 @@ jobs:
       - name: 验证 Edge 双向收发
         if: runner.os == 'Windows'
         run: LUMEN_BROWSER=edge node scripts/native-webrtc-e2e.mjs
-      - name: 收集源码、安装包、SDK 和版本校验清单
+      - name: 收集发布安装包或完整试用包
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
         run: |
           bundle='apps/desktop/src-tauri/target/release/bundle/${{ matrix.bundle }}'
-          python scripts/package-native-preview.py --output release/preview --pair \
-            ../native-p2p/dist/native-p2p-sdk-*-${{ matrix.platform }}.zip \
-            "${bundle%%\**}"*."${bundle##*.}"
+          files=("${bundle%%\**}"*."${bundle##*.}")
+          test "${#files[@]}" = 1
+          installer=${files[0]}
+          test -f "$installer"
+          if [[ -n "$APP_VERSION" ]]; then
+            name=$(basename "$installer")
+            [[ "$name" == "Lumen Native_${APP_VERSION}_"* ]]
+            mkdir -p release/preview
+            cp "$installer" "release/preview/${name/ /-}"
+          else
+            python scripts/package-native-preview.py --output release/preview --pair \
+              ../native-p2p/dist/native-p2p-sdk-*-${{ matrix.platform }}.zip "$installer"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-native-${{ matrix.platform }}
