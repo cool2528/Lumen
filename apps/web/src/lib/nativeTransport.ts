@@ -107,7 +107,7 @@ class Link {
   }
 }
 
-const reasonText = (reason: string) => {
+const reasonText = (reason: string, direction?: 'in' | 'out') => {
   switch (reason) {
     case 'browser-limit': return '浏览器接收文件上限为 200 MiB，请使用桌面端接收更大的文件';
     case 'disk': return '接收文件写入失败，请检查磁盘空间';
@@ -117,7 +117,7 @@ const reasonText = (reason: string) => {
     case 'integrity': return '文件完整性校验失败，请重新发送';
     case 'source': case 'quic-source': return '源文件读取失败，请重新选择';
     case 'authentication': case 'rejected': return '安全码未确认，已停止本次传输';
-    case 'peer-abort': return '对方已取消或无法接收文件';
+    case 'peer-abort': return direction === 'in' ? '对方已取消发送' : '对方已取消或无法接收文件';
     case 'cancelled': return '传输已取消';
     case 'timeout': return '等待对方确认超时，请重试';
     default: return '直连已中断，请重试';
@@ -354,13 +354,13 @@ export class NativeTransport {
         if (event.direction === 'in') {
           link.pending.delete(event.id);
           link.incoming.delete(event.id);
-          this.hooks.onIncomingError(peer, event.id, reasonText(event.reason));
+          this.hooks.onIncomingError(peer, event.id, reasonText(event.reason, event.direction));
         } else {
           const task = link.sending(event.id);
           if (!task) break;
           link.remove(task);
           this.waitingState(link, event.id, 'failed');
-          task.error(reasonText(event.reason));
+          task.error(reasonText(event.reason, event.direction));
           this.pump(link);
         }
         if (link.turn) this.close(link, 'turn-failed');

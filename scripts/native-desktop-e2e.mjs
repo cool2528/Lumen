@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, createReadStream } from 'node:fs';
-import { mkdtemp, mkdir, readdir, rm, writeFile, open } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readdir, rm, writeFile, open } from 'node:fs/promises';
 import { tmpdir, networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -439,7 +439,9 @@ async function checkSaveAll({ page, host }) {
 
 async function checkPreparation() {
   const options = { room: 'PRE123' };
-  const a = await join(browser, url, 'prepclient01', [sources[3], sources[2]], options);
+  const active = path.join(temp, 'active.bin');
+  await link(sources[3], active);
+  const a = await join(browser, url, 'prepclient01', [sources[3], sources[2], active], options);
   const b = await join(browser, url, 'prepclient02', [], options);
   const c = await join(browser, url, 'prepweb', null, options);
   pages.push(a.page, b.page, c.page);
@@ -461,11 +463,18 @@ async function checkPreparation() {
   await file.getByRole('button', { name: '继续传输 limit.bin' }).click();
   await file.getByRole('progressbar', { name: '正在检查文件' }).waitFor();
   await file.getByRole('button', { name: '取消传输 limit.bin' }).click();
-  await b.page.locator('.filecard.failed').filter({ hasText: '对方已取消发送' }).waitFor();
+  const cancelled = name => b.page.locator('.filecard.failed').filter({ hasText: name })
+    .filter({ hasText: '对方已取消发送' }).waitFor();
+  await cancelled('limit.bin');
+  // After the receiver starts, QUIC delivers the cancellation instead of the pending signal.
+  await choose(a.page);
+  await fileCard(b.page, 'active.bin', 'active');
+  await a.page.getByRole('button', { name: '取消传输 active.bin' }).click();
+  await cancelled('active.bin');
   assert.equal(b.host.received.length, 1);
   assert.deepEqual(a.host.sent.map(e => e.engine).sort(), ['quic', 'rtc']);
   assert.ok(a.host.sent.every(e => e.id === b.host.received[0].id), '仅小文件能完成两条发送');
-  console.log('✓ 大文件准备中可暂停，让小文件先发，继续和取消同步到收件方');
+  console.log('✓ 大文件准备中可暂停，让小文件先发，准备中和接收中取消均通知收件方');
 }
 
 try {
