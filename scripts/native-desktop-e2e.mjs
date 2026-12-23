@@ -131,6 +131,7 @@ async function join(browser, url, id, sources, options = {}) {
       if (typeof data !== 'string') window.liveFrames++;
       else {
         const msg = JSON.parse(data);
+        if (msg.t === 'join') window.roomSocket = this;
         if (options.legacyLimit && msg.t === 'join') {
           delete msg.peer.receiveLimit;
           data = JSON.stringify(msg);
@@ -249,10 +250,12 @@ async function checkTurn(browser, url) {
     ]);
     const { port } = JSON.parse(line);
     const file = path.join(temp, 'turn-only.bin');
+    const cancelled = path.join(temp, 'turn-cancel.bin');
     await writeFile(file, randomBytes(2 * 1024 * 1024 + 333));
+    await link(file, cancelled);
     const options = { room: 'TURN94', noRtc: true, dropDirect: true, nativeQuic: false };
     process.env.LUMEN_TEST_BIND = bind;
-    const left = await join(browser, url, 'turnleft1', [file], options);
+    const left = await join(browser, url, 'turnleft1', [file, cancelled], options);
     const right = await join(browser, url, 'turnright2', [], options);
     // Use the fixture's STUN endpoint in place of the app's public STUN servers.
     // A host-only browser may advertise just an mDNS name that CI cannot resolve.
@@ -262,16 +265,20 @@ async function checkTurn(browser, url) {
     pages.push(left.page, right.page, web.page);
     await left.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
     await choose(left.page);
-    const failed = await fileCard(left.page, 'turn-only.bin', 'failed', 40000);
-    assert.equal(await left.page.evaluate(() => window.announced.length), 0);
-    await failed.getByText('其他发送方式', { exact: true }).click();
-    await failed.getByText('使用 TURN 中继', { exact: true }).click();
-    const panel = left.page.getByRole('dialog', { name: '使用 TURN 中继' });
-    const inputs = panel.locator('input.input');
-    await inputs.nth(0).fill(`turn:${bind}:${port}?transport=udp`);
-    await inputs.nth(1).fill('test');
-    await inputs.nth(2).fill(password);
-    await panel.locator('button[type=submit]').click();
+    await choose(left.page);
+    const startTurn = async (name, announced) => {
+      const failed = await fileCard(left.page, name, 'failed', 40000);
+      assert.equal(await left.page.evaluate(() => window.announced.length), announced);
+      await failed.getByText('其他发送方式', { exact: true }).click();
+      await failed.getByText('使用 TURN 中继', { exact: true }).click();
+      const panel = left.page.getByRole('dialog', { name: '使用 TURN 中继' });
+      const inputs = panel.locator('input.input');
+      await inputs.nth(0).fill(`turn:${bind}:${port}?transport=udp`);
+      await inputs.nth(1).fill('test');
+      await inputs.nth(2).fill(password);
+      await panel.locator('button[type=submit]').click();
+    };
+    await startTurn('turn-only.bin', 0);
     await Promise.all([left.page, right.page, web.page].map(page => fileCard(page, 'turn-only.bin')));
     const [sent] = await left.page.evaluate(() => window.announced);
     assert.equal(sent.mode, 'turn');
@@ -283,6 +290,50 @@ async function checkTurn(browser, url) {
     assert.ok(!JSON.stringify(logs).includes(password));
     assert.ok(!await left.page.evaluate(() => window.leakedTurn));
     console.log('✓ 直连候选不可达，禁用系统 RTC 后手选本地 TURN/UDP，原生与浏览器分别确认，凭据未进入信令或诊断');
+
+    // Hold the in-band abort behind the file. A slow TURN connection must not
+    // delay cancellation on either receiver, even while the file is paused.
+    await left.page.evaluate(() => {
+      const transport = window.lumenDesktop.transport;
+      const command = transport.command;
+      const blocked = new Promise(resolve => { window.releaseAbort = resolve; });
+      transport.command = async action => {
+        if (action.op === 'cancel') await blocked;
+        await command(action);
+        if (action.op === 'send') {
+          await command({ op: 'pause', id: action.meta.id, session: action.session, paused: true });
+        }
+      };
+    });
+    await startTurn('turn-cancel.bin', 1);
+    const receivers = [right.page, web.page];
+    await Promise.all(receivers.map(page => fileCard(page, 'turn-cancel.bin', 'active')));
+    const { id, size } = await left.page.evaluate(() => window.announced[1]);
+    const hasPart = async () => (await readdir(path.join(temp, 'turnright2'), { recursive: true }))
+      .some(name => name.endsWith(id + '-' + size + '.part'));
+    assert.ok(await hasPart());
+    // The other recipient knows the ID, but has no authority over this transfer.
+    await web.page.evaluate(fileId => {
+      window.roomSocket.send(JSON.stringify({ t: 'signal', to: 'turnright2', data: { kind: 'file-cancel', fileId } }));
+      window.roomSocket.send(JSON.stringify({ t: 'chat', kind: 'text', text: '第三人取消检查' }));
+    }, id);
+    await right.page.getByText('第三人取消检查', { exact: true }).waitFor();
+    await fileCard(right.page, 'turn-cancel.bin', 'active', 3000);
+    const start = Date.now();
+    await left.page.getByRole('button', { name: '取消传输 turn-cancel.bin' }).click();
+    try {
+      await Promise.all(receivers.map(page => page.locator('.filecard.failed')
+        .filter({ hasText: 'turn-cancel.bin' }).filter({ hasText: '对方已取消发送' }).waitFor({ timeout: 3000 })));
+      const elapsed = Date.now() - start;
+      await right.page.waitForFunction(fileId => window.nativeDiagnostics.some(e =>
+        e.name === 'transfer.failed' && e.transfer === fileId && e.reason === 'cancelled'), id, { timeout: 3000 });
+      assert.ok(!await hasPart());
+      assert.equal(await left.page.locator('.link-chip.relay').count(), 0);
+      console.log('✓ 阻塞 TURN 文件通道的取消包时，桌面和浏览器均结束接收（' + elapsed + ' ms），半成品已清理');
+    } finally {
+      await left.page.evaluate(() => window.releaseAbort());
+    }
+    assert.equal(right.host.received.length, 1);
   } finally {
     relay.kill();
     if (relay.exitCode === null && relay.signalCode === null) await once(relay, 'exit');

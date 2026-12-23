@@ -376,6 +376,7 @@ try {
     window.chatFrames = [];
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (body) {
+      window.roomSocket = this;
       if (typeof body === 'string' && JSON.parse(body).t === 'chat') window.chatFrames.push(JSON.parse(body));
       return send.call(this, body);
     };
@@ -409,6 +410,47 @@ try {
   check('同批先发能接收的文件，超限文件仍留在待发送区', await shared.locator('.attach-send').isDisabled()
     && (await shared.locator('.attach-chip').textContent()).includes('oversize.bin')
     && await shared.evaluate(() => window.chatFrames.length === 3 && window.chatFrames[2].file.name === '小文件.txt'));
+
+  // 暂扣文件通道首包，模拟房间取消通知比 WebRTC 数据先到。
+  await shared.locator('.attach-clear').click();
+  await shared.evaluate(() => {
+    const send = RTCDataChannel.prototype.send;
+    RTCDataChannel.prototype.send = function (body) {
+      if (typeof body === 'string') {
+        const msg = JSON.parse(body);
+        if (msg.k === 'meta' && msg.name === 'late.bin') {
+          window.releaseMeta = () => send.call(this, body);
+          return;
+        }
+        if (msg.k === 'abort' && window.releaseMeta) return;
+      }
+      return send.call(this, body);
+    };
+  });
+  const offerSmall = async name => {
+    await shared.locator('input[type=file][multiple]').setInputFiles({
+      name, mimeType: 'application/octet-stream', buffer: Buffer.from('direct'),
+    });
+    await shared.locator('.attach-send').click();
+  };
+  await offerSmall('late.bin');
+  await shared.waitForFunction(() => !!window.releaseMeta);
+  await shareReceiver.locator('.filecard.pending').filter({ hasText: 'late.bin' }).waitFor();
+  await shared.getByLabel('取消传输 late.bin').click();
+  const cancelled = shareReceiver.locator('.filecard.failed').filter({ hasText: 'late.bin' })
+    .filter({ hasText: '对方已取消发送' });
+  await cancelled.waitFor({ timeout: 3000 });
+  await shared.evaluate(() => {
+    // 重复通知和已完成文件的过期通知均应无效。
+    for (const { file, to } of window.chatFrames.slice(-2)) {
+      window.roomSocket.send(JSON.stringify({ t: 'signal', to: to[0], data: { kind: 'file-cancel', fileId: file.id } }));
+    }
+    window.releaseMeta();
+  });
+  await offerSmall('next.bin');
+  await shareReceiver.locator('.filecard.done').filter({ hasText: 'next.bin' }).waitFor();
+  check('直连取消先于首包生效，迟到首包不恢复任务，已收文件和后续传输不受影响',
+    await cancelled.isVisible() && await shareReceiver.locator('.filecard.done').filter({ hasText: '小文件.txt' }).isVisible());
   await shared.close();
   await shareReceiver.close();
 

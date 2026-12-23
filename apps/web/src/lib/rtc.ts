@@ -506,8 +506,9 @@ export class RtcManager {
         this.hooks.onIncomingPause?.(link.peerId, msg.id, msg.paused);
       }
       if (msg?.k === 'abort' && receiving && receiving.meta.id === msg.id && (!receiving.flow || receiving.attempt === msg.attempt)) {
-        this.failReceive(link, receiving, String(msg.reason || '发送方已中止传输').slice(0, 200), 'peer-abort',
-          ['cancelled', 'source-changed', 'integrity', '已取消', '传输已取消'].includes(msg.reason));
+        const cancelled = ['cancelled', '已取消', '传输已取消'].includes(msg.reason);
+        const reason = cancelled ? '对方已取消发送' : String(msg.reason || '发送方已中止传输').slice(0, 200);
+        this.failReceive(link, receiving, reason, 'peer-abort', cancelled || ['source-changed', 'integrity'].includes(msg.reason));
       }
       if (msg?.k === 'restart' && receiving?.canRestart && receiving.meta.id === msg.id && receiving.attempt === msg.attempt) {
         receiving.canRestart = false;
@@ -790,15 +791,18 @@ export class RtcManager {
     }
   }
 
-  /** 取消一笔在接收中的文件：复用既有 abort 通道，落盘端丢弃半成品并通知发送方 */
-  cancelIncoming(id: string): boolean {
-    for (const link of [...this.links.values(), ...this.liveLinks.values()]) {
-      if (link.recv?.meta.id === id) {
-        this.failReceive(link, link.recv, '对方已取消接收', 'cancel', true);
-        return true;
-      }
+  /** 来自房间的取消通知只允许终止原发送者的接收任务。 */
+  cancelIncoming(id: string, from?: string): boolean {
+    const link = [...this.links.values(), ...this.liveLinks.values()]
+      .find(l => (!from || l.peerId === from) && l.recv?.meta.id === id);
+    if (link?.recv) {
+      this.failReceive(link, link.recv, from ? '对方已取消发送' : '对方已取消接收', 'cancel', true);
     }
-    return false;
+    if (from) {
+      const turn = this.links.get(turnKey(from, id));
+      if (turn?.turn && !turn.turn.sender) this.closeLink(turn, 'cancelled');
+    }
+    return !!link;
   }
 
   private async flushIce(link: Link): Promise<void> {

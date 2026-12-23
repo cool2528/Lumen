@@ -600,6 +600,19 @@ export class NativeTransport {
     }
   }
 
+  isReceivingQuic(peer: string, id: string): boolean {
+    const link = this.links.quic.get(peer);
+    return !!link && (link.pending.has(id) || link.incoming.has(id));
+  }
+
+  /** 房间通知只处理 RTC，QUIC 仅由本机接收事件明确指定。 */
+  cancelIncoming(peer: string, id: string, route?: Engine | 'native-turn'): void {
+    const turn = this.turns.get(peer + '/' + id);
+    const link = route === 'quic' ? this.links.quic.get(peer) : turn ?? this.links.rtc.get(peer);
+    if (link?.incoming.has(id)) this.command(link, { op: 'cancel', id, discard: true });
+    else if (link?.turn && !link.turn.sender) this.close(link, 'cancelled');
+  }
+
   cancel(id: string, discard: boolean): void {
     for (const link of this.sessions.values()) {
       if (link.turn?.fileId === id && !link.current && !link.incoming.size) {
@@ -618,6 +631,11 @@ export class NativeTransport {
       if (task) {
         this.waitingState(link, id, 'cancelled');
         link.remove(task);
+        if (link.turn) {
+          // Remove the relay indicator now, but let the in-band abort drain for older receivers.
+          this.hooks.onTurnState?.(link.turn.session, link.peer, false);
+          link.timer = window.setTimeout(() => this.close(link, 'turn-idle'), 45_000);
+        }
         this.pump(link);
       }
     }
