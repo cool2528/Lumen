@@ -291,7 +291,8 @@ async function checkTurn(browser, url) {
 
 const sources = ['reject.bin', '双协议.bin', 'retry.bin', 'limit.bin'].map(name => path.join(temp,name));
 await writeFile(sources[0], randomBytes(256));
-await writeFile(sources[1], randomBytes((large ? 32 : 3) * 1024 * 1024 + 57));
+// Leave time to click Pause on both live paths even when loopback QUIC is fast.
+await writeFile(sources[1], randomBytes((large ? 96 : 3) * 1024 * 1024 + 57));
 await writeFile(sources[2], randomBytes(1024 * 1024 + 9));
 const sparse = await open(sources[3], 'w');
 await sparse.truncate(200 * 1024 * 1024 + 1);
