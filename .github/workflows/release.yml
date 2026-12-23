@@ -209,7 +209,7 @@ jobs:
     needs: prepare
     uses: ./.github/workflows/native-transport.yml
     with:
-      native_commit: 32fc050038407b1efd95500a1b05060fa07fd0ac # v0.4.1 加上接收端准备期间的 QUIC 取消修复
+      native_commit: e7dbb6e73eb80010df2aac6e9bf3540d3c38043c # NativeP2P v0.4.2
       app_version: ${{ needs.prepare.outputs.version }}
 
   publish:

@@ -38,7 +38,7 @@
 
 ## 使用预编译 SDK 构建
 
-从同一批次的试用包取出本机平台对应的 NativeP2P SDK ZIP。需要 0.4.1 或更新的 0.4.x 版本，0.4.0 缺少分步准备和校验进度接口。Lumen Native `1.2.0-rc.6` 固定使用 [NativeP2P `32fc050`](https://github.com/cool2528/native-p2p/tree/32fc050038407b1efd95500a1b05060fa07fd0ac)。该提交在 `v0.4.1` 基础上修复了发送端刚完成准备就取消时，接收端可能停在 0% 的问题。要复现该版本，请核对 SDK 内 `DELIVERY.json` 的 `git_revision`，或按下文直接从该提交构建。
+从 [NativeP2P v0.4.2 发布页](https://github.com/cool2528/native-p2p/releases/tag/v0.4.2) 下载本机平台对应的 `native-p2p-sdk-0.4.2-*.zip`。Lumen Native `1.2.0-rc.6` 使用 [提交 `e7dbb6e`](https://github.com/cool2528/native-p2p/tree/e7dbb6e73eb80010df2aac6e9bf3540d3c38043c)。此版本修复了发送端刚完成准备就取消时，接收端可能停在 0% 的问题。SDK 内 `DELIVERY.json` 的 `git_revision` 记录对应源码提交。
 
 通过可信渠道核对校验清单的来源，取其中对应 SDK 的 64 位十六进制 SHA-256 摘要。安装 Python 3.11+、Node.js 22.12+、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 Lumen 根目录执行。
 
