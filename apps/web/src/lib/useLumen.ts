@@ -218,12 +218,21 @@ export function useLumen() {
     return card;
   }, []);
 
-  const markSenderCancelled = useCallback((card: IncomingCard) => {
+  const markSenderCancelled = useCallback((from: string, id: string) => {
+    const card = incomingMeta.current.get(id);
+    if (!card) {
+      // 重连可能错过实时卡片。提前到达的取消不能替其他发送者占用文件编号。
+      const pending = earlyCancels.current;
+      pending.add(`${from}/${id}`);
+      if (pending.size > ROOM_MESSAGE_LIMIT) pending.delete(pending.values().next().value!);
+      return true;
+    }
+    if (card.peer !== from || card.terminal) return false;
     // 本机拒收只针对本次尝试。双方同时取消时记住发送方的终态，patchTransfer 会保留本机提示。
-    const { id } = card.meta;
     card.terminal = 'cancelled';
     cancelledIds.current.delete(id);
-    patchTransfer(id, { status: 'failed', error: '对方已取消发送', cancelled: true, waiting: undefined }, card.peer);
+    patchTransfer(id, { status: 'failed', error: '对方已取消发送', cancelled: true, waiting: undefined }, from);
+    return true;
   }, [patchTransfer]);
 
   const handleIncomingStart = useCallback(async (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode, integrity: boolean): Promise<IncomingWriter> => {
@@ -341,9 +350,12 @@ export function useLumen() {
 
   const handleIncomingError = useCallback(
     (from: string, id: string, reason: string, senderCancelled = false) => {
+      if (senderCancelled) {
+        markSenderCancelled(from, id);
+        return;
+      }
       const card = incomingMeta.current.get(id);
       if (card?.peer !== from || card.terminal) return;
-      if (senderCancelled) return markSenderCancelled(card);
       if (cancelledIds.current.delete(id)) {
         patchTransfer(id, { status: 'failed', error: '已取消', retryable: false, cancelled: true }, from);
       } else {
@@ -594,16 +606,7 @@ export function useLumen() {
             if (sig.kind === 'file-cancel') {
               const { fileId } = sig;
               if (typeof fileId !== 'string' || !FILE_ID.test(fileId)) break;
-              const card = incomingMeta.current.get(fileId);
-              if ((card && (card.peer !== msg.from || card.terminal)) || native?.isReceivingQuic(msg.from, fileId)) break;
-              if (card) {
-                markSenderCancelled(card);
-              } else {
-                // 重连可能错过实时卡片。提前到达的取消不能替其他发送者占用文件编号。
-                const pending = earlyCancels.current;
-                pending.add(`${msg.from}/${fileId}`);
-                if (pending.size > ROOM_MESSAGE_LIMIT) pending.delete(pending.values().next().value!);
-              }
+              if (native?.isReceivingQuic(msg.from, fileId) || !markSenderCancelled(msg.from, fileId)) break;
               rtcRef.current?.cancelIncoming(fileId, msg.from);
               native?.cancelIncoming(msg.from, fileId);
               diagnostic('transfer.cancel', { transfer: fileId, peer: msg.from, direction: 'in' });
@@ -799,13 +802,9 @@ export function useLumen() {
           return pair.sas ? [...others, pair] : others;
         }),
         onNativeWaiting: (from, id, state) => {
+          if (state === 'cancelled') return markSenderCancelled(from, id);
           const card = incomingMeta.current.get(id);
-          if (card?.peer !== from || card.terminal) return false;
-          if (state === 'cancelled') {
-            markSenderCancelled(card);
-            return true;
-          }
-          if (cancelledIds.current.has(id)) return false;
+          if (card?.peer !== from || card.terminal || cancelledIds.current.has(id)) return false;
           setTransfers(prev => {
             const t = prev[id];
             if (t?.peer !== from || t.cancelled || t.status === 'active' || t.status === 'done') return prev;

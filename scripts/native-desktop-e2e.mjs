@@ -590,7 +590,16 @@ async function checkPreparation() {
   await b.page.getByRole('button', { name: '取消传输 local-cancel.bin' }).click();
   const remote = await a.page.evaluate(() => window.announced.filter(file => ['limit.bin', 'active.bin'].includes(file.name)));
   assert.equal(remote.length, 2);
-  const files = [...remote, local];
+  // 模拟重连错过卡片，只收到配对会话的取消。用后续的聊天消息确认通知已到达。
+  const session = b.host.received[0].session;
+  const missed = { ...local, id: 'missedquic01', name: 'missed-quic.bin' };
+  await a.page.evaluate(({ session, fileId }) => {
+    window.roomSocket.send(JSON.stringify({ t: 'signal', to: 'prepclient02',
+      data: { kind: 'native-file', v: 1, op: 'pending', session, fileId, state: 'cancelled' } }));
+    window.roomSocket.send(JSON.stringify({ t: 'chat', kind: 'text', text: '已发出排队取消' }));
+  }, { session, fileId: missed.id });
+  await b.page.getByText('已发出排队取消', { exact: true }).waitFor();
+  const files = [...remote, local, missed];
   const callbacks = await b.page.evaluate(({ session, files }) => {
     const result = [];
     const desktop = window.lumenDesktop;
@@ -601,7 +610,7 @@ async function checkPreparation() {
       window.dispatchNative({ kind: 'received', session, meta, token: meta.id });
     }
     return result;
-  }, { session: b.host.received[0].session, files });
+  }, { session, files });
   assert.deepEqual(callbacks, files.map(file => ['discard', file.id]));
   await cancelled('limit.bin');
   await cancelled('active.bin');
