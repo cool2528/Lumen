@@ -9,7 +9,7 @@ on:
         default: '1.0.0'
         type: string
       publish:
-        description: '发布到 GitHub Releases（取消则仅生成 Actions 构建产物）'
+        description: '发布到 GitHub Releases（关闭时普通版与 Android 只验证构建，勾选的 Native 包在 Actions 保留 7 天）'
         required: true
         default: true
         type: boolean

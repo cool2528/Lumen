@@ -169,7 +169,9 @@ npm run desktop:pack
 
 先找最近一次 `app.start` 核对版本，再用 `offerId` 匹配两端协商，用 `link` 关联本端事件。查看 `rtc.router-map` 的 `probe` 了解 PCP 和 NAT-PMP 的结果，`rtc.predicted-candidate` 只表示生成了候选。连接关闭时的 `rtc.summary` 保留最后一次非空采样，`ice-no-reply` 表示采样时发出了探测且未收到对方请求或应答。不同时间的 `rtc.stats` 是累计值，不能相加。
 
-推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**，勾选「同时构建 Lumen Native 双协议桌面版」，在同一版本中提供 Windows x64、Apple 芯片 Mac、Intel Mac 和 Linux x64 的双协议安装包。取消发布选项时，仅在 Actions 运行记录中保留构建产物。
+推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**，勾选「同时构建 Lumen Native 双协议桌面版」，在同一版本中提供 Windows x64、Apple 芯片 Mac、Intel Mac 和 Linux x64 的双协议安装包。
+
+只想试用双协议版时，勾选「同时构建 Lumen Native 双协议桌面版」，取消勾选「发布到 GitHub Releases」。构建通过后可在本次 Actions 运行记录的 **Artifacts** 下载 Native 安装包，保留 7 天。普通桌面版和 Android 在此模式下只做构建验证，不上传安装包，Releases 页面保持不变。
 
 Windows 和 Linux 安装包未签名。macOS 使用临时签名，未经 Apple 公证。Android APK 使用临时调试签名，适合手动安装测试，不同构建之间可能需要卸载旧版才能安装。
 
