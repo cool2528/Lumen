@@ -415,7 +415,7 @@ try {
   await shared.locator('.attach-clear').click();
   await shared.evaluate(() => {
     const send = RTCDataChannel.prototype.send;
-    const delayed = new Set(['late.bin', 'declined.bin']);
+    const delayed = new Set(['late.bin', 'declined.bin', 'missed.bin']);
     let suppressAbort;
     RTCDataChannel.prototype.send = function (body) {
       if (typeof body === 'string') {
@@ -424,7 +424,7 @@ try {
           window.replayMeta = () => send.call(this, body);
         }
         if (msg.k === 'meta' && delayed.delete(msg.name)) {
-          if (msg.name === 'late.bin') suppressAbort = msg.id;
+          if (msg.name !== 'declined.bin') suppressAbort = msg.id;
           window.releaseMeta = () => {
             delete window.releaseMeta;
             send.call(this, body);
@@ -479,6 +479,25 @@ try {
   check('接收方拒绝的是本轮发送，同一文件可由发送方手动重试', await declined.count() === 1);
   check('同一文件的重复首包不会覆盖已经收完但尚未保存的文件', savedUrl?.startsWith('blob:')
     && await completed.locator('a[download]').getAttribute('href') === savedUrl);
+
+  // 模拟重连时错过定向文件卡片。确认房间取消信令先送达，再放行迟到的首包。
+  await shared.evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (body) {
+      if (typeof body === 'string' && JSON.parse(body).file?.name === 'missed.bin') return;
+      return send.call(this, body);
+    };
+  });
+  await offerSmall('missed.bin');
+  await shared.waitForFunction(() => !!window.releaseMeta);
+  await shared.getByLabel('取消传输 missed.bin').click();
+  await shared.evaluate(() => window.roomSocket.send(JSON.stringify({ t: 'chat', kind: 'text', text: '取消通知已发出' })));
+  await shareReceiver.getByText('取消通知已发出', { exact: true }).waitFor();
+  await shared.evaluate(() => window.releaseMeta());
+  await offerSmall('after-missed.bin');
+  await shareReceiver.locator('.filecard.done').filter({ hasText: 'after-missed.bin' }).waitFor();
+  check('错过文件卡片时仍记得原发送者的取消，不会卡在接收中',
+    !await shareReceiver.locator('.filecard').filter({ hasText: /^missed\.bin/ }).count());
   await shared.close();
   await shareReceiver.close();
 

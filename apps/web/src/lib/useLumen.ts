@@ -86,6 +86,8 @@ export type DownloadState = {
 };
 
 const P2P_WAIT = P2P_TIMEOUT;
+const ROOM_MESSAGE_LIMIT = 400;
+const FILE_ID = /^[a-z0-9-]{6,64}$/;
 export const MAX_STORAGE_RELAY = 25 * 1024 * 1024;
 const turnErrors = {
   offline: '接收方已离线，请在双方在线时重试',
@@ -133,6 +135,7 @@ export function useLumen() {
   const pendingFiles = useRef(new Map<string, SendFile>());
   const deliveries = useRef(new Map<string, Delivery>());
   const incomingMeta = useRef(new Map<string, IncomingCard>());
+  const earlyCancels = useRef(new Set<string>());
   const activeUploads = useRef<Map<string, AbortController>>(new Map());
   const turnRequests = useRef(new Map<string, { requestId: string; finish: (result: TurnResult) => void }>());
   const generation = useRef(0);
@@ -198,7 +201,7 @@ export function useLumen() {
     msgIdsRef.current.add(record.id);
     setMessages((prev) => {
       const next = [...prev, record];
-      return next.length > 400 ? next.slice(next.length - 400) : next;
+      return next.length > ROOM_MESSAGE_LIMIT ? next.slice(-ROOM_MESSAGE_LIMIT) : next;
     });
   }, []);
 
@@ -210,12 +213,13 @@ export function useLumen() {
     if (existing) return existing.peer === peer ? existing : undefined;
     if (deliveries.current.has(meta.id)) return;
     const card: IncomingCard = { peer, meta };
+    if (earlyCancels.current.delete(`${peer}/${meta.id}`)) card.terminal = 'cancelled';
     incomingMeta.current.set(meta.id, card);
     return card;
   }, []);
 
   const handleIncomingStart = useCallback(async (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode, integrity: boolean): Promise<IncomingWriter> => {
-    if (!/^[a-z0-9-]{6,64}$/.test(meta.id) || !Number.isSafeInteger(meta.size) || meta.size < 0) {
+    if (!FILE_ID.test(meta.id) || !Number.isSafeInteger(meta.size) || meta.size < 0) {
       throw new Error('无效的接收文件信息');
     }
     const card = trackIncoming(from, meta);
@@ -408,6 +412,7 @@ export function useLumen() {
     pendingFiles.current.forEach(releaseSource);
     pendingFiles.current.clear();
     incomingMeta.current.clear();
+    earlyCancels.current.clear();
     deliveries.current.clear();
     setStatus('idle');
     setPeers([]);
@@ -481,7 +486,7 @@ export function useLumen() {
             setMessages((prev) => {
               const combined = new Map<string, ChatRecord>();
               for (const record of [...history, ...prev]) combined.set(record.id, record);
-              return [...combined.values()].sort((a, b) => a.ts - b.ts || (a.seq || 0) - (b.seq || 0)).slice(-400);
+              return [...combined.values()].sort((a, b) => a.ts - b.ts || (a.seq || 0) - (b.seq || 0)).slice(-ROOM_MESSAGE_LIMIT);
             });
             setTransfers((prev) => {
               const next = { ...prev };
@@ -528,7 +533,9 @@ export function useLumen() {
                   dir: 'in',
                   peer: record.from,
                   progress: 0,
-                  status: 'pending',
+                  status: card.terminal === 'cancelled' ? 'failed' : 'pending',
+                  cancelled: card.terminal === 'cancelled',
+                  error: card.terminal === 'cancelled' ? '对方已取消发送' : undefined,
                   mode: record.file.mode,
                   ts: record.ts,
                 };
@@ -577,11 +584,19 @@ export function useLumen() {
             const native = nativeRef.current;
             if (sig.kind === 'file-cancel') {
               const { fileId } = sig;
+              if (typeof fileId !== 'string' || !FILE_ID.test(fileId)) break;
               const card = incomingMeta.current.get(fileId);
-              if (!card || card.peer !== msg.from || card.terminal || cancelledIds.current.has(fileId)
+              if ((card && (card.peer !== msg.from || card.terminal)) || cancelledIds.current.has(fileId)
                 || native?.isReceivingQuic(msg.from, fileId)) break;
-              card.terminal = 'cancelled';
-              patchTransfer(fileId, { status: 'failed', error: '对方已取消发送', cancelled: true, waiting: undefined }, msg.from);
+              if (card) {
+                card.terminal = 'cancelled';
+                patchTransfer(fileId, { status: 'failed', error: '对方已取消发送', cancelled: true, waiting: undefined }, msg.from);
+              } else {
+                // 重连可能错过实时卡片。提前到达的取消不能替其他发送者占用文件编号。
+                const pending = earlyCancels.current;
+                pending.add(`${msg.from}/${fileId}`);
+                if (pending.size > ROOM_MESSAGE_LIMIT) pending.delete(pending.values().next().value!);
+              }
               rtcRef.current?.cancelIncoming(fileId, msg.from);
               native?.cancelIncoming(msg.from, fileId);
               diagnostic('transfer.cancel', { transfer: fileId, peer: msg.from, direction: 'in' });
@@ -720,6 +735,7 @@ export function useLumen() {
       setLinkDetails({});
       cancelledIds.current.clear();
       incomingMeta.current.clear();
+      earlyCancels.current.clear();
       setTypingPeers([]);
 
       rtcRef.current?.destroyAll();
