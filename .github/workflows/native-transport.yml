@@ -121,6 +121,7 @@ jobs:
               ext=".exe"
               ;;
             Linux)
+              bash scripts/package-linux-deb.sh "$bundle/deb/Lumen Native_"*.deb "$bundle/deb"
               dpkg-deb -x "$bundle/deb/Lumen Native_"*.deb "$dest"
               bin="$dest/usr/bin"
               resources="$dest/usr/lib/Lumen Native"
