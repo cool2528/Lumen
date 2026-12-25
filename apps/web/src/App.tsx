@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLumen } from './lib/useLumen';
+import { useSendShuttle } from './lib/useSendShuttle';
 import { applyTheme, initialTheme, type Theme } from './lib/theme';
 import { IS_DESKTOP_APP } from './lib/env';
 import Gate from './components/Gate';
@@ -15,7 +15,7 @@ export type SharedPayload = {
 };
 
 export default function App() {
-  const lumen = useLumen();
+  const lumen = useSendShuttle();
   const [pendingShare, setPendingShare] = useState<SharedPayload | null>(null);
   const [theme, setTheme] = useState<Theme>(() => initialTheme());
 

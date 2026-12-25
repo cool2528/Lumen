@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { formatBytes, type Peer } from '@lumen/shared';
+import { formatBytes, type Peer } from '@sendshuttle/shared';
 import { PLATFORM_LABEL } from '../lib/env';
-import type { LinkDetailInfo, LinkState } from '../lib/useLumen';
+import type { LinkDetailInfo, LinkState } from '../lib/useSendShuttle';
 import { PlatformIcon, IconShield, IconBolt, IconLink } from './icons';
 import type { SelfTestResult } from '../lib/selftest';
 import type { NetworkMetrics } from '../lib/networkMetrics';

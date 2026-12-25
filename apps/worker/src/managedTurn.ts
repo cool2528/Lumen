@@ -1,4 +1,4 @@
-import type { TurnResult } from '@lumen/shared';
+import type { TurnResult } from '@sendshuttle/shared';
 
 export interface TurnEnv {
   RSTREAM_PROJECT_ID?: string;

@@ -1,4 +1,4 @@
-import { guessMime, randomId } from '@lumen/shared';
+import { guessMime, randomId } from '@sendshuttle/shared';
 
 export type FileToken = { token: string; name: string; size: number };
 export type SendFile = File | (FileToken & { type: string; lastModified: number });

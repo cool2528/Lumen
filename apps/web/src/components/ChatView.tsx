@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { formatBytes } from '@lumen/shared';
-import type { useLumen } from '../lib/useLumen';
+import { formatBytes } from '@sendshuttle/shared';
+import type { useSendShuttle } from '../lib/useSendShuttle';
 import { phaseInfo } from '../lib/delivery';
 import type { SharedPayload } from '../App';
 import type { Theme } from '../lib/theme';
@@ -16,23 +16,23 @@ import LinkPanel from './LinkPanel';
 import ThemeToggle from './ThemeToggle';
 import { useConnectionSettings } from '../lib/useConnectionSettings';
 import { nativeSelfTest, runNetworkSelfTest, type SelfTestResult } from '../lib/selftest';
-import type { LinkDetailInfo } from '../lib/useLumen';
+import type { LinkDetailInfo } from '../lib/useSendShuttle';
 import NativePairSheet from './NativePairSheet';
 import TurnSheet from './TurnSheet';
 import type { TurnConfig } from '../lib/turn';
 import SettingsSheet from './SettingsSheet';
 import { IconArrowLeft, IconBolt, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconQr, IconSearch, IconSettings, IconShield, IconSpinner, IconUsers, IconX, PlatformIcon } from './icons';
 
-type Lumen = ReturnType<typeof useLumen>;
+type SendShuttle = ReturnType<typeof useSendShuttle>;
 
-function transferLabel(t: Lumen['transfers'][string]) {
+function transferLabel(t: SendShuttle['transfers'][string]) {
   if (t.paused) return '已暂停';
   if (t.phase) return phaseInfo(t.phase).text;
   return `${t.dir === 'out' ? '发送' : '接收'} · ${Math.floor(t.progress * 100)}%`;
 }
 
 type Props = {
-  lumen: Lumen;
+  lumen: SendShuttle;
   pendingShare: SharedPayload | null;
   onShareConsumed: () => void;
   theme: Theme;
@@ -41,7 +41,7 @@ type Props = {
 };
 
 function PairPrompt({ pair, name, confirm }: {
-  pair: Lumen['pair']; name: string; confirm: Lumen['confirmPair'];
+  pair: SendShuttle['pair']; name: string; confirm: SendShuttle['confirmPair'];
 }) {
   const [remember, setRemember] = useState(false);
   const trusted = pair.trustedName;

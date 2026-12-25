@@ -125,7 +125,7 @@ jobs:
       - name: 打包桌面端 (Tauri)
         env:
           APPLE_SIGNING_IDENTITY: '-'
-        run: npm run build -w @lumen/desktop
+        run: npm run build -w @sendshuttle/desktop
       - name: 用签名后的 macOS 内置 Node 验证服务启动
         if: matrix.platform == 'macos'
         shell: bash

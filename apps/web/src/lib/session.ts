@@ -1,5 +1,5 @@
 /** 本地会话：昵称、历史房间、设备指纹（peerId 持久化让重连后仍是同一个人） */
-import { randomId } from '@lumen/shared';
+import { randomId } from '@sendshuttle/shared';
 import { roomScope } from './env';
 
 const K = {

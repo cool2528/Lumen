@@ -170,7 +170,7 @@ bash scripts/native-network-check.sh
 
 ## 实现入口
 
-- [逐成员选路和发送](../apps/web/src/lib/useLumen.ts)、[连接协商](../apps/web/src/lib/nativeTransport.ts)、[收件人进度](../apps/web/src/lib/delivery.ts)
+- [逐成员选路和发送](../apps/web/src/lib/useSendShuttle.ts)、[连接协商](../apps/web/src/lib/nativeTransport.ts)、[收件人进度](../apps/web/src/lib/delivery.ts)
 - [Tauri 主进程文件桥](../apps/desktop/src-tauri/src/native_bridge.rs)、[Rust 传输模块](../apps/desktop/native-transport/src/lib.rs)
 - [Node 房间](../apps/server/src/rooms.ts)、[Worker 房间](../apps/worker/src/index.ts)、[共享协议](../packages/shared/src/index.ts)
 - NativeP2P 源码内的 `docs/webrtc-integration.md` 记录双通道决策、C/C++ API、构建选项、投入估算和 SDK 测试。

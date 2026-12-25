@@ -1,5 +1,5 @@
 {
-  "name": "@lumen/web",
+  "name": "@sendshuttle/web",
   "version": "1.0.0",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@lumen/shared": "*",
+    "@sendshuttle/shared": "*",
     "@noble/hashes": "1.8.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-notification": "^2.8.1",

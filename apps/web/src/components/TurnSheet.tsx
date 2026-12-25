@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatBytes } from '@lumen/shared';
+import { formatBytes } from '@sendshuttle/shared';
 import { turnServer, type TurnConfig } from '../lib/turn';
 import { IconX } from './icons';
 import ServiceLink from './ServiceLink';

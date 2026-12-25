@@ -1,5 +1,5 @@
 {
-  "name": "@lumen/server",
+  "name": "@sendshuttle/server",
   "version": "1.0.0",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@lumen/shared": "*",
+    "@sendshuttle/shared": "*",
     "ws": "^8.18.0"
   },
   "devDependencies": {

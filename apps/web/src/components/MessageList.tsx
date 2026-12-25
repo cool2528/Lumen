@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { formatBytes, formatTime, type ChatRecord, type Peer } from '@lumen/shared';
-import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../lib/useLumen';
+import { formatBytes, formatTime, type ChatRecord, type Peer } from '@sendshuttle/shared';
+import { MAX_STORAGE_RELAY, type DownloadState, type TransferState } from '../lib/useSendShuttle';
 import { phaseInfo, type Route } from '../lib/delivery';
 import { copyText, fileUrl, IS_DESKTOP_APP } from '../lib/env';
 import { InviteCode, inviteHint } from './QrSheet';

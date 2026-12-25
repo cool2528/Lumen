@@ -1,4 +1,4 @@
-import { HEARTBEAT, type ServerMsg } from '@lumen/shared';
+import { HEARTBEAT, type ServerMsg } from '@sendshuttle/shared';
 import { diagnostic } from './diagnostics';
 
 type RoomEvents = {

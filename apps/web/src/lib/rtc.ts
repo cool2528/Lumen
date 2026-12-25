@@ -8,7 +8,7 @@
  *   · 新版桌面端按块写入磁盘；浏览器端按块接收并组装 Blob
  *   · 连接中断时通知调用方，由调用方决定是否重试或中转
  */
-import { CHUNK_SIZE, LIVE_CHUNK_SIZE, encodeLiveFrame, randomId } from '@lumen/shared';
+import { CHUNK_SIZE, LIVE_CHUNK_SIZE, encodeLiveFrame, randomId } from '@sendshuttle/shared';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { addressScope, diagnostic, failureKind, observeRtc } from './diagnostics';

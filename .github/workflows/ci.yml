@@ -40,8 +40,8 @@ jobs:
 
       - name: 类型检查
         run: |
-          npm run typecheck -w @lumen/web
-          npm run typecheck -w @lumen/server
+          npm run typecheck -w @sendshuttle/web
+          npm run typecheck -w @sendshuttle/server
           npx tsc --noEmit -p apps/worker/tsconfig.json
 
       - name: 构建 Web + Server

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatBytes, INLINE_LIMIT, isImageMime, type Peer } from '@lumen/shared';
-import { MAX_STORAGE_RELAY } from '../lib/useLumen';
+import { formatBytes, INLINE_LIMIT, isImageMime, type Peer } from '@sendshuttle/shared';
+import { MAX_STORAGE_RELAY } from '../lib/useSendShuttle';
 import type { SharedPayload } from '../App';
 import { getDraft, setDraft } from '../lib/session';
 import { pickedFile, releaseSource, type SendFile } from '../lib/fileSource';

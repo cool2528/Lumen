@@ -11,7 +11,7 @@ import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
-import { randomId } from '@lumen/shared';
+import { randomId } from '@sendshuttle/shared';
 
 export type StoredFile = {
   id: string;

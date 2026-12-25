@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { formatBytes } from '@lumen/shared';
+import { formatBytes } from '@sendshuttle/shared';
 import { DESKTOP_CONNECTION } from '../lib/env';
 import { IconDownload, IconX } from './icons';
 

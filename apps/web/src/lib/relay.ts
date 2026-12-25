@@ -1,6 +1,6 @@
 /** 小文件中转通道：本地服务或 Cloudflare KV。 */
 import { fileUrl, ORIGIN } from './env';
-import { BROWSER_RECEIVE_LIMIT } from '@lumen/shared';
+import { BROWSER_RECEIVE_LIMIT } from '@sendshuttle/shared';
 
 export type UploadResult = {
   id: string;

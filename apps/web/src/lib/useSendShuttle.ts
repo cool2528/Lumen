@@ -1,5 +1,5 @@
 /**
- * useLumen — 连接、消息、传输的核心状态机
+ * useSendShuttle — 连接、消息、传输的核心状态机
  *
  * 传输策略（按优先级）：
  *   1. 所有文件默认直传，用户可明确选择将小图作为聊天消息发送
@@ -20,7 +20,7 @@ import {
   type ClientMsg,
   type Peer,
   type TurnResult,
-} from '@lumen/shared';
+} from '@sendshuttle/shared';
 import { detectPlatform, endRoomVisit, fileUrl, IS_DESKTOP_APP, visitingRoom, wsUrl } from './env';
 import { RoomConnection } from './roomConnection';
 import { diagnostic, failureKind } from './diagnostics';
@@ -97,7 +97,7 @@ const turnErrors = {
   unavailable: '免费中继暂不可用，请稍后重试或选择其他方式',
 };
 
-export function useLumen() {
+export function useSendShuttle() {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'online' | 'blocked'>('idle');
   const [room, setRoom] = useState('');
   const [me, setMe] = useState<Peer | null>(null);

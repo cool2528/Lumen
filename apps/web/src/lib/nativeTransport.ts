@@ -1,4 +1,4 @@
-import { randomId } from '@lumen/shared';
+import { randomId } from '@sendshuttle/shared';
 import { addressScope, diagnostic } from './diagnostics';
 import type { TransferPhase } from './delivery';
 import { DESKTOP_CONNECTION, ROOM_MODE } from './env';

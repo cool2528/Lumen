@@ -242,7 +242,7 @@ lumen/
 │   ├── web/               React PWA（移动优先）
 │   │   ├── public/        manifest / sw / 图标
 │   │   └── src/
-│   │       ├── lib/       rtc / useLumen / relay / session
+│   │       ├── lib/       rtc / useSendShuttle / relay / session
 │   │       └── components/ Gate / ChatView / MessageList / Composer / QrSheet
 │   ├── desktop/           Tauri 壳（src-tauri/ 为 Rust 主进程）
 │   └── mobile/            Capacitor 配置

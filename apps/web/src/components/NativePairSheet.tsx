@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Peer } from '@lumen/shared';
+import type { Peer } from '@sendshuttle/shared';
 import { copyText } from '../lib/env';
 import { loadNativeConfig, saveNativeConfig, toManualPayload, type NativeConfig } from '../lib/nativeConfig';
 import { IconCheck, IconCopy, IconX } from './icons';

@@ -33,7 +33,7 @@ import {
   type Peer,
   type ServerMsg,
   type TurnResult,
-} from '@lumen/shared';
+} from '@sendshuttle/shared';
 import { issueManagedTurn, turnProvider, type TurnEnv } from './managedTurn';
 
 export interface Env extends TurnEnv {

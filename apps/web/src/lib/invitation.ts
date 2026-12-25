@@ -1,4 +1,4 @@
-import { normalizeRoom } from '@lumen/shared';
+import { normalizeRoom } from '@sendshuttle/shared';
 
 export type RoomTarget = { room: string; origin?: string };
 

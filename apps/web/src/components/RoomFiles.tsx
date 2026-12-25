@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { DESKTOP_CONNECTION } from '../lib/env';
-import type { useLumen } from '../lib/useLumen';
+import type { useSendShuttle } from '../lib/useSendShuttle';
 import { IconDownload, IconSpinner } from './icons';
 
-type Lumen = ReturnType<typeof useLumen>;
+type SendShuttle = ReturnType<typeof useSendShuttle>;
 type Exit = { run: () => void; afterSave?: boolean; settings?: boolean };
 
-export function useRoomFiles(lumen: Lumen, staged: number) {
+export function useRoomFiles(lumen: SendShuttle, staged: number) {
   const { downloads, transfers } = lumen;
   const unsaved = useMemo(() => Object.values(transfers).filter(t =>
     t.dir === 'in' && t.status === 'done' && (t.diskToken || t.blobUrl) && downloads[t.id]?.status !== 'done'

@@ -1,4 +1,4 @@
-import { randomId } from '@lumen/shared';
+import { randomId } from '@sendshuttle/shared';
 import type { SignalData } from './rtc';
 
 type Fields = Record<string, string | number | boolean | undefined>;

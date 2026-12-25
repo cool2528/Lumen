@@ -23,7 +23,7 @@ import {
   type FileMeta,
   type Peer,
   type ServerMsg,
-} from '@lumen/shared';
+} from '@sendshuttle/shared';
 
 type Conn = {
   ws: WebSocket;

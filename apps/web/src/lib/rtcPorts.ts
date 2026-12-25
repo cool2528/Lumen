@@ -1,4 +1,4 @@
-import { randomId } from '@lumen/shared';
+import { randomId } from '@sendshuttle/shared';
 import { diagnostic, failureKind } from './diagnostics';
 import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 

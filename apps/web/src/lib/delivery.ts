@@ -1,4 +1,4 @@
-import type { Peer } from '@lumen/shared';
+import type { Peer } from '@sendshuttle/shared';
 
 export type Route = 'rtc' | 'quic' | 'webview' | 'turn' | 'native-turn' | 'live';
 

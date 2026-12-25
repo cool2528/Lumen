@@ -8,7 +8,7 @@ const revision = process.env.GITHUB_SHA || 'main';
 /**
  * 开发态：
  *   前端  http://localhost:5173   (host: true → 手机可直接用局域网 IP 访问)
- *   服务端 http://localhost:8787  (npm run dev -w @lumen/server)
+ *   服务端 http://localhost:8787  (npm run dev -w @sendshuttle/server)
  *   /ws 与 /api 通过代理转发到服务端，因此生产/开发的前端代码完全一致。
  *
  * 生产态：`vite build` 产物由 Node 服务端或 Workers ASSETS 托管，同源访问。
@@ -28,7 +28,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
-    exclude: ['@lumen/shared'],
+    exclude: ['@sendshuttle/shared'],
   },
   build: {
     outDir: 'dist',

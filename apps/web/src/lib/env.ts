@@ -11,7 +11,7 @@ import {
 
 /**
  * Tauri 适配垫片：把 Tauri IPC 包装成与 Electron preload 完全相同的
- * `window.lumenDesktop` 接口，业务代码（useLumen/rtc/env）无需区分两种壳。
+ * `window.lumenDesktop` 接口，业务代码（useSendShuttle/rtc/env）无需区分两种壳。
  * 连接信息由主进程在建窗时通过 initialization_script 注入 __LUMEN_CONNECTION__，
  * 语义与 Electron preload 的同步注入一致。
  */

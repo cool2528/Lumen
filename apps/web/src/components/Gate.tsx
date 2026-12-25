@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { randomRoomCode } from '@lumen/shared';
+import { randomRoomCode } from '@sendshuttle/shared';
 import { fetchInfo } from '../lib/relay';
 import {
   DESKTOP_CONNECTION, HOME_ORIGIN, INVITE_ORIGIN, IS_DESKTOP_APP, IS_NATIVE_APP,

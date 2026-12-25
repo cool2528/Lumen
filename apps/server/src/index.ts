@@ -33,7 +33,7 @@ import {
   parseByteRange,
   type ClientMsg,
   type Peer,
-} from '@lumen/shared';
+} from '@sendshuttle/shared';
 import { RoomHub } from './rooms.ts';
 import { FileStore, sanitizeName } from './storage.ts';
 import { advertise, lanAddresses, type Advertiser } from './discovery.ts';
