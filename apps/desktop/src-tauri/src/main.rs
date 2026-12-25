@@ -46,6 +46,16 @@ const MAPPING_LIFETIME: u32 = 1800;
 
 /* ─────────────────────────── 设置与连接 ─────────────────────────── */
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MeshMode {
+    #[default]
+    Auto,
+    Easytier,
+    Tailscale,
+    Off,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionSettings {
@@ -63,6 +73,8 @@ struct ConnectionSettings {
     native_rtc: bool,
     #[serde(default = "native_default")]
     native_quic: bool,
+    #[serde(default)]
+    native_mesh: MeshMode,
 }
 
 fn native_default() -> bool {
@@ -82,6 +94,7 @@ struct ConnectionSettingsInput {
     download_dir: Option<String>,
     native_rtc: Option<bool>,
     native_quic: Option<bool>,
+    native_mesh: Option<MeshMode>,
 }
 
 #[cfg(target_os = "windows")]
@@ -778,6 +791,7 @@ fn read_connection(settings_path: &Path) -> ConnectionSettings {
         download_dir: String::new(),
         native_rtc: native_default(),
         native_quic: native_default(),
+        native_mesh: MeshMode::Auto,
     };
     if let Ok(text) = std::fs::read_to_string(settings_path) {
         if let Ok(saved) = serde_json::from_str::<ConnectionSettings>(&text) {
@@ -805,6 +819,10 @@ fn persist_settings(shared: &Shared, settings: &ConnectionSettings) {
 }
 
 fn connection_info(app: &AppHandle, shared: &Shared) -> Value {
+    #[cfg(feature = "native-transport")]
+    let mesh = (native_bridge::mesh::binary().is_some(), native_bridge::mesh::authorized(app).is_some());
+    #[cfg(not(feature = "native-transport"))]
+    let mesh = (false, false);
     let conn = shared.conn.lock().unwrap();
     let s = &conn.settings;
     let (min, max) = effective_udp_range(s);
@@ -828,6 +846,9 @@ fn connection_info(app: &AppHandle, shared: &Shared) -> Value {
         "nativeTransport": cfg!(feature = "native-transport"),
         "nativeRtc": cfg!(feature = "native-transport") && s.native_rtc,
         "nativeQuic": cfg!(feature = "native-transport") && s.native_quic,
+        "nativeMesh": s.native_mesh,
+        "meshAvailable": mesh.0,
+        "tailscaleAuthorized": mesh.1,
         "downloadDir": s.download_dir,
         "defaultDownloadDir": default_download_dir,
         "webrtcUdpRange": { "min": min, "max": max },
@@ -1123,6 +1144,7 @@ async fn set_connection(app: AppHandle, shared: State<'_, Shared>, settings: Con
         auto_save: settings.auto_save.unwrap_or(prev_settings.auto_save),
         native_rtc: settings.native_rtc.unwrap_or(prev_settings.native_rtc),
         native_quic: settings.native_quic.unwrap_or(prev_settings.native_quic),
+        native_mesh: settings.native_mesh.unwrap_or(prev_settings.native_mesh),
         download_dir: settings
             .download_dir
             .clone()
@@ -2073,6 +2095,8 @@ fn main() {
             #[cfg(feature = "native-transport")]
             native_bridge::native_room,
             #[cfg(feature = "native-transport")]
+            native_bridge::mesh::native_tailnet,
+            #[cfg(feature = "native-transport")]
             native_bridge::native_devices,
             #[cfg(feature = "native-transport")]
             native_bridge::native_transport,
@@ -2125,6 +2149,8 @@ fn main() {
             app.manage(shared.clone());
             #[cfg(feature = "native-transport")]
             app.manage(native_bridge::Room::default());
+            #[cfg(feature = "native-transport")]
+            app.manage(native_bridge::mesh::Accounts::default());
             #[cfg(feature = "native-transport")]
             app.manage(Arc::new(lumen_native_transport::Devices::default()));
             let _ = std::fs::create_dir_all(&app_data);

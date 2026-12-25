@@ -25,6 +25,7 @@ fn main() {
             "receive_save",
             "pick_download_dir",
             "native_room",
+            "native_tailnet",
             "native_devices",
             "native_transport",
             "native_pick",

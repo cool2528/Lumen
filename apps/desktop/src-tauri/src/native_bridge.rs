@@ -1,5 +1,5 @@
 //! 桌面原生文件桥。WebView 只能提交令牌，源路径来自系统选择器、拖放或已有的暂存句柄。
-use super::{effective_udp_range, random_hex, Incoming, Shared};
+use super::{effective_udp_range, random_hex, Incoming, MeshMode, Shared};
 use lumen_native_transport::{Action, Config, Devices, Engine, Host, Transport, TrustedDevice};
 use serde_json::{json, Value};
 use std::{
@@ -9,6 +9,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+pub(super) mod mesh;
 pub(super) mod upload;
 
 #[derive(Default)]
@@ -48,6 +49,7 @@ pub(super) async fn native_room(
     shared: State<'_, Shared>,
     room: State<'_, Room>,
     devices: State<'_, Arc<Devices>>,
+    accounts: State<'_, mesh::Accounts>,
     enabled: bool,
 ) -> Result<(), String> {
     let previous = room.0.lock().unwrap().take();
@@ -71,6 +73,12 @@ pub(super) async fn native_room(
         ]
     } else {
         Vec::new()
+    };
+    let account_lock = accounts.active.try_lock().ok();
+    let account = if settings.mode == "cloud" && account_lock.is_some() {
+        mesh::authorized(&app)
+    } else {
+        None
     };
     let incoming = shared.incoming.clone();
     let transport = Transport::with_devices(
@@ -103,6 +111,10 @@ pub(super) async fn native_room(
         },
         devices.inner().clone(),
     );
+    let transport = match mesh::binary() {
+        Some(path) if settings.native_mesh != MeshMode::Off => transport.with_mesh(path, account),
+        _ => transport,
+    };
     *room.0.lock().unwrap() = Some(Arc::new(transport));
     Ok(())
 }
@@ -118,6 +130,8 @@ pub(super) async fn native_transport(
         let enabled = match engine {
             Engine::Rtc => settings.native_rtc,
             Engine::Quic => settings.native_quic,
+            Engine::Easytier => settings.native_mesh != MeshMode::Off,
+            Engine::Tailscale => settings.native_mesh != MeshMode::Off && settings.mode == "cloud",
         };
         if !enabled || settings.mode == "tailnet" {
             return Err("原生传输已停用".into());

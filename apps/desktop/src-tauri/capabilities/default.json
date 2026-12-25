@@ -29,6 +29,7 @@
     "allow-receive-save",
     "allow-pick-download-dir",
     "allow-native-room",
+    "allow-native-tailnet",
     "allow-native-devices",
     "allow-native-transport",
     "allow-native-pick",
