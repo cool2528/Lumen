@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,4 +62,12 @@ func TestPrivateTailnet(t *testing.T) {
 	a, b := node("sendshuttle-1"), node("sendshuttle-2")
 	checkTransport(t, "tailscale", host(t, a), host(t, b), false)
 	checkTransport(t, "tailscale", host(t, a), host(t, b), true)
+
+	// An authorized node need not be visible in our own tailnet. Return
+	// early enough for the caller to try another route without user input.
+	lookup, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	if ip, err := a.resolve(lookup, testID, strings.Repeat("0", 64)); err == nil || ip.IsValid() || lookup.Err() != nil {
+		t.Fatalf("unknown peer should leave time for fallback: %v %v", ip, err)
+	}
 }

@@ -141,6 +141,11 @@ func findPeer(st *ipnstate.Status, id, tag string) netip.Addr {
 }
 
 func (t *tailnet) resolve(ctx context.Context, id, tag string) (netip.Addr, error) {
+	// Both nodes are already online and exchanged their session tags. Give
+	// the network map time to catch up, but don't spend the whole connection
+	// budget looking for a node in another tailnet. Dial uses the parent ctx.
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	client, err := t.server.LocalClient()
 	if err != nil {
 		return netip.Addr{}, err
