@@ -206,7 +206,11 @@ func (p *peer) run(ctx context.Context, open command, t *tailnet) error {
 
 func serve(ctx context.Context, in io.Reader, out io.Writer, t *tailnet) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
 	peers := map[string]*peer{}
 	output := &output{w: out}
 	reader := bufio.NewReader(in)
@@ -244,7 +248,7 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, t *tailnet) error {
 				queue: make(chan frame, 256+64),
 			}
 			peers[id] = p
-			go func() {
+			workers.Go(func() {
 				defer stop()
 				err := p.run(child, cmd, t)
 				reason := "closed"
@@ -252,7 +256,7 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, t *tailnet) error {
 					reason = "authentication"
 				}
 				p.event(map[string]string{"kind": "error", "reason": reason})
-			}()
+			})
 		case "signal":
 			if p != nil {
 				select {
@@ -282,6 +286,10 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, t *tailnet) error {
 
 func main() {
 	log.SetOutput(io.Discard)
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		io.WriteString(os.Stdout, "SendShuttle Mesh v1 (EasyTier, tsnet)\n")
+		return
+	}
 	ctx := context.Background()
 	if len(os.Args) == 3 && (os.Args[1] == "login" || os.Args[1] == "logout") {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -296,7 +304,7 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "room" {
 		t = configuredTail(os.Args[2])
 		if t != nil {
-			defer t.server.Close()
+			defer t.close()
 		}
 	} else if len(os.Args) != 1 {
 		os.Exit(2)

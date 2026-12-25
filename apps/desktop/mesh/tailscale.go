@@ -86,11 +86,22 @@ func account(ctx context.Context, s *tsnet.Server, login bool, output io.Writer)
 }
 
 type tailnet struct {
+	start      sync.Once
+	startErr   error
 	server     *tsnet.Server
 	listenOnce sync.Once
 	listenErr  error
 	mu         sync.Mutex
 	wait       map[string]chan net.Conn
+}
+
+// tsnet requires Close to run after Start. An authorized user may only use
+// EasyTier in this room, in which case we never start Tailscale at all.
+func (t *tailnet) close() {
+	t.start.Do(func() { t.startErr = errTail })
+	if t.startErr == nil {
+		t.server.Close()
+	}
 }
 
 func configuredTail(dir string) *tailnet {
@@ -195,6 +206,10 @@ func (t *tailnet) serve() {
 func (t *tailnet) connect(ctx context.Context, id string, server bool, exchange func(hello) (hello, error)) (net.Conn, error) {
 	if t == nil {
 		return nil, errTail
+	}
+	t.start.Do(func() { t.startErr = t.server.Start() })
+	if t.startErr != nil {
+		return nil, t.startErr
 	}
 	st, err := t.server.Up(ctx)
 	if err != nil {

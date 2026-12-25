@@ -6,10 +6,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/easytier/easytier/easytier-go/platform"
 	"net"
 	"testing"
 	"time"
+
+	"github.com/easytier/easytier/easytier-go/platform"
 )
 
 const testID = "abcdefghijklmnop"
