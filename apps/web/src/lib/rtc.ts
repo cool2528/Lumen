@@ -663,6 +663,7 @@ export class RtcManager {
     if (link.dc?.readyState === 'open') {
       try { link.dc.send(JSON.stringify({ k: 'abort', id: recv.meta.id, attempt: recv.attempt, reason })); } catch { /* 已断开 */ }
     }
+    this.endAbortedTurn(link);
   }
 
   /** 处理来自信令通道的 SDP / ICE */
@@ -781,7 +782,9 @@ export class RtcManager {
   }
 
   cancelFile(id: string, reason = '传输已取消'): void {
-    this.closeTurn(id);
+    for (const link of this.links.values()) {
+      if (link.turn?.sender && link.turn.fileId === id && !link.outgoing) this.closeLink(link, 'cancelled');
+    }
     for (const link of [...this.links.values(), ...this.liveLinks.values()]) {
       link.queue = link.queue.filter((task) => task.id !== id);
       if (link.outgoing?.id === id) {
@@ -798,9 +801,11 @@ export class RtcManager {
     if (link?.recv) {
       this.failReceive(link, link.recv, from ? '对方已取消发送' : '对方已取消接收', 'cancel', true);
     }
-    if (from) {
-      const turn = this.links.get(turnKey(from, id));
-      if (turn?.turn && !turn.turn.sender) this.closeLink(turn, 'cancelled');
+    // TURN 首包未到时还没有 recv，也要释放这次专用连接。
+    for (const turn of this.links.values()) {
+      if (turn === link || !turn.turn || turn.turn.sender || turn.turn.fileId !== id || (from && turn.peerId !== from)) continue;
+      this.closeLink(turn, 'cancelled');
+      if (!from) this.hooks.onIncomingError(turn.peerId, id, '已取消');
     }
     return !!link;
   }
@@ -852,6 +857,17 @@ export class RtcManager {
     for (const link of this.links.values()) {
       if (link.turn?.sender && link.turn.fileId === fileId) this.closeLink(link, 'turn-ended');
     }
+  }
+
+  // DataChannel 关闭前会发送已排队的 abort。立即关闭 PeerConnection 会丢掉这条通知。
+  private endAbortedTurn(link: FileLink): void {
+    if (!link.turn || link.closed) return;
+    const turn = this.links.get(turnKey(link.peerId, link.turn.fileId));
+    if (turn !== link) return;
+    this.hooks.onTurnState?.(link.turn.session, link.peerId, false);
+    window.clearTimeout(turn.turnTimer);
+    turn.turnTimer = window.setTimeout(() => this.closeLink(turn, 'turn-idle'), 45_000);
+    turn.dc?.close();
   }
 
   private waitLink(link: Link | null, timeoutMs: number, transfer: string): Promise<boolean> {
@@ -1042,6 +1058,7 @@ export class RtcManager {
       if (dc.readyState === 'open') {
         try { dc.send(JSON.stringify({ k: 'abort', id: task.id, attempt: outgoing.attempt, reason: err instanceof Error ? err.message : '发送失败' })); } catch { /* 已断开 */ }
       }
+      this.endAbortedTurn(link);
       throw err;
     } finally {
       if (link.outgoing === outgoing) link.outgoing = null;

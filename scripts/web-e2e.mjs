@@ -493,6 +493,10 @@ try {
       if (typeof data === 'string') {
         const msg = JSON.parse(data);
         if (msg.k === 'ack') window.acks.push(msg.received);
+        if (msg.k === 'ready' && window.holdReady) {
+          window.heldChannel = this;
+          return;
+        }
       }
       return send.call(this, data);
     };
@@ -558,7 +562,7 @@ try {
   // 本地房间不提供项目凭据。只给这个发送方模拟 Worker 的按需签发响应。
   const managed = await mk();
   await managed.addInitScript(setupRelay);
-  let grants = 0, lateReply;
+  let grants = 0, lateReply, blockedCancel = 0;
   await managed.routeWebSocket('**/ws?*', socket => {
     const room = socket.connectToServer();
     room.onMessage(raw => {
@@ -568,6 +572,12 @@ try {
     });
     socket.onMessage(raw => {
       const msg = JSON.parse(raw);
+      // 对端模拟中继时仍可创建普通 RTCPeerConnection，避免自动重试另建直连。
+      if (msg.t === 'signal' && msg.data.kind === 'reset') return;
+      if (msg.t === 'signal' && msg.data.kind === 'file-cancel') {
+        blockedCancel++;
+        return;
+      }
       if (msg.t !== 'turn-request') return room.send(raw);
       grants++;
       const result = grants === 1 ? { error: 'quota' } : {
@@ -611,6 +621,24 @@ try {
   lateReply();
   await cloud.waitForTimeout(200);
   check('申请中取消后忽略迟到的凭据', grants === 3 && await cloud.evaluate(() => window.relayAttempts === 1));
+
+  // 挡住房间取消通知，验证只支持文件通道 abort 的旧端也能正常结束。
+  for (const bySender of [true, false]) {
+    const name = bySender ? 'turn-stop.bin' : 'turn-decline.bin';
+    await cloud.evaluate(() => { window.simulateRelay = false; });
+    await offerFile(name);
+    await recv.evaluate(() => { window.holdReady = true; window.heldChannel = null; });
+    await cloud.evaluate(() => { window.simulateRelay = true; });
+    await free.click();
+    await recv.waitForFunction(() => !!window.heldChannel);
+    await (bySender ? cloud : recv).getByLabel('取消传输 ' + name).click();
+    const expected = bySender ? '对方已取消发送' : '对方已取消接收';
+    await (bySender ? recv : cloud).locator('.filecard.failed').filter({ hasText: name })
+      .filter({ hasText: expected }).waitFor({ timeout: 4000 });
+    await recv.waitForFunction(() => window.heldChannel.readyState === 'closed', null, { timeout: 4000 });
+    await Promise.all([recv, cloud].map(page => page.locator('.link-chip.relay').waitFor({ state: 'hidden', timeout: 4000 })));
+    check('TURN 文件通道通知' + expected + '，双方都退出中继', blockedCancel === 1);
+  }
 } catch (err) {
   console.error('E2E crashed:', err);
   failures.push('crash');
