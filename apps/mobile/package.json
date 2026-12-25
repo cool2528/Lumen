@@ -1,6 +1,7 @@
 {
   "name": "lumen-mobile",
   "version": "1.0.0",
+  "license": "AGPL-3.0-only",
   "private": true,
   "description": "Lumen 流明 · Capacitor 原生壳（Android / iOS）",
   "dependencies": {

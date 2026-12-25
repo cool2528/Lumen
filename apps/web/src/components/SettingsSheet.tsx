@@ -6,6 +6,8 @@ import type { ConnectionSettings } from '../lib/useConnectionSettings';
 import type { TrustedDevice } from '../lib/nativeTransport';
 import type { Theme } from '../lib/theme';
 import { IconMoon, IconSun, IconX } from './icons';
+import ServiceLink from './ServiceLink';
+import licenseText from '../../../../LICENSE?raw';
 
 type Props = {
   settings: ConnectionSettings;
@@ -360,6 +362,18 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
               )}
             </section>
           )}
+
+          <section className="set-section">
+            <h3>开源许可</h3>
+            <div className="source-links">
+              <span>SendShuttle 传梭</span>
+              <ServiceLink label="本版本源码" url={import.meta.env.VITE_SENDSHUTTLE_SOURCE_URL || __SOURCE_URL__} />
+            </div>
+            <details className="license-text">
+              <summary>AGPL-3.0-only 许可证全文</summary>
+              <pre tabIndex={0}>{licenseText}</pre>
+            </details>
+          </section>
 
           {error && <div className="notice danger">{error}</div>}
           {leaveOnSave && <div className="notice" role="status">更改连接方式会退出房间并中断传输。请先保存收到的文件。</div>}

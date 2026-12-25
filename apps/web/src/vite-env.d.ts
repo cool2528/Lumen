@@ -1,6 +1,9 @@
 /// <reference types="vite/client" />
 
+declare const __SOURCE_URL__: string;
+
 interface ImportMetaEnv {
+  readonly VITE_SENDSHUTTLE_SOURCE_URL?: string;
   readonly PROD: boolean;
   readonly DEV: boolean;
   readonly MODE: string;
