@@ -1,5 +1,5 @@
 {
-  "productName": "Lumen Native",
+  "productName": "SendShuttle Native",
   "identifier": "com.lumen.desktop.native",
   "mainBinaryName": "lumen-native",
   "bundle": {

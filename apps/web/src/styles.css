@@ -1,5 +1,5 @@
 /* ════════════════════════════════════════════════════════════
-   Lumen 流明 · 全局样式（深 / 浅双主题）
+   SendShuttle 传梭 · 全局样式（深 / 浅双主题）
    移动优先：默认单栏 + 底部输入；≥1000px 扩展为「侧边栏 + 聊天」布局
    颜色一律走语义 token，禁止在组件规则里写死颜色（新增颜色先加 token）。
    ════════════════════════════════════════════════════════════ */
@@ -310,9 +310,9 @@ button:focus-visible, a:focus-visible {
 }
 .tb-brand img { align-self: center; }
 .tb-name {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 800;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.01em;
 }
 .tb-name-cn {
   font-size: 11px;
@@ -429,9 +429,10 @@ button:focus-visible, a:focus-visible {
 }
 .brand-text h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: clamp(20px, 6.5vw, 26px);
   font-weight: 800;
-  letter-spacing: 0.14em;
+  letter-spacing: -0.025em;
+  white-space: nowrap;
   background: linear-gradient(110deg, var(--brand-1) 20%, var(--accent) 70%, var(--violet));
   -webkit-background-clip: text;
   background-clip: text;
@@ -450,6 +451,13 @@ button:focus-visible, a:focus-visible {
   font-size: 12px;
   color: var(--text-3);
   letter-spacing: 0.02em;
+}
+
+@media (max-width: 380px) {
+  .brand { gap: 8px; padding: 0; }
+  .brand-mark { width: 42px; height: 42px; }
+  .brand-cn { margin-left: 6px; font-size: 12px; }
+  .brand-text p { font-size: 11px; }
 }
 
 .card {

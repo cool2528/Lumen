@@ -242,6 +242,7 @@ export async function useRoomEndpoint(origin?: string) {
   } finally {
     window.clearTimeout(timer);
   }
+  // 旧服务与新版均沿用同一协议标识，不依赖产品展示名。
   if (info?.app !== 'Lumen' || !['lan', 'cloud', 'tailnet'].includes(info.mode)) {
     throw new Error('无法识别此邀请，请让对方从房间里重新复制链接');
   }

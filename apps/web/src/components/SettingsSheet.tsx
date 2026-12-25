@@ -171,7 +171,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
             <section className="set-section">
               <h3>开机自启</h3>
               <label className="set-switch-row">
-                <span>登录时启动 Lumen<small>启动后隐藏到托盘常驻，随时点托盘图标打开</small></span>
+                <span>登录时启动 SendShuttle<small>启动后隐藏到托盘常驻，随时点托盘图标打开</small></span>
                 <span className="switch">
                   <input
                     type="checkbox"
@@ -203,7 +203,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                       spellCheck={false}
                       required
                     />
-                    <span className="field-hint">输入可访问的 Lumen 服务地址，之后可随时修改</span>
+                    <span className="field-hint">输入可访问的 SendShuttle 服务地址，之后可随时修改</span>
                   </label>
                 </section>
               )}
@@ -270,7 +270,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                     <span className="field-hint">
                       {isTauri && !s.nativeRtc
                         ? '系统 WebView 使用实际候选端口申请临时映射，无法限定手动端口范围。'
-                        : '直连尚未建立时，Lumen 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。'}
+                        : '直连尚未建立时，SendShuttle 会尝试通过 PCP 或 NAT-PMP 临时映射 UDP 端口。已有手动转发的端口也可以填入上方。'}
                       {s.nativeQuic && ' QUIC 使用独立的 UDP 端口。'}
                     </span>
                   </div>

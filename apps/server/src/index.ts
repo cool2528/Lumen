@@ -1,5 +1,5 @@
 /**
- * Lumen 流明 · 本地 / 局域网服务端
+ * SendShuttle 传梭 · 本地 / 局域网服务端
  *
  * 一套服务同时提供：
  *   · 静态托管前端（PWA）
@@ -57,7 +57,7 @@ function serverOrigin(address: string): string {
 
 const servers = hosts.map(() => http.createServer((req, res) => {
   handleHttp(req, res).catch((err) => {
-    console.error('[lumen] http error:', err);
+    console.error('[sendshuttle] http error:', err);
     if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: 'internal error' }));
   });
@@ -92,7 +92,8 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
     const lan = TAILNET_HOST ? [TAILNET_HOST] : lanAddresses();
     const stats = await store.stats();
     return json(res, 200, {
-      app: 'Lumen',
+      app: 'Lumen', // 固定的协议标识，旧客户端通过它识别兼容服务。
+      displayName: 'SendShuttle',
       version: '1.0.0',
       mode: TAILNET_HOST ? 'tailnet' : 'lan',
       port: PORT,
@@ -129,7 +130,7 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
 
     try {
       const meta = await store.save(req, { name, mime, limit: MAX_UPLOAD });
-      console.log(`[lumen] 中转接收 ${meta.name} (${formatBytes(meta.size)}) → ${meta.id}`);
+      console.log(`[sendshuttle] 中转接收 ${meta.name} (${formatBytes(meta.size)}) → ${meta.id}`);
       return json(res, 200, { ...meta, url: `/api/file/${meta.id}` });
     } catch (err: any) {
       if (String(err?.message).includes('too-large')) {
@@ -341,7 +342,7 @@ wss.on('connection', (ws: WebSocket) => {
         }
         joined = true;
         clearTimeout(deadline);
-        console.log(`[lumen] ${peer.name} 加入房间 ${room} (在线 ${hub.stats().peers})`);
+        console.log(`[sendshuttle] ${peer.name} 加入房间 ${room} (在线 ${hub.stats().peers})`);
         break;
       }
       case 'chat': {
@@ -426,7 +427,7 @@ function checkUploadRateLimit(ip: string): number {
 // 定期清理过期中转文件（每小时一次）
 const relaySweeper = setInterval(() => {
   store.sweep(RELAY_TTL).then((n) => {
-    if (n) console.log(`[lumen] 定时清理过期中转文件 ${n} 个`);
+    if (n) console.log(`[sendshuttle] 定时清理过期中转文件 ${n} 个`);
   }).catch(() => {});
 }, 60 * 60 * 1000);
 relaySweeper.unref?.();
@@ -438,7 +439,7 @@ let advertiser: Advertiser | null = null;
 async function main() {
   await store.init();
   const swept = await store.sweep(RELAY_TTL);
-  if (swept) console.log(`[lumen] 清理过期中转文件 ${swept} 个`);
+  if (swept) console.log(`[sendshuttle] 清理过期中转文件 ${swept} 个`);
 
   for (const [index, server] of servers.entries()) {
     await new Promise<void>((resolve, reject) => {
@@ -451,13 +452,13 @@ async function main() {
   }
 
   if (TAILNET_HOST) {
-    console.log(`[lumen] Tailscale 房间地址 ${serverOrigin(TAILNET_HOST)}`);
+    console.log(`[sendshuttle] Tailscale 房间地址 ${serverOrigin(TAILNET_HOST)}`);
   } else {
     const lan = lanAddresses();
     const lines = [
       '',
       '  \x1b[36m╭─────────────────────────────────────────────╮\x1b[0m',
-      '  \x1b[36m│\x1b[0m  \x1b[1mLUMEN\x1b[0m \x1b[2m流明\x1b[0m · 局域网快传 & 聊天        \x1b[36m│\x1b[0m',
+      '  \x1b[36m│\x1b[0m  \x1b[1mSendShuttle\x1b[0m \x1b[2m传梭\x1b[0m · 局域网快传 & 聊天       \x1b[36m│\x1b[0m',
       '  \x1b[36m╰─────────────────────────────────────────────╯\x1b[0m',
       '',
       `  \x1b[2m本机\x1b[0m     \x1b[4mhttp://localhost:${PORT}\x1b[0m`,
@@ -487,7 +488,7 @@ function existsDir(p: string): boolean {
 function fallbackPage(): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lumen 流明</title>
+<title>SendShuttle 传梭</title>
 <style>
   :root{color-scheme:dark}
   body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0b1220;color:#e2e8f0;
@@ -498,7 +499,7 @@ function fallbackPage(): string {
   p{color:#94a3b8}
 </style></head>
 <body><div class="box">
-<h1>LUMEN 流明</h1>
+<h1>SendShuttle 传梭</h1>
 <p>服务端已就绪，但前端尚未构建。</p>
 <p>在项目根目录执行：</p>
 <p><code>npm run build</code> 然后刷新本页；或直接 <code>npm run serve</code> 一步完成。</p>
@@ -512,7 +513,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, async () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log('\n[lumen] 正在关闭…');
+    console.log('\n[sendshuttle] 正在关闭…');
     advertiser?.stop();
     clearInterval(heartbeat);
     for (const ws of wss.clients) ws.close(1001, 'server-shutdown');
@@ -523,6 +524,6 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 main().catch((err) => {
-  console.error('[lumen] 启动失败:', err);
+  console.error('[sendshuttle] 启动失败:', err);
   process.exit(1);
 });

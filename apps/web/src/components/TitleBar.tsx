@@ -78,8 +78,8 @@ export default function TitleBar({ theme, onToggleTheme, room }: Props) {
 
       <div className="tb-brand">
         <img src="/icon.svg" alt="" width={18} height={18} />
-        <span className="tb-name">LUMEN</span>
-        <span className="tb-name-cn">流明</span>
+        <span className="tb-name">SendShuttle</span>
+        <span className="tb-name-cn">传梭</span>
       </div>
 
       {room && (

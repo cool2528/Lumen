@@ -1,19 +1,20 @@
 /**
- * Lumen Service Worker
+ * SendShuttle Service Worker
  *
  * 三件事：
  *   1. 缓存 App Shell —— 断网也能打开界面（消息发送会提示离线）
  *   2. 静态资源 stale-while-revalidate —— 二次加载瞬间完成
- *   3. 接收系统分享（Android / Windows / macOS 的「分享到 Lumen」）
+ *   3. 接收系统分享（Android / Windows / macOS 的「分享到 SendShuttle」）
  *      把 multipart 表单暂存进 Cache Storage，再重定向到应用内处理
  *
  * 注意：/api 与 /ws 永不缓存。
  */
 
-const VERSION = 'v1';
-const SHELL_CACHE = `lumen-shell-${VERSION}`;
-const RUNTIME_CACHE = `lumen-runtime-${VERSION}`;
-const SHARE_CACHE = `lumen-share-${VERSION}`;
+const VERSION = 'v2';
+const SHELL_CACHE = `sendshuttle-shell-${VERSION}`;
+const RUNTIME_CACHE = `sendshuttle-runtime-${VERSION}`;
+// 升级时保留系统已交给应用、尚未取回的分享。
+const SHARE_CACHE = 'lumen-share-v1';
 
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-maskable.svg'];
 

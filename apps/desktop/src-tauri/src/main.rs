@@ -1,4 +1,4 @@
-// Lumen Tauri 桌面端主进程
+// SendShuttle Tauri 桌面端主进程
 //
 // 职责与原 Electron main.mjs 对齐：
 //   · 拉起内置 Node 服务子进程并在其就绪后创建主窗口（注入连接信息给前端）
@@ -1197,7 +1197,7 @@ fn diagnostic(shared: State<'_, Shared>, name: String, fields: Value) {
 
 async fn export_diagnostics_inner(app: &AppHandle, shared: &Shared) -> Result<bool, String> {
     let stamp = chrono_stamp();
-    let name = format!("Lumen-{}-{}-{}.log", env!("CARGO_PKG_VERSION"), std::env::consts::OS, stamp);
+    let name = format!("SendShuttle-{}-{}-{}.log", env!("CARGO_PKG_VERSION"), std::env::consts::OS, stamp);
     let dest = app.dialog().file().set_file_name(name).blocking_save_file();
     let Some(dest) = dest.and_then(|p| p.into_path().ok()) else {
         return Ok(false);
@@ -1242,6 +1242,7 @@ fn get_login_item() -> bool {
 fn make_launcher() -> Result<auto_launch::AutoLaunch, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     auto_launch::AutoLaunchBuilder::new()
+        // 保留已安装版本的登录项键，避免升级后出现重复启动项。
         .set_app_name("Lumen")
         .set_app_path(&exe.to_string_lossy())
         .set_args(&[] as &[&str])
@@ -1570,7 +1571,7 @@ async fn pick_download_dir(app: AppHandle) -> Result<Option<String>, String> {
 fn open_saved(app: AppHandle, shared: State<'_, Shared>, path: String, kind: String) -> Result<bool, String> {
     let target = PathBuf::from(&path);
     if !shared.saved.lock().unwrap().contains(&target) {
-        return Err("只能打开本次会话中通过 Lumen 保存的文件".into());
+        return Err("只能打开本次会话中通过 SendShuttle 保存的文件".into());
     }
     if kind == "folder" {
         app.opener().reveal_item_in_dir(&target).map_err(|e| e.to_string())?;
@@ -1996,7 +1997,7 @@ async fn init_and_show(app: &AppHandle) -> Result<(), String> {
         tauri::window::Color(7, 11, 20, 255)
     };
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("Lumen 流明")
+        .title("SendShuttle 传梭")
         .inner_size(1180.0, 780.0)
         .min_inner_size(660.0, 520.0)
         .decorations(false)
@@ -2149,7 +2150,7 @@ fn main() {
 
             // 托盘菜单
             let handle = app.handle().clone();
-            let open_item = MenuItem::with_id(app, "open", "打开 Lumen", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", "打开 SendShuttle", true, None::<&str>)?;
             let export_item = MenuItem::with_id(app, "export-diagnostics", "导出连接诊断日志…", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let tray_menu = Menu::new(app)?;
@@ -2158,7 +2159,7 @@ fn main() {
             tray_menu.append(&quit_item)?;
             let tray = TrayIconBuilder::new()
                 .menu(&tray_menu)
-                .tooltip("Lumen 流明")
+                .tooltip("SendShuttle 传梭")
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
                     "export-diagnostics" => {
@@ -2183,7 +2184,7 @@ fn main() {
                             show_main_window(&handle);
                             let exit = handle.clone();
                             handle.dialog().message(format!("还有 {count} 个文件未保存。退出后将清除这些临时文件。"))
-                                .title("退出 Lumen？")
+                                .title("退出 SendShuttle？")
                                 .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
                                     "仍然退出".into(), "返回保存".into()))
                                 .show(move |confirmed| { if confirmed { exit.exit(0); } });
@@ -2217,9 +2218,9 @@ fn main() {
             let init_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = init_and_show(&init_handle).await {
-                    eprintln!("Lumen 启动失败: {e}");
+                    eprintln!("SendShuttle 启动失败: {e}");
                     init_handle.dialog().message(e)
-                        .title("Lumen 启动失败")
+                        .title("SendShuttle 启动失败")
                         .kind(tauri_plugin_dialog::MessageDialogKind::Error)
                         .show(move |_| init_handle.exit(1));
                 }

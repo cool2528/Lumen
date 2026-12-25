@@ -1,4 +1,4 @@
-//! Lumen desktop transports. Only trusted host code supplies local paths.
+//! SendShuttle desktop transports. Only trusted host code supplies local paths.
 //! WebView commands carry opaque tokens, room signaling and transfer metadata.
 mod ffi;
 mod quic;

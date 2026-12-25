@@ -27,7 +27,7 @@ export default function App() {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  // 系统「分享到 Lumen」：从 Service Worker 暂存的 Cache Storage 取回内容
+  // 系统「分享到 SendShuttle」：从 Service Worker 暂存的 Cache Storage 取回内容
   useEffect(() => {
     const key = new URLSearchParams(location.search).get('share');
     if (!key) return;

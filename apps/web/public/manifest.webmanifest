@@ -1,6 +1,6 @@
 {
-  "name": "Lumen 流明",
-  "short_name": "Lumen",
+  "name": "SendShuttle 传梭",
+  "short_name": "SendShuttle",
   "description": "局域网与互联网之间的极速文件快传和即时聊天",
   "id": "/",
   "start_url": "/",

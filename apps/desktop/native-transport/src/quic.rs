@@ -1,5 +1,5 @@
 //! The authenticated TransferManager owns hashing, the resume bitmap and IO.
-//! Its wire name is the Lumen file ID. The room card carries the display name.
+//! Its wire name is the SendShuttle file ID. The room card carries the display name.
 use super::*;
 use ffi::QuicEvent as Q;
 

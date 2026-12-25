@@ -21,7 +21,7 @@ export function downloadBrowserDiagnostics(): void {
   const url = URL.createObjectURL(new Blob([recentEvents.join('\n'), '\n'], { type: 'text/plain;charset=utf-8' }));
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `Lumen-web-${Date.now()}.log`;
+  anchor.download = `SendShuttle-web-${Date.now()}.log`;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

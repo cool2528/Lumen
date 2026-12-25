@@ -586,7 +586,7 @@ export function useSendShuttle() {
             pushMessage(record);
             if (!mine && record.kind !== 'system') {
               beep('in');
-              notify('Lumen 新消息', record.kind === 'text' ? record.text : `[${record.kind}] ${record.file?.name || ''}`);
+              notify('SendShuttle 新消息', record.kind === 'text' ? record.text : `[${record.kind}] ${record.file?.name || ''}`);
               // 收到消息即停止对方 typing 指示
               setTypingPeers((prev) => prev.filter((x) => x !== record.from));
             }

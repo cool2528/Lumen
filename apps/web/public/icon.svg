@@ -1,33 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="lumenStroke" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#22d3ee" />
-      <stop offset="55%" stop-color="#3b82f6" />
-      <stop offset="100%" stop-color="#6366f1" />
+    <linearGradient id="tile" x2="1" y2="1">
+      <stop stop-color="#112c46"/>
+      <stop offset="1" stop-color="#080f23"/>
     </linearGradient>
-    <radialGradient id="lumenDot" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="55%" stop-color="#67e8f9" />
-      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="lumenAura" cx="50%" cy="45%" r="55%">
-      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.30" />
-      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0" />
-    </radialGradient>
+    <linearGradient id="route" gradientUnits="userSpaceOnUse" x1="202" y1="100" x2="306" y2="415">
+      <stop stop-color="#58f4ef"/>
+      <stop offset=".5" stop-color="#36bfff"/>
+      <stop offset="1" stop-color="#8189ff"/>
+    </linearGradient>
   </defs>
-
-  <rect width="512" height="512" rx="116" fill="#0a1020" />
-  <circle cx="256" cy="230" r="196" fill="url(#lumenAura)" />
-
-  <path
-    d="M186 130 V 332 H 340"
-    fill="none"
-    stroke="url(#lumenStroke)"
-    stroke-width="44"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-
-  <circle cx="372" cy="180" r="46" fill="url(#lumenDot)" />
-  <circle cx="372" cy="180" r="14" fill="#e0f2fe" />
+  <rect width="512" height="512" rx="116" fill="url(#tile)"/>
+  <g fill="url(#route)">
+    <path d="M330 138H194a59 59 0 0 0 0 118h124a59 59 0 0 1 0 118H182"
+          stroke="url(#route)" stroke-width="56" fill="none"/>
+    <path d="M313 81q0-14 13-7l98 56q14 8 0 16l-98 56q-13 7-13-7Z"/>
+    <path d="M199 431q0 14-13 7l-98-56q-14-8 0-16l98-56q13-7 13 7Z"/>
+  </g>
 </svg>

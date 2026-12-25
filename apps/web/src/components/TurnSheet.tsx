@@ -57,7 +57,7 @@ export default function TurnSheet({ file, initial, onClose, onSend }: Props) {
             <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />
             本次入房期间记住配置，离开房间即清除
           </label>
-          <span className="field-hint">仅发送方需要配置，双方需使用支持 TURN 的新版。该文件的加密数据将经所选服务器发往在线成员，消耗该账号的流量。Lumen 不保存密码到磁盘。</span>
+          <span className="field-hint">仅发送方需要配置，双方需使用支持 TURN 的新版。该文件的加密数据将经所选服务器发往在线成员，消耗该账号的流量。SendShuttle 不保存密码到磁盘。</span>
           {error && <p role="alert" className="set-inline-error">{error}</p>}
           <button type="submit" className="btn primary">用 TURN 发送此文件</button>
         </div>

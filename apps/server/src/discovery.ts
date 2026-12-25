@@ -2,7 +2,7 @@
  * 局域网服务发现（mDNS / Bonjour）
  *
  * 目的：桌面端（Electron）与原生客户端可以自动发现同一网段内运行的
- *       Lumen 实例，无需手工输入 http://192.168.x.x:port。
+ *       SendShuttle 实例，无需手工输入 http://192.168.x.x:port。
  *
  * bonjour-service 是可选依赖：加载失败时静默降级，不阻塞启动。
  */
@@ -38,7 +38,7 @@ export async function advertise(port: number, label: string): Promise<Advertiser
     if (typeof BonjourCtor !== 'function') return null;
 
     const bonjour = new BonjourCtor();
-    const serviceName = `Lumen-${label.slice(0, 16)}`;
+    const serviceName = `SendShuttle-${label.slice(0, 16)}`;
     const service = bonjour.publish({
       name: serviceName,
       type: SERVICE_TYPE,

@@ -4,7 +4,7 @@ import { addressScope, diagnostic, failureKind } from './diagnostics';
 import { loadNativeConfig, parseServers } from './nativeConfig';
 
 export type SelfTestResult = {
-  /** 到当前 Lumen 服务的 /api/health 往返毫秒数，失败为 null */
+  /** 到当前 SendShuttle 服务的 /api/health 往返毫秒数，失败为 null */
   latencyMs: number | null;
   /** STUN 观察到的映射端点（去重后） */
   srflx: Array<{ address: string; port: number }>;

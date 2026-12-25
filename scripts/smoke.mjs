@@ -1,5 +1,5 @@
 /**
- * Lumen 端到端冒烟测试
+ * SendShuttle 端到端冒烟测试
  *
  * 启动内置服务端 → 验证健康接口 / 信息接口 / 中转上传下载 /
  * WebSocket 双客户端聊天与信令转发 → 输出结果 → 自动关闭。
@@ -59,7 +59,7 @@ function waitHealth(tries = 80) {
 }
 
 async function main() {
-  console.log(`\n  LUMEN 冒烟测试 · ${BASE}\n`);
+  console.log(`\n  SendShuttle 冒烟测试 · ${BASE}\n`);
 
   // 1. 启动服务端
   const serverArgs = bundled

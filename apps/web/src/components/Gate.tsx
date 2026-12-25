@@ -128,7 +128,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
           <img className="brand-mark" src="/icon.svg" alt="" width={56} height={56} />
           <div className="brand-text">
             <h1>
-              LUMEN<span className="brand-cn">流明</span>
+              SendShuttle<span className="brand-cn">传梭</span>
             </h1>
             <p>电脑、手机之间传文件和聊天</p>
           </div>
@@ -232,7 +232,7 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
                         onClick={() => { setServerError(''); void settings.refreshTailnet(); }}>重新检测</button>
                     </div>
                   </div>
-                ) : <span className="field-hint">{connectionMode === 'cloud' ? '两端输入同一房间号即可，Lumen 会自动尝试直连'
+                ) : <span className="field-hint">{connectionMode === 'cloud' ? '两端输入同一房间号，即可自动尝试直连'
                   : '在这台电脑建房，同一 Wi-Fi 下的其他设备请扫码或粘贴完整邀请链接'}</span>}
               </fieldset>
             )}

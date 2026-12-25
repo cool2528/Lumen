@@ -1,8 +1,8 @@
 [package]
 name = "lumen-desktop"
 version = "1.0.0"
-description = "Lumen 流明 · Tauri 桌面端（系统 WebView + Node 服务子进程）"
-authors = ["Lumen Contributors"]
+description = "SendShuttle 传梭 · Tauri 桌面端（系统 WebView + Node 服务子进程）"
+authors = ["SendShuttle Contributors"]
 license = "AGPL-3.0-only"
 edition = "2021"
 rust-version = "1.77"

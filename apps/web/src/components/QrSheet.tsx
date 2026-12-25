@@ -77,7 +77,7 @@ export default function QrSheet({ open, room, mode, onClose }: Props) {
     try {
       if (!url) return;
       if (navigator.share) {
-        await navigator.share({ title: 'Lumen 流明 · 加入房间', text: `房间号 ${room}`, url });
+        await navigator.share({ title: 'SendShuttle 传梭 · 加入房间', text: `房间号 ${room}`, url });
       } else {
         await copy('link');
       }

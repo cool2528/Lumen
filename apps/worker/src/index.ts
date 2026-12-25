@@ -1,5 +1,5 @@
 /**
- * Lumen 流明 · Cloudflare Workers 版本
+ * SendShuttle 传梭 · Cloudflare Workers 版本
  *
  * 职责划分：
  *   Worker       → 路由、KV 文件中转、静态资源（PWA）
@@ -89,7 +89,8 @@ export default {
       if (path === '/api/info') {
         const effectiveMaxUpload = Math.min(Number(env.MAX_UPLOAD || MAX_KV_VALUE), MAX_KV_VALUE);
         return json({
-          app: 'Lumen',
+          app: 'Lumen', // 固定的协议标识，旧客户端通过它识别兼容服务。
+          displayName: 'SendShuttle',
           version: '1.0.0',
           mode: 'cloud',
           relay: {
@@ -110,13 +111,13 @@ export default {
 
       if (path.startsWith('/api/')) return json({ error: 'unknown-endpoint' }, 404);
     } catch (err) {
-      console.error('[lumen] worker error', err);
+      console.error('[sendshuttle] worker error', err);
       return json({ error: 'internal-error' }, 500);
     }
 
     // 静态资源 / SPA
     if (env.ASSETS) return env.ASSETS.fetch(request);
-    return new Response('Lumen Worker 已就绪，但未绑定静态资源。请先 npm run build 再部署。', {
+    return new Response('SendShuttle Worker 已就绪，但未绑定静态资源。请先 npm run build 再部署。', {
       status: 200,
       headers: { 'content-type': 'text/plain; charset=utf-8' },
     });
@@ -321,7 +322,7 @@ export class ChatRoom implements DurableObject {
             if (response.ok) result = await response.json<TurnResult>();
           } catch {
             // 不输出可能携带凭据的请求、响应或异常。
-            console.warn('[lumen] TURN broker unavailable');
+            console.warn('[sendshuttle] TURN broker unavailable');
           }
         }
         if (ws.readyState === WebSocket.OPEN && this.peerOf(ws)?.id === me.id) {

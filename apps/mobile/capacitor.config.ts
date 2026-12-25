@@ -17,7 +17,7 @@ const serverUrl = process.env.LUMEN_SERVER_URL || undefined;
 
 const config: CapacitorConfig = {
   appId: 'com.lumen.app',
-  appName: 'Lumen 流明',
+  appName: 'SendShuttle 传梭',
   webDir: '../web/dist',
   ...(serverUrl ? { server: { url: serverUrl, cleartext: true } } : {}),
   ios: {

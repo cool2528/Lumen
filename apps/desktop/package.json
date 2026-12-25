@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "license": "AGPL-3.0-only",
   "private": true,
-  "author": "Lumen Contributors <noreply@github.com>",
-  "description": "Lumen 流明 · Tauri 桌面端（Windows / macOS / Linux）",
-  "homepage": "https://github.com/cool2528/Lumen",
+  "author": "SendShuttle Contributors <noreply@github.com>",
+  "description": "SendShuttle 传梭 · Tauri 桌面端（Windows / macOS / Linux）",
+  "homepage": "https://github.com/cool2528/SendShuttle",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",

@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateIcons } from './generate-icons.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const android = path.join(root, 'apps/mobile/android/app');
@@ -20,3 +21,10 @@ if (!manifest.includes('<application')) throw new Error('找不到 Android appli
 if (!manifest.includes('android:usesCleartextTraffic=')) {
   await writeFile(manifestPath, manifest.replace('<application', '<application\n        android:usesCleartextTraffic="true"'));
 }
+
+await generateIcons('android');
+const stylesPath = path.join(android, 'src/main/res/values/styles.xml');
+const styles = await readFile(stylesPath, 'utf8');
+await writeFile(stylesPath, styles.replace('<item name="android:background">@drawable/splash</item>',
+  '<item name="windowSplashScreenBackground">@color/ic_launcher_background</item>\n' +
+  '        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>'));

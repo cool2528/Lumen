@@ -1,5 +1,5 @@
 /**
- * @sendshuttle/shared — Lumen 流明 通信协议与公共类型
+ * @sendshuttle/shared — SendShuttle 传梭 通信协议与公共类型
  *
  * 同一份协议同时被三端使用：
  *   - apps/server  (Node / 局域网直连服务端)

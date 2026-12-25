@@ -1,4 +1,4 @@
-// A real browser runs the built Lumen app. The Node driver represents the native
+// A real browser runs the built SendShuttle app. The Node driver represents the native
 // peer in the room, forwarding signaling and metadata only, never file chunks.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
