@@ -99,6 +99,11 @@ jobs:
           bash scripts/fetch-node-sidecar.sh
           python scripts/prepare-native-transport.py --test
           python ../native-p2p/scripts/package.py --sdk
+      - name: 检查组网程序和 EasyTier 网络层的并发读写
+        if: runner.os == 'Linux'
+        run: |
+          CGO_ENABLED=1 python apps/desktop/mesh/build.py test -race -timeout=240s \
+            ./... github.com/easytier/easytier/easytier-go/internal/reactor
       - name: 同步发布版本
         if: inputs.app_version != ''
         env:
@@ -149,6 +154,7 @@ jobs:
           "$bin/sendshuttle-mesh$ext" --version
           grep -q 'tailscale.com v' "$resources/native-notices/Mesh.txt"
           grep -q 'easytier-go v' "$resources/native-notices/Mesh.txt"
+          grep -q 'SDK reactor' "$resources/native-notices/Mesh.txt"
           "$bin/lumen-native-node$ext" scripts/smoke.mjs --bundled
       - name: 在 Windows 临时运行器试装并卸载
         if: runner.os == 'Windows'
@@ -163,6 +169,7 @@ jobs:
             if (!(Test-Path -LiteralPath (Join-Path $dest $name))) { throw "Missing $name" }
           }
           & "$dest\lumen-native-peer.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$dest\sendshuttle-mesh.exe" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $remove = Start-Process -FilePath "$dest\uninstall.exe" -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
