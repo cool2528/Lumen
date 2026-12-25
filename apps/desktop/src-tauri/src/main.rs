@@ -966,7 +966,7 @@ fn server_paths(app: &AppHandle) -> (PathBuf, PathBuf) {
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     (
-        manifest.join("../server/dist/index.mjs"),
+        manifest.join("../../server/dist/index.mjs"),
         manifest.join("../../web/dist"),
     )
 }
