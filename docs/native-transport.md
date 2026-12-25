@@ -57,7 +57,7 @@
 
 ## 使用预编译 SDK 构建
 
-从 [NativeP2P v0.4.2 发布页](https://github.com/cool2528/native-p2p/releases/tag/v0.4.2) 下载本机平台对应的 `native-p2p-sdk-0.4.2-*.zip`。SendShuttle Native `1.2.0-rc.6` 使用 [提交 `e7dbb6e`](https://github.com/cool2528/native-p2p/tree/e7dbb6e73eb80010df2aac6e9bf3540d3c38043c)。此版本修复了发送端刚完成准备就取消时，接收端可能停在 0% 的问题。SDK 内 `DELIVERY.json` 的 `git_revision` 记录对应源码提交。
+SendShuttle Native `1.2.0-rc.13` 从 [NativeP2P 提交 `ebd0932`](https://github.com/cool2528/native-p2p/tree/ebd0932aa36899b1494ef64162253e1dd59cdc6a) 构建。该提交在 [v0.4.2](https://github.com/cool2528/native-p2p/releases/tag/v0.4.2) 基础上修复了 Windows 双栈套接字丢失 IPv4 网卡的问题。复现此构建请使用该提交的源码或对应 SDK，可在 SDK 的 `DELIVERY.json` 中核对 `git_revision`。
 
 通过可信渠道核对校验清单的来源，取其中对应 SDK 的 64 位十六进制 SHA-256 摘要。安装 Python 3.11+、Node.js 22.12+、Go 1.27.4+（CI 使用 1.27.5）、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 SendShuttle 根目录执行。
 
