@@ -1,16 +1,19 @@
-import { randomId } from '@sendshuttle/shared';
+import { encodeLiveFrame, randomId } from '@sendshuttle/shared';
 import { addressScope, diagnostic } from './diagnostics';
 import type { TransferPhase } from './delivery';
 import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 import { nativeToken, type FileToken, type SendFile } from './fileSource';
 import { nativeCandidate, rtcPorts } from './rtcPorts';
-import { isMesh, meshPlan, meshSupport, type MeshEngine, type MeshSupport } from './mesh';
+import { isEncryptedRelay, isMesh, isPreference, meshPlan, meshSupport, type MeshEngine, type MeshSupport } from './mesh';
 import type { IncomingMeta, LinkDetailInfo, RtcHooks, RtcSignal, SignalData } from './rtc';
 import type { nativeTurnServer } from './turn';
 
 type Paired = 'quic' | MeshEngine;
 type Engine = 'rtc' | Paired;
 type MeshData = { kind: 'mesh'; hello: Record<string, unknown> };
+type Tunnel = { kind: 'tunnel'; payload: string };
+const TUNNEL_CHUNK = 20 * 1024;
+const tunnelPrefix = (id: string) => new TextEncoder().encode('SST1' + id);
 type TurnServer = NonNullable<ReturnType<typeof nativeTurnServer>>;
 type Turn = { fileId: string; session: string; sender: boolean };
 type IceStats = {
@@ -39,7 +42,7 @@ type NativeEvent = { session: string } & (
   | { kind: 'window'; id: string; bytes: number }
   | { kind: 'pause'; id: string; paused: boolean }
   | { kind: 'state'; state: 'open'; elapsedMs: number }
-  | { kind: 'signal'; data: RtcSignal | QuicData | MeshData }
+  | { kind: 'signal'; data: RtcSignal | QuicData | MeshData | Tunnel }
   | { kind: 'pair'; sas: string; fingerprint?: string; trustedName?: string }
   | { kind: 'error'; reason: string }
   | { kind: 'incoming'; meta: IncomingMeta; offset: number }
@@ -63,6 +66,7 @@ export interface NativeBridge {
 }
 
 type Hooks = RtcHooks & {
+  roomSocket: (peer: string) => WebSocket | undefined;
   onNativeWaiting: (peer: string, id: string, state: PendingState) => boolean;
   onNativePhase: (peer: string, id: string, phase: TransferPhase, route: Engine | 'native-turn') => void;
   onPair: (pair: PairRequest) => void;
@@ -84,6 +88,7 @@ class Link {
   resolve!: (result: Result) => void;
   readonly ready = new Promise<Result>(resolve => { this.resolve = resolve; });
   commands = Promise.resolve();
+  tunnelPending = 0;
   timer?: number;
   trustTimer?: number;
   generation?: string;
@@ -156,6 +161,7 @@ export class NativeTransport {
   private readonly links = {
     rtc: new Map<string, Link>(), quic: new Map<string, Link>(),
     easytier: new Map<string, Link>(), tailscale: new Map<string, Link>(), akkio: new Map<string, Link>(),
+    room: new Map<string, Link>(),
   };
   private readonly turns = new Map<string, Link>();
   private readonly sessions = new Map<string, Link>();
@@ -180,6 +186,7 @@ export class NativeTransport {
   }
 
   resetAnnouncements(): void {
+    for (const link of this.links.room.values()) this.close(link, 'signaling');
     this.quicPeers.clear();
     this.remote.clear();
     this.announced.clear();
@@ -193,7 +200,7 @@ export class NativeTransport {
   // as well. Absence of tailscale means there is no embedded mesh support.
   announce(peer: string): void {
     if ((!this.mesh && !this.quic) || this.announced.has(peer)) return;
-    if (this.hooks.sendSignal(peer, { kind: 'native-file', v: 2, op: 'routes', quic: this.quic, ...this.mesh })) {
+    if (this.hooks.sendSignal(peer, { kind: 'native-file', v: 2, op: 'routes', quic: this.quic, ...this.support(peer) })) {
       this.announced.add(peer);
     }
   }
@@ -202,12 +209,52 @@ export class NativeTransport {
     return this.quic && this.quicPeers.has(peer);
   }
 
+  private support(peer: string) {
+    if (!this.mesh) return;
+    return { ...this.mesh, room: ROOM_MODE === 'cloud' && !!this.hooks.roomSocket(peer) };
+  }
+
   plan(peer: string) {
-    return meshPlan(this.self, peer, this.mesh, this.remote.get(peer));
+    return meshPlan(this.self, peer, this.support(peer), this.remote.get(peer));
   }
 
   paired(peer: string): Paired | undefined {
-    return (['quic', 'easytier', 'tailscale', 'akkio'] as const).find(engine => this.isOpen(peer, engine));
+    return (['quic', 'easytier', 'tailscale', 'akkio', 'room'] as const).find(engine => this.isOpen(peer, engine));
+  }
+
+  closeRoomPeer(peer: string): void {
+    const link = this.links.room.get(peer);
+    if (link) this.close(link, 'signaling');
+  }
+
+  // TLS bytes use the service's existing directed binary frames, never the
+  // JSON signal or chat history. The session prefix distinguishes ordinary
+  // live file chunks and stale connections between the same two devices.
+  receiveTunnel(peer: string, bytes: Uint8Array): boolean {
+    const link = this.links.room.get(peer);
+    if (!link?.started) return false;
+    const prefix = tunnelPrefix(link.session);
+    if (!prefix.every((v, i) => bytes[i] === v)) return false;
+    const body = bytes.subarray(prefix.length);
+    if (!body.length || body.length > TUNNEL_CHUNK || link.tunnelPending >= 512) {
+      this.close(link, 'overloaded', true);
+      return true;
+    }
+    link.tunnelPending++;
+    this.command(link, { op: 'signal', data: { kind: 'tunnel', payload: btoa(String.fromCharCode(...body)) } });
+    void link.commands.then(() => { link.tunnelPending--; });
+    return true;
+  }
+
+  private sendTunnel(link: Link, payload: string): void {
+    const socket = this.hooks.roomSocket(link.peer);
+    if (link.engine !== 'room' || !socket) return this.close(link, 'signaling');
+    const prefix = tunnelPrefix(link.session);
+    const encrypted = atob(payload);
+    const packet = new Uint8Array(prefix.length + encrypted.length);
+    packet.set(prefix);
+    for (let i = 0; i < encrypted.length; i++) packet[prefix.length + i] = encrypted.charCodeAt(i);
+    socket.send(encodeLiveFrame(link.peer, packet));
   }
 
   private create(peer: string, engine: Engine, id = randomId(16)): Link {
@@ -280,7 +327,9 @@ export class NativeTransport {
     const { peer, engine } = link;
     switch (event.kind) {
       case 'signal': {
-        if (event.data.kind === 'key' || event.data.kind === 'frame' || event.data.kind === 'mesh') {
+        if (event.data.kind === 'tunnel') {
+          this.sendTunnel(link, event.data.payload);
+        } else if (event.data.kind === 'key' || event.data.kind === 'frame' || event.data.kind === 'mesh') {
           this.nativeSignal(link, 'signal', event.data);
         } else {
           this.rtcOut(link, event.data);
@@ -351,7 +400,7 @@ export class NativeTransport {
           link.timer = window.setTimeout(() => this.close(link, 'turn-idle'), 45_000);
         } else this.detail(link);
         diagnostic('native.open', { peer, engine, elapsedMs: event.elapsedMs,
-          route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : engine === 'akkio' ? 'relay' : 'direct' });
+          route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : isEncryptedRelay(engine) ? 'relay' : 'direct' });
         break;
       case 'error':
         this.close(link, event.reason, true);
@@ -430,8 +479,9 @@ export class NativeTransport {
     this.hooks.onLinkState(link.peer, 'open');
     this.hooks.onLinkDetail?.(link.peer, {
       engine: isMesh(link.engine) ? link.engine : link.engine === 'rtc' ? 'native-rtc' : 'native-quic',
-      protocol: isMesh(link.engine) ? 'TLS 1.3 / TCP' : link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP',
-      pairType: link.engine === 'tailscale' ? undefined : link.engine === 'akkio' ? 'relay' : 'direct', ...ice,
+      protocol: link.engine === 'room' ? 'TLS 1.3 / WebSocket'
+        : isMesh(link.engine) ? 'TLS 1.3 / TCP' : link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP',
+      pairType: link.engine === 'tailscale' ? undefined : isEncryptedRelay(link.engine) ? 'relay' : 'direct', ...ice,
     });
   }
 
@@ -504,10 +554,13 @@ export class NativeTransport {
       if (signal.quic === true) this.quicPeers.add(peer);
       else this.quicPeers.delete(peer);
       if (this.mesh && typeof signal.tailscale === 'boolean') {
-        this.remote.set(peer, { tailscale: signal.tailscale, prefer: isMesh(signal.prefer) ? signal.prefer : undefined });
+        this.remote.set(peer, { tailscale: signal.tailscale, room: signal.room === true,
+          prefer: isPreference(signal.prefer) ? signal.prefer : undefined });
       } else this.remote.delete(peer);
       diagnostic('native.routes', { peer, quic: this.advertisedQuic(peer), easytier: this.remote.has(peer),
-        tailscale: !!(this.mesh?.tailscale && this.remote.get(peer)?.tailscale) });
+        tailscale: !!(this.mesh?.tailscale && this.remote.get(peer)?.tailscale),
+        encryptedRoom: !!(this.support(peer)?.room && this.remote.get(peer)?.room),
+        akkio: this.mesh?.prefer === 'akkio' && this.remote.get(peer)?.prefer === 'akkio' });
       this.announce(peer);
       return;
     }
@@ -519,6 +572,7 @@ export class NativeTransport {
     } else {
       if (signal.v !== 2 || !isMesh(engine) || !this.mesh || !this.remote.has(peer)) return;
       if (engine === 'akkio' && this.plan(peer).first !== 'akkio') return;
+      if (engine === 'room' && !this.plan(peer).backups.includes('room')) return;
       if (engine === 'tailscale' && (!this.mesh.tailscale || !this.remote.get(peer)?.tailscale)) return;
     }
     let link = this.links[engine].get(peer);
@@ -686,7 +740,8 @@ export class NativeTransport {
   cancelIncoming(peer: string, id: string, route?: Engine | 'native-turn'): void {
     const turn = this.turns.get(peer + '/' + id);
     const link = route && route !== 'native-turn' ? this.links[route].get(peer)
-      : turn ?? [this.links.rtc, this.links.easytier, this.links.tailscale, this.links.akkio].map(m => m.get(peer)).find(l => l?.incoming.has(id));
+      : turn ?? [this.links.rtc, this.links.easytier, this.links.tailscale, this.links.akkio, this.links.room]
+        .map(m => m.get(peer)).find(l => l?.incoming.has(id));
     if (link?.incoming.has(id)) this.command(link, { op: 'cancel', id, discard: true });
     else if (link?.turn && !link.turn.sender) this.close(link, 'cancelled');
   }
@@ -735,7 +790,9 @@ export class NativeTransport {
     const iceFailed = engine === 'quic' && !link.open && link.confirmed && reason === 'ice';
     const denied = !iceFailed && (link.authenticating || ['authentication', 'rejected', 'cancelled'].includes(reason));
     if (engine !== 'rtc') {
-      if (notify) this.nativeSignal(link, denied ? 'reject' : 'close');
+      // The other endpoint must reach its own ICE verdict. Closing its
+      // pending authenticated session here would mask that local verdict.
+      if (notify && !iceFailed) this.nativeSignal(link, denied ? 'reject' : 'close');
       this.hooks.onPair({ peer, session: link.session, sas: '' });
     }
     link.open = false;
@@ -748,10 +805,10 @@ export class NativeTransport {
     if (!link.turn) {
       const other = this.links[this.paired(peer) ?? 'rtc'].get(peer);
       if (other?.open) this.detail(other);
-      else if (engine === 'rtc' || !this.rtc) this.hooks.onLinkState(peer, 'closed');
+      else this.hooks.onLinkState(peer, 'closed');
     }
     diagnostic('native.close', { peer, engine, reason, elapsedMs: Math.round(performance.now() - link.since),
-      route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : engine === 'akkio' ? 'relay' : 'direct' });
+      route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : isEncryptedRelay(engine) ? 'relay' : 'direct' });
   }
 
   destroy(peer: string): void {

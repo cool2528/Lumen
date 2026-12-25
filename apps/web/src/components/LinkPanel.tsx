@@ -170,6 +170,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
 }
 
 function engineName(detail?: LinkDetailInfo): string {
+  if (detail?.engine === 'room') return '房间加密转发';
   if (detail?.engine === 'akkio') return 'EasyTier · Akkio 公共中转';
   if (detail?.engine === 'easytier') return 'EasyTier';
   if (detail?.engine === 'tailscale') return 'Tailscale（可能经中继）';

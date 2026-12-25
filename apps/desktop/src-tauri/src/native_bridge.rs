@@ -132,7 +132,7 @@ pub(super) async fn native_transport(
             Engine::Quic => settings.native_quic,
             Engine::Akkio => settings.native_mesh == MeshMode::Akkio && settings.mode == "cloud",
             Engine::Easytier => settings.native_mesh != MeshMode::Off,
-            Engine::Tailscale => settings.native_mesh != MeshMode::Off && settings.mode == "cloud",
+            Engine::Tailscale | Engine::Room => settings.native_mesh != MeshMode::Off && settings.mode == "cloud",
         };
         if !enabled || settings.mode == "tailnet" {
             return Err("原生传输已停用".into());

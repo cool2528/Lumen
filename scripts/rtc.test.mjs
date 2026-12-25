@@ -29,6 +29,14 @@ test('只选择双方共同可用的应用内组网线路，时区仅决定备�
   assert.equal(meshSupport({ ...local, meshAvailable:false }, true), undefined);
 });
 
+test('加密转发需要房间和两端都支持，只能排在直连与可用专网之后', () => {
+  const modern = { tailscale:true, room:true };
+  const legacy = { tailscale:true };
+  assert.deepEqual(meshPlan('a','b',modern,modern,'Asia/Shanghai').backups, ['easytier','tailscale','room']);
+  assert.deepEqual(meshPlan('a','b',modern,legacy,'Asia/Shanghai').backups, ['easytier','tailscale']);
+  assert.deepEqual(meshPlan('b','a',legacy,modern,'Asia/Shanghai').backups, ['easytier','tailscale']);
+});
+
 test('仅云端双方都选择 Akkio 才允许公共中转', () => {
   const config = { nativeRtc:true, nativeMesh:'akkio', meshAvailable:true };
   const consent = meshSupport(config, true);

@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -72,12 +73,13 @@ func writeFrame(w io.Writer, id string, f frame) error {
 }
 
 type command struct {
-	Op     string     `json:"op"`
-	Engine string     `json:"engine"`
-	Server bool       `json:"server"`
-	ICE    iceOptions `json:"options"`
-	Hello  hello      `json:"hello"`
-	Accept bool       `json:"accept"`
+	Op      string     `json:"op"`
+	Engine  string     `json:"engine"`
+	Server  bool       `json:"server"`
+	ICE     iceOptions `json:"options"`
+	Hello   hello      `json:"hello"`
+	Accept  bool       `json:"accept"`
+	Payload string     `json:"payload,omitempty"`
 }
 type output struct {
 	mu sync.Mutex
@@ -89,6 +91,7 @@ type peer struct {
 	signal   chan hello
 	decision chan bool
 	queue    chan frame
+	tunnel   chan []byte
 	stop     context.CancelFunc
 }
 
@@ -123,6 +126,12 @@ func (p *peer) connect(ctx context.Context, open command, t *tailnet, me *identi
 	}
 	if open.Engine == "tailscale" {
 		return t.connect(ctx, p.id, open.Server, exchange)
+	}
+	if open.Engine == "room" {
+		if _, err := exchange(hello{}); err != nil {
+			return nil, err
+		}
+		return p.roomStream(), nil
 	}
 	if open.Engine == "akkio" {
 		other, err := exchange(hello{Key: me.key.PublicKey().Bytes()})
@@ -258,6 +267,9 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, t *tailnet) error {
 				signal: make(chan hello, 1), decision: make(chan bool, 1),
 				queue: make(chan frame, 256+64),
 			}
+			if cmd.Engine == "room" {
+				p.tunnel = make(chan []byte, 512)
+			}
 			peers[id] = p
 			workers.Go(func() {
 				defer stop()
@@ -272,6 +284,19 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, t *tailnet) error {
 			if p != nil {
 				select {
 				case p.signal <- cmd.Hello:
+				default:
+					p.stop()
+				}
+			}
+		case "tunnel":
+			if p != nil && p.tunnel != nil {
+				data, err := base64.StdEncoding.DecodeString(cmd.Payload)
+				if err != nil || len(data) == 0 || len(data) > tunnelChunk {
+					p.stop()
+					continue
+				}
+				select {
+				case p.tunnel <- data:
 				default:
 					p.stop()
 				}

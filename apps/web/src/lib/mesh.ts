@@ -1,11 +1,20 @@
 /** Directed room capabilities. A route is usable only when both endpoints support it. */
-export type MeshEngine = 'easytier' | 'tailscale' | 'akkio';
-export type MeshMode = 'auto' | 'off' | MeshEngine;
-export type MeshSupport = { tailscale: boolean; prefer?: MeshEngine };
+type Preference = 'easytier' | 'tailscale' | 'akkio';
+export type MeshEngine = Preference | 'room';
+export type MeshMode = 'auto' | 'off' | Preference;
+export type MeshSupport = { tailscale: boolean; prefer?: Preference; room?: boolean };
 export type MeshPlan = { first?: MeshEngine; backups: MeshEngine[] };
 
-export function isMesh(engine?: string): engine is MeshEngine {
+export function isPreference(engine?: string): engine is Preference {
   return engine === 'easytier' || engine === 'tailscale' || engine === 'akkio';
+}
+
+export function isMesh(engine?: string): engine is MeshEngine {
+  return isPreference(engine) || engine === 'room';
+}
+
+export function isEncryptedRelay(engine?: string): engine is 'akkio' | 'room' {
+  return engine === 'akkio' || engine === 'room';
 }
 
 export function meshSupport(config: LumenDesktopConnection | undefined | null, cloud: boolean): MeshSupport | undefined {
@@ -27,9 +36,10 @@ export function meshPlan(self: string, peer: string, local?: MeshSupport, remote
   const mainland = ['Asia/Shanghai', 'Asia/Chongqing', 'Asia/Urumqi', 'Asia/Harbin'].includes(zone);
   const routes: MeshEngine[] = both
     ? (mainland ? ['easytier', 'tailscale'] : ['tailscale', 'easytier']) : ['easytier'];
+  if (local.room && remote.room) routes.push('room');
   // A preference from just one endpoint never authorizes a public relay.
   if (local.prefer === 'akkio' && remote.prefer === 'akkio') return { first: 'akkio', backups: routes };
   const prefs = self < peer ? [local.prefer, remote.prefer] : [remote.prefer, local.prefer];
-  const first = prefs.find((route): route is MeshEngine => !!route && routes.includes(route));
+  const first = prefs.find((route): route is Preference => !!route && routes.includes(route));
   return { first, backups: routes.filter(route => route !== first) };
 }

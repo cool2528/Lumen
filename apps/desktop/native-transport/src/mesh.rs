@@ -25,6 +25,7 @@ struct Process {
 
 pub(super) struct Peer {
     id: String,
+    pub(super) room: bool,
     process: Arc<Process>,
 }
 
@@ -103,6 +104,7 @@ impl Mesh {
         sessions.insert(session.id.clone(), session.bus.clone());
         drop(sessions);
         let peer = Peer {
+            room: matches!(engine, Engine::Room),
             id: session.id.clone(),
             process,
         };

@@ -448,7 +448,7 @@ function Row({
 /* ───────────────────── 文件卡片 ───────────────────── */
 
 const routeLabels: Record<Route, string> = {
-  quic: 'QUIC', easytier: 'EasyTier', akkio: 'Akkio 加密中转', tailscale: 'Tailscale', rtc: '原生 WebRTC', webview: 'WebRTC', turn: 'TURN',
+  quic: 'QUIC', easytier: 'EasyTier', akkio: 'Akkio 加密中转', room: '房间加密转发', tailscale: 'Tailscale', rtc: '原生 WebRTC', webview: 'WebRTC', turn: 'TURN',
   'native-turn': 'TURN / UDP', live: '实时转发',
 };
 
@@ -465,7 +465,7 @@ function DeliveryDetails({ transfer }: { transfer: TransferState }) {
           <li key={m.id}>
             <span className="receipt-name" title={m.name}>{m.name}</span>
             <span title={m.route && routeLabels[m.route]}>{!m.route ? '待连接'
-              : m.route === 'akkio' ? '加密中转' : m.route === 'live' ? '实时转发' : m.route === 'turn' || m.route === 'native-turn' ? '中继' : '直传'}</span>
+              : m.route === 'akkio' || m.route === 'room' ? '加密中转' : m.route === 'live' ? '实时转发' : m.route === 'turn' || m.route === 'native-turn' ? '中继' : '直传'}</span>
             <span>{m.delivered ? '已送达' : m.error ? '未完成' : m.phase ? phaseInfo(m.phase).text : `${Math.floor(m.progress * 100)}%`}</span>
             {m.error && <span className="receipt-error">{m.error}</span>}
           </li>
@@ -527,10 +527,11 @@ function FileCard({
   const percent = Math.floor(progress * 100);
   const mode = transfer?.mode || file.mode;
   const route = transfer?.route ?? (transfer?.recipients?.length === 1 ? transfer.recipients[0].route : undefined);
+  const usesRoom = route === 'room' || transfer?.recipients?.some(r => r.route === 'room');
   const usesAkkio = route === 'akkio' || transfer?.recipients?.some(r => r.route === 'akkio');
   const usesTailnet = route === 'tailscale' || transfer?.recipients?.some(r => r.route === 'tailscale');
   const canStore = !!fallback.store && file.size <= MAX_STORAGE_RELAY;
-  const showOther = !!fallback.turn || !!(fallback.managed && fallback.live) || canStore;
+  const showOther = !!fallback.turn || canStore;
   const playableUrl = transfer?.blobUrl || (file.mode === 'relay' && file.url ? fileUrl(file.url) : undefined);
   const preview = file.thumb || (kind === 'image' ? transfer?.blobUrl : undefined);
   const openPreview = playableUrl && kind === 'video'
@@ -577,7 +578,8 @@ function FileCard({
           <span
             className="mode-tag"
             title={
-              usesAkkio ? '通过 Akkio 公共节点中转，文件内容端到端加密'
+              usesRoom ? '通过房间服务实时转发，文件内容端到端加密，不暂存'
+              : usesAkkio ? '通过 Akkio 公共节点中转，文件内容端到端加密'
               : usesTailnet ? '已授权的专网可能经 Tailscale 中继，文件在两端加密传输'
                 : mode === 'p2p'
                 ? `${route ? routeLabels[route] + ' · ' : ''}文件内容直接传到对方设备`
@@ -589,7 +591,8 @@ function FileCard({
                     : '小文件直接内嵌在消息中'
             }
           >
-            {usesAkkio ? route === 'akkio' ? 'Akkio 加密中转' : '含加密中转'
+            {usesRoom ? route === 'room' ? '房间加密转发' : '含加密转发'
+              : usesAkkio ? route === 'akkio' ? 'Akkio 加密中转' : '含加密中转'
               : usesTailnet ? route === 'tailscale' ? '专网传输' : '含专网传输'
               : mode === 'p2p' ? '文件直传' : mode === 'turn' ? transfer?.managedTurn ? 'rstream 中继' : 'TURN 中继'
               : mode === 'live' ? liveLabel : mode === 'relay' ? '暂存 24 小时' : '聊天图片'}
@@ -660,7 +663,7 @@ function FileCard({
             {transfer?.error || '传输未完成'}
             {mine && transfer?.retryable !== false && (
               <button className="link-btn" onClick={() => onRetry(file.id)}>
-                {usesAkkio ? '重试中转' : liveLabel === 'Tailscale 传输' ? '重试' : '重试直连'}
+                {usesRoom || usesAkkio ? '重试中转' : liveLabel === 'Tailscale 传输' ? '重试' : '重试直连'}
               </button>
             )}
           </div>
@@ -668,20 +671,18 @@ function FileCard({
 
         {status === 'failed' && mine && transfer?.retryable !== false && !transfer?.directOnly && (fallback.managed || fallback.live || showOther) && (
           <div className="filecard-live">
-            {fallback.managed ? <>
+            {fallback.managed && <>
               <button className="link-btn" onClick={() => fallback.managed?.(file.id)}>使用免费中继</button>
               <span>由 rstream 转发，使用共享额度。双方需在线，文件不暂存。</span>
-            </> : fallback.live && <>
+            </>}
+            {fallback.live && <>
               <button className="link-btn" onClick={() => fallback.live?.(file.id)}>
-                {mode === 'live' ? '重试实时转发' : '改用实时转发'}
+                {mode === 'live' ? '重试实时转发' : fallback.managed ? '通过房间服务实时转发' : '改用实时转发'}
               </button>
-              <span>由房间服务转发。双方需在线，文件不暂存。</span>
+              <span>双方需在线，房间服务可读取文件内容，不暂存。</span>
             </>}
             {showOther && <details open={mode === 'turn'}>
               <summary>其他发送方式</summary>
-              {fallback.managed && fallback.live && <button className="link-btn" onClick={() => fallback.live?.(file.id)}>
-                通过房间服务实时转发
-              </button>}
               {fallback.turn && <button className="link-btn" onClick={() => fallback.turn?.(file.id)}>
                 {fallback.managed ? '自定义 TURN' : mode === 'turn' ? '重试 TURN 中继' : '使用 TURN 中继'}
               </button>}
@@ -699,6 +700,10 @@ function FileCard({
             {transfer?.waiting === 'paused' ? '对方已暂停' : transfer?.waiting === 'queued' ? '等待对方发送上一份文件…'
               : transfer?.waiting === 'preparing' ? '对方正在准备文件…'
               : transfer?.requestingTurn ? '正在申请免费中继…' : mode === 'turn' ? '正在连接 TURN 中继…' : mode === 'live' ? `准备${liveLabel}…`
+              : transfer?.connectingVia === 'room' ? '正在准备加密转发，双方确认后才会发送…'
+              : transfer?.connectingVia === 'akkio' ? '正在连接 Akkio 公共中转…'
+              : transfer?.connectingVia === 'quic' ? '正在建立安全直连…'
+              : transfer?.connectingVia ? '正在尝试通过临时专网连接…'
               : transfer?.retryingDirect ? '暂时没连上，正在自动重试…' : mine ? '正在连接对方的设备…' : '等待对方发送…'}
           </div>
         )}

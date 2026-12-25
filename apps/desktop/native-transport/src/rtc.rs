@@ -109,6 +109,9 @@ impl Peer<'_> {
     fn signal(&self, data: Signal) -> Result<(), &'static str> {
         match (self, data) {
             (Self::Rtc(p), signal) => p.signal(signal),
+            (Self::Mesh(p), Signal::Tunnel { payload }) if p.room && payload.len() <= 27_308 => {
+                p.command(json!({"op":"tunnel", "payload":payload}))
+            }
             (Self::Mesh(p), Signal::Mesh { hello }) => {
                 p.command(json!({"op":"signal", "hello":hello}))
             }
@@ -624,7 +627,7 @@ impl Channel<'_> {
 pub(super) fn run(session: &Session, offer: bool, engine: Engine) -> Result<(), &'static str> {
     let peer = match engine {
         Engine::Rtc => Peer::Rtc(ffi::Rtc::new(session, offer)?),
-        Engine::Easytier | Engine::Tailscale | Engine::Akkio => Peer::Mesh(
+        Engine::Easytier | Engine::Tailscale | Engine::Akkio | Engine::Room => Peer::Mesh(
             session
                 .mesh
                 .as_ref()

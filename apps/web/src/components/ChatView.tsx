@@ -51,6 +51,7 @@ function PairPrompt({ pair, name, confirm }: {
       <section className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         <p className="sheet-sub">正在与「{name}」配对传文件</p>
+        {pair.engine === 'room' && <p className="sheet-sub">直连未成功。确认后，将通过房间服务加密转发这台设备在本房间内的文件。双方需在线，服务不暂存文件，离房后失效。</p>}
         {pair.engine === 'akkio' && <p className="sheet-sub">双方已选择 Akkio 洛杉矶公共中转。确认后，本房间内与这台设备的文件将通过该节点端到端加密传输。</p>}
         {pair.engine === 'tailscale' && <p className="sheet-sub">通过已授权的专网传输，可能经 Tailscale 中继。</p>}
         <div className="pair-sas" dir="ltr">{pair.sas}</div>
@@ -66,7 +67,7 @@ function PairPrompt({ pair, name, confirm }: {
         </>}
         <div className="sheet-actions">
           <button className="btn ghost" autoFocus onClick={() => confirm(pair.session, false)}>{trusted ? '取消连接' : '拒绝'}</button>
-          {!trusted && <button className="btn primary" onClick={() => confirm(pair.session, true, remember ? name : undefined)}>安全码一致</button>}
+          {!trusted && <button className="btn primary" onClick={() => confirm(pair.session, true, remember ? name : undefined)}>{pair.engine === 'room' ? '安全码一致，同意加密转发' : '安全码一致'}</button>}
         </div>
       </section>
     </div>

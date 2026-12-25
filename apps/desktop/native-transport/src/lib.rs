@@ -160,6 +160,7 @@ pub enum Engine {
     Easytier,
     Tailscale,
     Akkio,
+    Room,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +172,7 @@ pub enum Signal {
     Key { key: [u8; 32] },
     Frame { frame: Vec<u8> },
     Mesh { hello: Value },
+    Tunnel { payload: String },
 }
 
 #[derive(Deserialize)]
@@ -348,9 +350,11 @@ impl Session {
         let result = fs::create_dir_all(&self.folder)
             .map_err(|_| "disk")
             .and_then(|_| match engine {
-                Engine::Rtc | Engine::Easytier | Engine::Tailscale | Engine::Akkio => {
-                    rtc::run(self, offer, engine)
-                }
+                Engine::Rtc
+                | Engine::Easytier
+                | Engine::Tailscale
+                | Engine::Akkio
+                | Engine::Room => rtc::run(self, offer, engine),
                 Engine::Quic => quic::run(self, offer),
             });
         if let Err(reason) = result {
@@ -474,8 +478,10 @@ impl Transport {
                 if !valid_key(&session) || !valid_key(&scope) {
                     return Err("无效的会话标识".into());
                 }
-                if matches!(engine, Engine::Easytier | Engine::Tailscale | Engine::Akkio)
-                    && (session.len() != 16 || self.mesh.is_none())
+                if matches!(
+                    engine,
+                    Engine::Easytier | Engine::Tailscale | Engine::Akkio | Engine::Room
+                ) && (session.len() != 16 || self.mesh.is_none())
                 {
                     return Err("应用内组网不可用".into());
                 }
@@ -499,6 +505,7 @@ impl Transport {
                     Engine::Easytier => "easytier",
                     Engine::Tailscale => "tailscale",
                     Engine::Akkio => "akkio",
+                    Engine::Room => "room",
                 };
                 let folder = self.partials.join(protocol).join(scope);
                 let (tx, rx) = mpsc::sync_channel(512);
@@ -562,7 +569,7 @@ impl Transport {
                 let peers = self.peers.lock().unwrap();
                 let peer = peers.get(&session).ok_or("传输会话已关闭")?;
                 match peer.engine {
-                    Engine::Easytier | Engine::Tailscale | Engine::Akkio => {
+                    Engine::Easytier | Engine::Tailscale | Engine::Akkio | Engine::Room => {
                         peer.bus.post(Message::Rtc(ffi::RtcEvent::Confirm(accept)))
                     }
                     Engine::Quic => peer.bus.decide(accept, label),

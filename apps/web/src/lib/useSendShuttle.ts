@@ -61,6 +61,7 @@ export type TransferState = {
   paused?: boolean;
   directOnly?: boolean;
   retryingDirect?: boolean;
+  connectingVia?: 'quic' | MeshEngine;
   managedTurn?: boolean;
   requestingTurn?: boolean;
   error?: string;
@@ -455,7 +456,10 @@ export function useSendShuttle() {
   const updatePeers = useCallback((incoming: Peer[]) => {
     const live = new Set(incoming.filter(p => p.liveFiles).map(p => p.id));
     for (const old of peersRef.current) {
-      if (!live.has(old.id)) rtcRef.current?.closeLivePeer(old.id, '接收方已离开房间，请重试');
+      if (!live.has(old.id)) {
+        rtcRef.current?.closeLivePeer(old.id, '接收方已离开房间，请重试');
+        nativeRef.current?.closeRoomPeer(old.id);
+      }
       if (!incoming.some(p => p.id === old.id)) {
         rtcRef.current?.destroy(old.id);
         nativeRef.current?.destroy(old.id);
@@ -482,6 +486,7 @@ export function useSendShuttle() {
           if (!liveEnabledRef.current) return;
           const frame = decodeLiveFrame(msg);
           if (frame && peersRef.current.some(p => p.id === frame.peerId && p.liveFiles)) {
+            if (typeof frame.data !== 'string' && nativeRef.current?.receiveTunnel(frame.peerId, frame.data)) return;
             rtcRef.current?.handleLiveFrame(frame.peerId, frame.data, ws);
           }
           return;
@@ -673,6 +678,7 @@ export function useSendShuttle() {
 
           case 'live-unavailable':
             diagnostic('transfer.unavailable', { mode: 'live', peer: msg.peerId, stage: 'forward', reason: 'peer-unavailable' });
+            nativeRef.current?.closeRoomPeer(msg.peerId);
             rtcRef.current?.closeLivePeer(msg.peerId, '对方无法接收文件，请确认双方在线并使用新版');
             break;
 
@@ -805,6 +811,11 @@ export function useSendShuttle() {
       if (!desktopEngineEnabled()) return openSocket(peer, roomCode);
       const native = new NativeTransport(id, {
         ...hooks,
+        roomSocket: peer => {
+          const socket = connectionRef.current?.socket;
+          if (socket?.readyState === WebSocket.OPEN && liveEnabledRef.current
+              && peersRef.current.some(p => p.id === peer && p.liveFiles)) return socket;
+        },
         onPair: pair => setPairs(previous => {
           const others = previous.filter(p => p.session !== pair.session);
           return pair.sas ? [...others, pair] : others;
@@ -919,7 +930,7 @@ export function useSendShuttle() {
       const delivery = deliveries.current.get(fileId) ?? new Delivery(selected, file.size);
       deliveries.current.set(fileId, delivery);
       if (mode !== 'p2p' && delivery.directOnly) {
-        patchTransfer(fileId, { error: '文件已开始直连传输，请通过原通道重试', directOnly: true });
+        patchTransfer(fileId, { error: '请通过已确认的原通道重试', directOnly: true });
         return;
       }
       const attempt = ++delivery.attempt;
@@ -1020,8 +1031,10 @@ export function useSendShuttle() {
             && connectionRef.current?.socket?.readyState === WebSocket.OPEN;
           const paired = async (engine: 'quic' | MeshEngine) => {
             if (!native || !canContinue()) return 'unavailable';
+            if (targets.length === 1) patchTransfer(fileId, { connectingVia: engine });
             const result = await native.waitPaired(p.id, fileId, engine);
             if (!active()) return 'unavailable';
+            if (targets.length === 1) patchTransfer(fileId, { connectingVia: undefined });
             if (result === 'open' || result === 'denied') {
               routes.set(p.id, engine);
               delivery.routes.set(p.id, engine);
@@ -1038,9 +1051,13 @@ export function useSendShuttle() {
             const result = await paired(first);
             if (result === 'open' || result === 'denied') return result;
           }
-          const backups = async () => {
+          const direct = native?.rtc ? native : null;
+          const backups = async (requirePairing = false) => {
             for (const route of plan.backups) {
               if (route === first || !canContinue()) continue;
+              // A prewarmed direct path may finish while EasyTier is trying.
+              // After QUIC confirmation only a newly paired path is eligible.
+              if (!requirePairing && (direct ? direct.isOpen(p.id, 'rtc') : rtc.isOpen(p.id))) return 'open' as const;
               const result = await paired(route);
               if (result === 'open' || result === 'denied') return result;
             }
@@ -1050,13 +1067,12 @@ export function useSendShuttle() {
             const result = await paired('quic');
             if (result === 'open' || result === 'denied') return result;
             if (result === 'ice-failed') {
-              const fallback = await backups();
+              const fallback = await backups(true);
               if (fallback !== 'unavailable') return fallback;
               delivery.routes.set(p.id, 'quic');
-              return 'denied';
+              return 'unavailable';
             }
           }
-          const direct = native?.rtc ? native : null;
           routes.set(p.id, direct ? 'rtc' : 'webview');
           // RTC 已在入房时预热。QUIC 预协商与首次 ICE 等待共用一段时间。
           const canUseBackup = !previous && plan.backups.length > 0;
@@ -1177,7 +1193,10 @@ export function useSendShuttle() {
             : mode === 'relay' ? '此文件无法使用暂存，请选择其他传输方式'
             : targets.length === 0 ? '没有接收方在线，文件未上传云端'
             : mode === 'turn' ? 'TURN 中继未建立，请检查服务器、凭据和双方版本'
-            : '暂时连不上对方的设备，文件仍在本机。请确认对方在线后重试。',
+            : connectionRef.current?.socket?.readyState !== WebSocket.OPEN
+              ? '房间连接已中断，文件仍在本机。重连后可以重试。'
+              : delivery.directOnly ? '加密连接未建立，文件仍在本机。请换个网络后重试。'
+              : '当前网络无法建立直连，文件仍在本机。可以重试或选择其他发送方式。',
         });
         return;
       }

@@ -25,8 +25,9 @@ const testTurn = process.argv.includes('--turn');
 const turnOnly = process.argv.includes('--turn-only');
 const meshOnly = process.argv.includes('--mesh-only');
 const akkioOnly = process.argv.includes('--akkio-only');
+const encryptedOnly = process.argv.includes('--encrypted-only');
 const testMesh = meshOnly || process.argv.includes('--mesh');
-if (testMesh || akkioOnly) assert.ok(process.env.SENDSHUTTLE_TEST_MESH, '测试组网需要 SENDSHUTTLE_TEST_MESH 指向当前构建的程序');
+if (testMesh || akkioOnly || encryptedOnly) assert.ok(process.env.SENDSHUTTLE_TEST_MESH, '测试组网需要 SENDSHUTTLE_TEST_MESH 指向当前构建的程序');
 
 async function digest(file) {
   const hash = createHash('sha256');
@@ -34,11 +35,11 @@ async function digest(file) {
   return hash.digest('hex');
 }
 
-async function desktop(page, folder, sources) {
+async function desktop(page, folder, sources, bind) {
   await mkdir(folder);
   const child = spawn(fixture, [folder, ...sources], {
     stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
-    env: { ...process.env, LUMEN_TEST_BIND: process.env.LUMEN_TEST_BIND ??
+    env: { ...process.env, LUMEN_TEST_BIND: bind ?? process.env.LUMEN_TEST_BIND ??
       (testBrowser === 'firefox' ? '' : '127.0.0.1') },
   });
   const lines = createInterface({ input: child.stdout });
@@ -123,7 +124,7 @@ async function join(browser, url, id, sources, options = {}) {
   page.on('request', req => {
     if (new URL(req.url()).pathname === '/api/upload') errors.push(new Error('unexpected upload'));
   });
-  const native = sources ? await desktop(page, path.join(temp, id), sources) : null;
+  const native = sources ? await desktop(page, path.join(temp, id), sources, options.bind) : null;
   await page.addInitScript(({ url, id, files, options }) => {
     localStorage.setItem(files ? 'lumen.peerId@' + url : 'lumen.peerId', id);
     const BrowserRtc = window.RTCPeerConnection;
@@ -157,6 +158,7 @@ async function join(browser, url, id, sources, options = {}) {
         if (msg.t === 'signal') window.wire.push(msg.data.kind);
         if (msg.t === 'signal' && msg.data.kind === 'native-file' && msg.data.v === 2) {
           if (msg.data.op === 'open') window.meshOffers.push(msg.data.engine);
+          if (msg.data.data?.kind === 'tunnel') window.leakedMesh = true;
           if (/networkSecret|tailscaled\.state|authKey|privateKey|login\.tailscale\.com/.test(data)) window.leakedMesh = true;
         }
         if (options.dropDirect && msg.t === 'signal' && msg.data.kind === 'ice') return;
@@ -376,7 +378,7 @@ await writeFile(fromBrowser,randomBytes(large ? 24 * 1024 * 1024 + 9 : 1049000))
 const fallback = path.join(temp, 'before-key.bin');
 await writeFile(fallback, randomBytes(65539));
 const data = path.join(temp, 'server');
-const worker = process.argv.includes('--worker');
+const worker = encryptedOnly || process.argv.includes('--worker');
 async function startPreview() {
   const { createTestHarness } = await import('wrangler');
   const harness = createTestHarness({
@@ -388,6 +390,7 @@ async function startPreview() {
 const { url, server, harness } = worker ? await startPreview() : await startRoom(data);
 const browser = await launchBrowser();
 const pages = [];
+const encryptedPages = new Set();
 async function checkDirect() {
   // Existing cloud deployments can forward signals but strip the QUIC flag.
   const a = await join(browser, url, 'aanative01', sources, { legacyRoom: worker });
@@ -662,6 +665,45 @@ async function checkAkkio() {
   console.log('✓ 双方主动启用 Akkio，禁用直连后公共节点转发测试文件，双方核对安全码且文件校验通过');
 }
 
+// The two clients have no common UDP address family. Neither the local
+// server nor the Worker preview knows anything about the TLS stream.
+async function checkEncryptedRoom() {
+  const options = { room:'ROOM24', meshAvailable:true, nativeMesh:'auto', dropDirect:true, legacyRoom:true };
+  const receiver = await join(browser, url, 'aaroompeer', [], { ...options, bind:'::1' });
+  const sender = await join(browser, url, 'zzroompeer', [sources[1], sources[2]], { ...options, bind:'127.0.0.1' });
+  const both = [sender.page, receiver.page];
+  pages.push(...both);
+  both.forEach(p => encryptedPages.add(p));
+  await sender.page.waitForFunction(() => window.nativeDiagnostics.some(d => d.name === 'native.routes' && d.quic));
+  await choose(sender.page);
+  await pair(sender.page, receiver.page, true);
+  await Promise.all(both.map(p => p.getByRole('dialog').filter({hasText:'同意加密转发'}).waitFor({timeout:65000})));
+  assert.deepEqual(await sender.page.evaluate(() => window.announced), []);
+  assert.deepEqual(await receiver.page.evaluate(() => window.meshOffers), ['easytier','room']);
+  await pair(sender.page, receiver.page, false);
+  const rejected = await fileCard(sender.page, '双协议.bin', 'failed');
+  assert.equal(receiver.host.received.length, 0);
+  assert.deepEqual(await sender.page.evaluate(() => window.announced), []);
+  await rejected.getByRole('button', { name: '重试中转' }).click();
+  await Promise.all(both.map(p => p.getByRole('dialog').filter({hasText:'同意加密转发'}).waitFor()));
+  await pair(sender.page, receiver.page, true);
+  assert.deepEqual(await receiver.page.evaluate(() => window.meshOffers), ['easytier','room','room']);
+  for (const p of both) {
+    const card = await fileCard(p, '双协议.bin', 'done', 140000);
+    assert.match(await card.innerText(), /房间加密转发/);
+    assert.ok(!await p.evaluate(() => window.leakedMesh));
+  }
+  await verifyNative(receiver.host, sources[1], sender.host.sent[0].id, 'room');
+  sender.host.pauseOnSend = true;
+  await choose(sender.page);
+  const current = await fileCard(receiver.page, 'retry.bin', 'active');
+  await current.getByRole('progressbar', { name:'对方已暂停' }).waitFor();
+  await sender.page.getByRole('button', { name:'取消传输 retry.bin' }).click();
+  await receiver.page.locator('.filecard.failed').filter({hasText:'retry.bin'}).filter({hasText:'已取消'}).waitFor({timeout:4000});
+  assert.equal(receiver.host.received.length, 1);
+  console.log('✓ 双端没有可用 UDP 通道，确认加密转发后文件校验通过，暂停中取消同步送达');
+}
+
 async function checkMesh() {
   const options = { room: 'MESH23', meshAvailable: true, nativeMesh: 'auto' };
   const a = await join(browser, url, 'aaengine01', sources, { ...options, nativeMesh: 'easytier' });
@@ -719,12 +761,15 @@ async function checkMesh() {
 try {
   if (harness) await checkRoomProtocol(url);
   if (akkioOnly) await checkAkkio();
-  if (!turnOnly && !meshOnly && !akkioOnly) await checkDirect();
-  if (large && !turnOnly && !meshOnly && !akkioOnly) await checkPreparation();
+  if (!turnOnly && !meshOnly && !akkioOnly && !encryptedOnly) await checkDirect();
+  if (large && !turnOnly && !meshOnly && !akkioOnly && !encryptedOnly) await checkPreparation();
   if (testMesh) await checkMesh();
+  if ((testMesh && worker) || encryptedOnly) await checkEncryptedRoom();
   if (testTurn || turnOnly) await checkTurn(browser, url);
   for (const page of pages) {
-    assert.equal(await page.evaluate(() => window.liveFrames),0);
+    const frames = await page.evaluate(() => window.liveFrames);
+    if (encryptedPages.has(page)) assert.ok(frames > 0);
+    else assert.equal(frames,0);
     const diagnostics = await page.evaluate(() => window.nativeDiagnostics || []);
     assert.doesNotMatch(JSON.stringify(diagnostics), /fingerprint|ice-pwd|"sas"|\.bin/);
   }
@@ -744,8 +789,9 @@ try {
       links:document.querySelector('.link-head')?.textContent,
       turnScopes:window.turnScopes,
       wire:window.wire.slice(-10),
-      events:window.nativeDiagnostics?.filter(e => e.route === 'turn').slice(-14)
-        .map(e => [e.name, e.peer, e.reason, e.candidateType, e.pairs, e.checks, e.responses, e.scope]),
+      mesh: window.meshOffers, live: window.liveFrames,
+      events:window.nativeDiagnostics?.filter(e => e.route === 'turn' || ['native.routes','native.open','native.close'].includes(e.name)).slice(-14)
+        .map(e => [e.name, e.engine, e.reason, e.candidateType, e.pairs, e.checks, e.responses, e.scope].filter(x => x != null)),
     })).catch(()=>null));
   }
   throw err;
