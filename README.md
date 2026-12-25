@@ -1,24 +1,30 @@
-# Lumen 流明
+# SendShuttle 传梭
 
-跨平台局域网 / 互联网文件快传与即时聊天。同一套前端，四种运行形态：
+在电脑、手机和浏览器间传文件、发消息。打开 SendShuttle，点「创建新房间」，另一台设备扫码或打开邀请链接就能加入。
+
+[下载安装包](https://github.com/cool2528/SendShuttle/releases) · [双协议桌面版指南](docs/native-transport.md) · [自己部署](DEPLOY.md) · [AGPL-3.0-only](LICENSE)
+
+两台电脑互传，优先下载 **SendShuttle Native**。Windows 选 `x64-setup.exe`，Apple 芯片的 Mac 选 `aarch64.dmg`，Intel Mac 选 `x64.dmg`，Debian 或 Ubuntu 选 `amd64.deb`。手机可直接用浏览器，Android 也提供测试 APK。每个版本的 `SHA256SUMS.txt` 列出安装包校验值。
+
+升级前先保存房间里尚未保存的文件并退出旧客户端。普通版和 Native 版使用各自的设置，升级请选同一类型。若系统保留了旧快捷方式或登录项，请改用 SendShuttle。
 
 | 形态 | 平台 | 传输通道 |
 |------|------|----------|
-| **PWA** | 手机 / 平板 / 桌面浏览器 | 局域网直连 或 Cloudflare |
-| **本地服务** | Windows / macOS / Linux | 局域网满速 + 服务端中转 |
-| **Tauri 桌面端** | Windows / macOS / Linux | 内置服务 + 托盘常驻 |
-| **Capacitor 原生端** | Android / iOS | 可上架应用商店 |
+| **PWA** | 手机 / 平板 / 桌面浏览器 | 浏览器 WebRTC |
+| **本地服务** | Windows / macOS / Linux | 提供房间、信令与可选中转 |
+| **SendShuttle 桌面版** | Windows / macOS / Linux | 系统 WebView 的 WebRTC |
+| **SendShuttle Native** | Windows / macOS / Linux | 桌面之间优先 QUIC，与浏览器通过 WebRTC 互传 |
+| **Capacitor 移动端** | Android / iOS | 系统 WebView 的 WebRTC |
 
 ## 核心能力
 
 - **创建房间就能用**。自动生成名字和房间号，另一台设备扫码、打开邀请链接或粘贴完整链接加入。房间断线后自动重连。
 - **文件默认直传**。选择、拖入、粘贴或系统分享的文件先留在本机，确认收件人后再发送。小图和缩略图默认也不经房间服务。需要内嵌图片、中继或暂存时由发送方选择。
 - **大文件流式传输**。桌面端分块读写，浏览器单个文件接收上限为 200 MiB。新版客户端能提前识别上限，小文件可以先发。多人房间会标明哪些设备收到了文件。
-- **全免费零绑卡**：云端版只用 Cloudflare 免费层（Workers + Durable Objects + KV + Assets），不依赖需要绑卡的 R2。
+- **可自建云端房间**。使用 Cloudflare Workers、Durable Objects、KV 和 Assets，无需 R2。可用量取决于账户配额和实际使用情况。
 - **实时聊天**：基于 WebSocket 的房间广播 + 输入状态 + 历史消息 + 系统通知。
 - **移动端友好**。支持拍照后确认发送、系统分享面板接收文件和安装 PWA。
 - **零公网 IP**：Cloudflare Tunnel 免费内网穿透，或部署到 Cloudflare Workers 边缘节点。
-- **完全免费**：所有依赖的服务免费额度足够个人 / 小团队。
 
 ---
 
@@ -27,13 +33,14 @@
 ### 前置要求
 
 - Node.js 22.12.0+（推荐 22 或 24）
-- npm 10+（Node 24 自带 npm 12）
+- npm 10+
 
 ### 一键启动
 
 ```bash
-cd lumen
-npm install
+git clone https://github.com/cool2528/SendShuttle.git
+cd SendShuttle
+npm ci
 npm run serve       # 构建前端 + 启动本地服务端
 ```
 
@@ -41,7 +48,7 @@ npm run serve       # 构建前端 + 启动本地服务端
 
 ```
   ╭─────────────────────────────────────────────╮
-  │  LUMEN 流明 · 局域网快传 & 聊天              │
+  │  SendShuttle 传梭 · 局域网快传 & 聊天       │
   ╰─────────────────────────────────────────────╯
 
   本机      http://localhost:8787
@@ -74,7 +81,7 @@ npm run dev:web
 npx wrangler login
 
 # 2. 创建 KV 命名空间（中转文件，免费无需绑卡）
-npx wrangler kv namespace create LUMEN_FILES
+npx wrangler kv namespace create SENDSHUTTLE_FILES
 # 把输出的 id 填到 apps/worker/wrangler.toml 的 [[kv_namespaces]].id
 
 # 3. 构建前端 + 部署
@@ -85,7 +92,7 @@ npm run deploy:worker
 >
 > **不需要 R2、不需要绑信用卡。** 中转存储用的是 KV 免费层。
 
-部署完成后会得到一个 `https://lumen.<your-subdomain>.workers.dev` 地址，全球可访问，手机浏览器直接打开即可。
+部署完成后，手机浏览器可直接打开 Wrangler 输出的 `https://<worker-name>.<your-subdomain>.workers.dev` 地址。
 
 [Workers 免费档](https://developers.cloudflare.com/workers/platform/pricing/)每天提供 10 万次请求。[Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/)每天提供 10 万次请求和 13,000 GB·秒运行额度，入站 WebSocket 消息按每 20 条计 1 次请求。[KV](https://developers.cloudflare.com/kv/platform/pricing/)提供 1 GB 存储空间和每天 1,000 次写入，每个暂存文件分别写入文件内容和元数据。
 
@@ -103,16 +110,16 @@ cloudflared tunnel --url http://localhost:8787
 
 # 固定域名（需 Cloudflare 账号 + 免费托管域名）
 cloudflared tunnel login
-cloudflared tunnel create lumen
-cloudflared tunnel route dns lumen share.yourdomain.com
-cloudflared tunnel run lumen
+cloudflared tunnel create sendshuttle
+cloudflared tunnel route dns sendshuttle share.yourdomain.com
+cloudflared tunnel run sendshuttle
 ```
 
 ### 跨网络 P2P 直连
 
-选择 **云端**，两台设备输入同一个房间号即可尝试跨网直连。桌面端在 WebRTC 尚未建立时，会向支持 PCP 或 NAT-PMP 的路由器申请临时 UDP 映射。房间退出后 Lumen 会释放映射。系统 WebView 无法限定本地 UDP 端口范围，建议清空手动端口并保持自动映射开启。
+选择 **云端**，两台设备输入同一个房间号即可尝试跨网直连。桌面端在 WebRTC 尚未建立时，会向支持 PCP 或 NAT-PMP 的路由器申请临时 UDP 映射。房间退出后 SendShuttle 会释放映射。系统 WebView 无法限定本地 UDP 端口范围，建议清空手动端口并保持自动映射开启。
 
-两台设备都有可达的公网 IPv6 时，Lumen 会自动尝试 IPv6 直连。使用 IPv4 时，部分网络会按目标地址分配不同的公网端口。桌面端开启自动映射且未指定端口时，如果两个 STUN 服务观察到同一公网 IPv4 的相邻端口、路由器未提供映射且常规探测仍无应答，Lumen 会额外尝试一个低优先级的下一端口候选。实际连通性由 WebRTC 验证，端口分配不连续时可能失败。
+两台设备都有可达的公网 IPv6 时，SendShuttle 会自动尝试 IPv6 直连。使用 IPv4 时，部分网络会按目标地址分配不同的公网端口。桌面端开启自动映射且未指定端口时，如果两个 STUN 服务观察到同一公网 IPv4 的相邻端口、路由器未提供映射且常规探测仍无应答，SendShuttle 会额外尝试一个低优先级的下一端口候选。实际连通性由 WebRTC 验证，端口分配不连续时可能失败。
 
 普通版文件直连使用 WebRTC。[桌面双协议试用包](docs/native-transport.md)会为每位成员自动选择原生 WebRTC 或 NativeP2P QUIC。点击「房间成员」里的设备可查看具体协议。连接工具里的网络自检和手动配对不会切换文件通道。
 
@@ -163,21 +170,21 @@ npm run desktop:pack
 
 系统 WebView 无法限定本地 ICE 端口范围。桌面试用包的原生 WebRTC 支持手动填写 UDP 端口范围，也可使用现有的 PCP/NAT-PMP 自动映射。两种 WebRTC 引擎都按实际候选端口申请映射。原生 QUIC 使用独立的 UDP socket。
 
-桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。`LUMEN_URL` 环境变量可覆盖启动时的云端地址。
+桌面端支持托盘常驻、关闭窗口隐藏到托盘、拖拽发送文件。`SENDSHUTTLE_URL` 环境变量可覆盖启动时的云端地址。
 
 排查直连时，让两端进入同一房间，发送一次文件。出现问题后，在两台电脑上从托盘菜单选择 **导出连接诊断日志…**。日志自动保存在本机数据目录，重启后也能导出最近的记录。两份报告可以按协商和传输标识匹配，查看信令收发、ICE 候选类型、连通性探测的请求与应答、数据通道状态和文件写入进度。报告保留地址类别与端口，省略完整 IP、房间号、聊天正文、文件名和 SDP 原文。
 
 先找最近一次 `app.start` 核对版本，再用 `offerId` 匹配两端协商，用 `link` 关联本端事件。查看 `rtc.router-map` 的 `probe` 了解 PCP 和 NAT-PMP 的结果，`rtc.predicted-candidate` 只表示生成了候选。连接关闭时的 `rtc.summary` 保留最后一次非空采样，`ice-no-reply` 表示采样时发出了探测且未收到对方请求或应答。不同时间的 `rtc.stats` 是累计值，不能相加。
 
-推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **Lumen App Release**，勾选「同时构建 Lumen Native 双协议桌面版」，在同一版本中提供 Windows x64、Apple 芯片 Mac、Intel Mac 和 Linux x64 的双协议安装包。
+推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **SendShuttle App Release**，勾选「同时构建 SendShuttle Native 双协议桌面版」，在同一版本中提供 Windows x64、Apple 芯片 Mac、Intel Mac 和 Linux x64 的双协议安装包。
 
-只想试用双协议版时，勾选「同时构建 Lumen Native 双协议桌面版」，取消勾选「发布到 GitHub Releases」。构建通过后可在本次 Actions 运行记录的 **Artifacts** 下载 Native 安装包，保留 7 天。普通桌面版和 Android 在此模式下只做构建验证，不上传安装包，Releases 页面保持不变。
+只想试用双协议版时，勾选「同时构建 SendShuttle Native 双协议桌面版」，取消勾选「发布到 GitHub Releases」。构建通过后可在本次 Actions 运行记录的 **Artifacts** 下载 Native 安装包，保留 7 天。普通桌面版和 Android 在此模式下只做构建验证，不上传安装包，Releases 页面保持不变。
 
 Windows 和 Linux 安装包未签名。macOS 使用临时签名，未经 Apple 公证。Android APK 使用临时调试签名，适合手动安装测试，不同构建之间可能需要卸载旧版才能安装。
 
 ### 可选的 NativeP2P 桌面试用包
 
-在 [Releases](https://github.com/cool2528/Lumen/releases) 中选择文件名以 `Lumen-Native_` 开头的安装包。Windows 选 `x64-setup.exe`，Apple 芯片 Mac 选 `aarch64.dmg`，Intel Mac 选 `x64.dmg`，Debian 或 Ubuntu 选 `amd64.deb`。无需另装 SDK 或 Node.js。
+在 [Releases](https://github.com/cool2528/SendShuttle/releases) 中选择文件名以 `SendShuttle-Native_` 开头的安装包。Windows 选 `x64-setup.exe`，Apple 芯片 Mac 选 `aarch64.dmg`，Intel Mac 选 `x64.dmg`，Debian 或 Ubuntu 选 `amd64.deb`。无需另装 SDK 或 Node.js。
 
 [构建与验证说明](docs/native-transport.md)包含所需 SDK 和浏览器测试。常规安装包保持原路径。试用包使用独立的应用标识，首次启动默认选「自动选择」。升级会尊重已保存的开关，包括明确关闭的选项。
 
@@ -192,17 +199,20 @@ Windows 和 Linux 安装包未签名。macOS 使用临时签名，未经 Apple �
 
 手机浏览器打开服务地址 → 菜单 → 「添加到主屏幕」。之后像原生 App 一样全屏运行，支持：
 - 相机直接拍照发送
-- 系统分享面板「分享到 Lumen」
+- 系统分享面板「分享到 SendShuttle」
 - 离线 App Shell
 
 ### 方式二：Capacitor 原生壳
 
 ```bash
-# 首次添加平台
-npm run build:web
+# 首次添加平台，在仓库根目录构建本地界面
+VITE_SENDSHUTTLE_NATIVE_APP=true npm run build:web
 cd apps/mobile
 npx cap add android
+APP_VERSION=1.2.0-rc.11 node ../../scripts/prepare-android.mjs
+# iOS 需要 macOS 和 Xcode
 npx cap add ios
+node ../../scripts/generate-icons.mjs ios
 
 # 每次前端改动后
 npx cap sync
@@ -215,12 +225,12 @@ npx cap open ios        # Xcode（macOS）
 本地构建可指定服务器地址，原生 App 内也可以随时修改：
 
 ```bash
-VITE_LUMEN_NATIVE_APP=true VITE_LUMEN_SERVER_URL=https://your-domain.example npm run build:web
+VITE_SENDSHUTTLE_NATIVE_APP=true VITE_SENDSHUTTLE_SERVER_URL=https://your-domain.example npm run build:web
 cd apps/mobile
 npx cap sync android
 ```
 
-GitHub Actions 默认使用 `https://glmd.de5.net`，可通过仓库 Actions 变量 `LUMEN_SERVER_URL` 修改默认值。
+GitHub Actions 默认使用 `https://glmd.de5.net`，可通过仓库 Actions 变量 `SENDSHUTTLE_SERVER_URL` 修改默认值。
 
 详见 [apps/mobile/README.md](apps/mobile/README.md)。
 
@@ -229,7 +239,7 @@ GitHub Actions 默认使用 `https://glmd.de5.net`，可通过仓库 Actions 变
 ## 项目结构
 
 ```
-lumen/
+SendShuttle/
 ├── packages/shared/       协议与公共类型（三端共用）
 ├── apps/
 │   ├── server/            本地 / 局域网 Node 服务端
@@ -259,7 +269,7 @@ npm run smoke     # 健康接口、上传下载、聊天、房间能力、信令
 
 ## GitHub 仓库
 
-- 地址：`https://github.com/cool2528/Lumen.git`
+- 地址：`https://github.com/cool2528/SendShuttle.git`
 - CI、部署、常规打包和手动试用包工作流位于 `.github/workflows/`
 - 部署所需 Secrets 与步骤见 [DEPLOY.md](DEPLOY.md)
 
@@ -268,11 +278,16 @@ npm run smoke     # 健康接口、上传下载、聊天、房间能力、信令
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `PORT` | `8787` | 本地服务端口 |
-| `LUMEN_HOST` | `0.0.0.0` | 监听地址 |
-| `LUMEN_DATA` | `./data` | 中转文件目录 |
-| `LUMEN_WEB_DIST` | `../web/dist` | 前端产物目录 |
-| `LUMEN_URL` | `https://glmd.de5.net` | 桌面端启动时使用的云端服务地址 |
-| `LUMEN_SERVER_URL` | — | Capacitor 原生壳加载的远程地址 |
+| `SENDSHUTTLE_HOST` | `0.0.0.0` | 监听地址 |
+| `SENDSHUTTLE_DATA` | `./data` | 中转文件目录 |
+| `SENDSHUTTLE_WEB_DIST` | `../web/dist` | 前端产物目录 |
+| `SENDSHUTTLE_URL` | `https://glmd.de5.net` | 桌面端启动时使用的云端服务地址 |
+| `SENDSHUTTLE_SERVER_URL` | — | Capacitor 原生壳加载的远程地址，也可在 Actions 中设置同名变量指定默认服务 |
+| `VITE_SENDSHUTTLE_NATIVE_APP` | `false` | 构建移动端本地界面时设为 `true` |
+| `VITE_SENDSHUTTLE_SERVER_URL` | `https://glmd.de5.net` | 移动端本地界面首次连接的服务 |
+| `VITE_SENDSHUTTLE_SOURCE_URL` | 当前 GitHub 构建对应的源码 | 自建或修改后部署时，指向实际运行版本的完整源码 |
+
+升级时可以沿用原有环境变量和本地设置。新旧变量同时存在时优先读取新名称。
 
 ## 安全设计
 
@@ -281,7 +296,7 @@ npm run smoke     # 健康接口、上传下载、聊天、房间能力、信令
 - 路径穿越防护：文件路径经过 `path.resolve` 校验前缀。
 - 上传体积限制：服务端 / Worker 双层限额，超限立即中断。
 - 中转 TTL：默认 24 小时自动清理过期文件。
-- 无第三方追踪：所有数据只经过你自己的服务端或 Cloudflare 账户。
+- 中继由发送方选择。使用 TURN 时，加密的文件数据会经过所选服务商。
 
 ## 开源许可
 

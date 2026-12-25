@@ -1,12 +1,12 @@
-# Lumen Native 桌面试用包
+# SendShuttle Native 桌面试用包
 
-两台设备装好后就可以互传，也可以只装一台，另一台用浏览器。首次启动会自动选择传输方式。试用版使用独立的应用标识 `com.lumen.desktop.native`，可保留常规版。升级时会保留已保存的协议设置。
+两台设备装好后就可以互传，也可以只装一台，另一台用浏览器。首次启动会自动选择传输方式。SendShuttle Native 使用独立的应用标识，可保留常规版。升级时会保留已保存的协议设置。
 
 ## 核对与安装
 
 `BUILDINFO.json` 记录两个仓库的完整提交号、平台、SDK 和安装包文件名。通过可信渠道确认校验清单来源，再用 `SHA256SUMS.txt` 核对下载。Windows 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath '文件名'`，Linux 可在本目录执行 `sha256sum -c SHA256SUMS.txt`，macOS 使用 `shasum -a 256 -c SHA256SUMS.txt`。摘要用于核对文件内容，不能证明发布者身份。
 
-本地试用包未使用正式发行签名。只安装对应平台的 `Lumen Native_*.exe`、`.deb` 或 `.dmg`。Windows 需要 WebView2，Ubuntu 可用 `sudo apt install ./Lumen\ Native_*.deb`。安装客户端无需另装 SDK 或 Node.js。浏览器无需插件。
+本地试用包未使用正式发行签名。只安装对应平台的 `SendShuttle Native_*.exe`、`.deb` 或 `.dmg`。Windows 需要 WebView2，Ubuntu 可用 `sudo apt install ./SendShuttle\ Native_*.deb`。安装客户端无需另装 SDK 或 Node.js。浏览器无需插件。
 
 ## 第一次传文件
 
@@ -29,4 +29,4 @@
 
 记录操作系统、浏览器、网络类型、文件大小、各成员实际通道和失败阶段即可。请勿分享安全码、凭据、完整 SDP 或私人文件。
 
-`Lumen-source.zip` 中的 `docs/native-transport.md` 提供构建与测试说明。`native-p2p-source.zip` 包含 NativeP2P、定制 libjuice 和构建脚本，配套 SDK 的 `share/sources/libdatachannel` 包含修改过的三个源文件。许可和上游版本见 `native-notices`。
+`SendShuttle-source.zip` 中的 `docs/native-transport.md` 提供构建与测试说明。`native-p2p-source.zip` 包含 NativeP2P、定制 libjuice 和构建脚本，配套 SDK 的 `share/sources/libdatachannel` 包含修改过的三个源文件。许可和上游版本见 `native-notices`。

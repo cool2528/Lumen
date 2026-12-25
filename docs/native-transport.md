@@ -1,17 +1,17 @@
-# Lumen Native 桌面双协议试用
+# SendShuttle Native 桌面双协议试用
 
 这份试用包把文件传输接入 NativeP2P。浏览器继续用内置 WebRTC，无需插件。桌面端可以用原生 WebRTC 和网页互传，也可以给另一台支持的桌面端走 QUIC。文字聊天、房间管理、文件卡片和信令仍走同一个房间服务。
 
 ## 快速试用
 
-1. 打开 **Lumen Native**，直接点「创建新房间」。名字和房间号可自动生成。新装试用版默认使用「自动选择」，已有设置会保留，包括显式关闭的选项。普通版仍使用系统 WebRTC。
+1. 打开 **SendShuttle Native**，直接点「创建新房间」。名字和房间号可自动生成。新装试用版默认使用「自动选择」，已有设置会保留，包括显式关闭的选项。普通版仍使用系统 WebRTC。
 2. 想用内置新版房间服务完整验证时，第一台电脑先展开「更多连接方式」，选择「局域网」再建房。另一台设备扫码、用浏览器打开邀请，或者在客户端粘贴完整邀请链接。桌面端会显示目的地，点击加入才校验房间服务并临时连接，退出后恢复原服务。只输入房号时，双方需在同一服务上。
 3. 选择、拖入、粘贴或从系统分享文件，核对收件人后点发送。首次建立 QUIC 配对时，两端通过当面或电话等独立渠道核对六位安全码。只有完全相同才点击「安全码一致」。不一致或无法确认就拒绝。拒绝后同批排队的文件一起停止。
 4. 核实身份后可勾选「本次运行期间信任此设备」。信任与已验证的公钥指纹绑定。双方都记住对方时，跨房间重连无需再次确认。单方信任时仍能核对安全码。设置中可移除信任，下次连接生效。任一端应用重启后需要重新核对，私钥与信任列表不写入配置。
 5. 点击「房间成员」中的设备查看通道和统计。文件卡片显示各收件人的进度、送达和失败原因。房间连接中断、设备唤醒或重新上线时会尝试恢复连接，也可点「立即重连」。选「设置 → 文件传输 → 系统兼容模式」重新入房可回到原路径。
 6. 收到文件后可在底部一次保存到下载文件夹或已选目录。点击单张卡片仍可单独保存。重名文件自动编号，批量保存失败时只重试未保存项。支持文件夹选择器的网页端也可一次保存多份。没有该能力的浏览器逐份发起下载，是否完成由浏览器决定。
 
-自建服务也可以在此版本的 Lumen 根目录运行 `npm ci` 和 `npm run serve`，把所有设备连接到终端打印的同一地址。要只在本机测试，可在启动前将 `LUMEN_HOST` 设为 `127.0.0.1`。桌面进程可通过 `LUMEN_URL` 指定该服务。当前试用包没有更新线上服务。要在自建云端使用 QUIC，需要部署此版本的 Node 或 Worker 房间服务。
+自建服务也可以在此版本的 SendShuttle 根目录运行 `npm ci` 和 `npm run serve`，把所有设备连接到终端打印的同一地址。要只在本机测试，可在启动前将 `SENDSHUTTLE_HOST` 设为 `127.0.0.1`。桌面进程可通过 `SENDSHUTTLE_URL` 指定该服务。当前试用包没有更新线上服务。要在自建云端使用 QUIC，需要部署此版本的 Node 或 Worker 房间服务。
 
 ## 如何选择通道
 
@@ -24,7 +24,7 @@
 | 手动 TURN | 原生 WebRTC 支持 TURN/UDP，TCP 和 TLS 地址仍需系统 WebRTC。只将凭据传给发起方的独立会话 |
 | Tailscale 模式、内嵌小图、实时转发或暂存 | 沿用原有路径和限制 |
 
-- 原生 WebRTC 使用 `lumen-file` 有序可靠通道，每块 16 KiB。新版双方协商每 256 KiB 累计确认，尾块立即确认，发送窗口在 512 KiB 到 4 MiB 之间调整。旧端保持 1 MiB 确认间隔。TURN 与实时转发单独处理。普通浏览器接收上限为 200 MiB，桌面接收流式写入临时文件。
+- 原生 WebRTC 沿用与旧版兼容的有序可靠文件通道，每块 16 KiB。新版双方协商每 256 KiB 累计确认，尾块立即确认，发送窗口在 512 KiB 到 4 MiB 之间调整。旧端保持 1 MiB 确认间隔。TURN 与实时转发单独处理。普通浏览器接收上限为 200 MiB，桌面接收流式写入临时文件。
 - 系统选择器和桌面拖放直接使用文件令牌。仅有 HTML 文件对象时，大于等于 512 KiB 的文件优先通过单次本机连接流式暂存，校验 WebView 来源、临时票据、请求方法和长度，不能使用该连接时保留原分块 IPC。多收件人发送共用源令牌，QUIC 可复用一次准备的只读文件清单。
 - QUIC 在身份验证开始前未接通时，如果原生 WebRTC 已打开，2.5 秒后改用它，否则最多等 7 秒再尝试 WebRTC。认证开始后再失败、拒绝、断开或传输失败都会停止对应发送，不会静默降级或上传文件。网络自检与手动配对工具不会切换文件链路。
 - 一次发送固定接收方。网页通过 `receiveLimit` 声明单文件接收上限。能接收的成员按文件独立筛选，全部超限的文件保留在待发区。旧端没有声明时仍由接收端检查。中断后在原房间点重试，已确认完成的成员不重复接收。两端支持续传且保留进度时，WebRTC 从连续偏移恢复，QUIC 复验分块后恢复。跨协议、跨房间和进程重启后的续传不在本版范围内。
@@ -32,15 +32,15 @@
 - 离房和切换连接前检查待发、传输中和待保存的文件。桌面端完成接收后，在本机临时文件旁记录净化后的名称、大小和接收时间。异常退出后，重启时只找回最近 24 小时内有记录且长度相符的完整接收文件。正常保存、主动放弃或正常退出会清理相应临时内容。恢复不含发送缓存和接收中的分块。
 - 原生 WebRTC 可使用手动转发的 UDP 端口范围，支持按候选端口申请 PCP/NAT-PMP 映射。WebView 使用系统分配的端口。QUIC 独立分配 UDP socket。此次没有增加原生 TURN TCP/TLS、音视频或移动端原生绑定。
 - 云端会话按房间解析 STUN 列表，在当前 WebRTC socket 上追加有界采样。诊断记录 IPv4 / IPv6 的映射变化、候选类型、检查与应答数、RTT 和建链时长，不包含 SDP、地址、文件名、摘要和凭据。局域网和手选 TURN 不触发追加采样。
-- 使用 `node scripts/native-desktop-e2e.mjs --turn-only` 可复验直连候选丢失后的手动中继。测试在本机私有 IPv4 接口启动临时 STUN/TURN 服务，退出即关闭。浏览器用该服务替代公网 STUN，在无法解析 mDNS 的运行器上也能提供数字地址。直连候选仍会被丢弃，发送端必须经 TURN 送达。多网卡机器可用 `LUMEN_TEST_TURN_BIND` 指定浏览器所在的本机接口。
+- 使用 `node scripts/native-desktop-e2e.mjs --turn-only` 可复验直连候选丢失后的手动中继。测试在本机私有 IPv4 接口启动临时 STUN/TURN 服务，退出即关闭。浏览器用该服务替代公网 STUN，在无法解析 mDNS 的运行器上也能提供数字地址。直连候选仍会被丢弃，发送端必须经 TURN 送达。多网卡机器可用 `SENDSHUTTLE_TEST_TURN_BIND` 指定浏览器所在的本机接口。
 - WebRTC 新版双方协商流式 SHA-256。续传前双方各自读取已有前缀，摘要不同时自动从零开始，末尾摘要验证通过才完成。旧客户端仍可完整首传，旧断点无法校验时要求重新发送。源文件的长度或修改时间变化会使现有令牌失效。桌面接收和跨盘保存会预检剩余空间。启动时清理能确认原进程已退出的接收临时目录。
 - QUIC 准备清单由每房间一个按需启动的后台线程分块处理，多位收件人复用清单。准备中可暂停、继续或取消，暂停时后续文件可以先发。复验落盘块后返回位图。发送方按文件大小预留 30 至 300 秒等待位图，正常传输的空闲超时保持 120 秒。准备、断点核对、收尾校验和等待确认分别显示，本机检查不计入网络速度，收到对端确认后才算送达。
 
 ## 使用预编译 SDK 构建
 
-从 [NativeP2P v0.4.2 发布页](https://github.com/cool2528/native-p2p/releases/tag/v0.4.2) 下载本机平台对应的 `native-p2p-sdk-0.4.2-*.zip`。Lumen Native `1.2.0-rc.6` 使用 [提交 `e7dbb6e`](https://github.com/cool2528/native-p2p/tree/e7dbb6e73eb80010df2aac6e9bf3540d3c38043c)。此版本修复了发送端刚完成准备就取消时，接收端可能停在 0% 的问题。SDK 内 `DELIVERY.json` 的 `git_revision` 记录对应源码提交。
+从 [NativeP2P v0.4.2 发布页](https://github.com/cool2528/native-p2p/releases/tag/v0.4.2) 下载本机平台对应的 `native-p2p-sdk-0.4.2-*.zip`。SendShuttle Native `1.2.0-rc.6` 使用 [提交 `e7dbb6e`](https://github.com/cool2528/native-p2p/tree/e7dbb6e73eb80010df2aac6e9bf3540d3c38043c)。此版本修复了发送端刚完成准备就取消时，接收端可能停在 0% 的问题。SDK 内 `DELIVERY.json` 的 `git_revision` 记录对应源码提交。
 
-通过可信渠道核对校验清单的来源，取其中对应 SDK 的 64 位十六进制 SHA-256 摘要。安装 Python 3.11+、Node.js 22.12+、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 Lumen 根目录执行。
+通过可信渠道核对校验清单的来源，取其中对应 SDK 的 64 位十六进制 SHA-256 摘要。安装 Python 3.11+、Node.js 22.12+、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 SendShuttle 根目录执行。
 
 ```bash
 npm ci
@@ -52,7 +52,7 @@ python scripts/prepare-native-transport.py --sdk "$SDK_ZIP" --sdk-sha256 "$SDK_S
 
 ## 从源码构建
 
-Lumen 与 [native-p2p](https://github.com/cool2528/native-p2p) 默认放在同一父目录。可使用同批次源码包中的 NativeP2P，须包含 `include/nativep2p/webrtc.h`、`include/nativep2p/external.h`、新版 `include/nativep2p/transfer.h` 和 `scripts/prepare_webrtc.py`。首次准备依赖需要网络。工具包括 Node.js 22.12+、Git、Python 3、Rust stable、CMake 3.24+、C++17 工具链及 Tauri 2 平台依赖。
+SendShuttle 与 [native-p2p](https://github.com/cool2528/native-p2p) 默认放在同一父目录。可使用同批次源码包中的 NativeP2P，须包含 `include/nativep2p/webrtc.h`、`include/nativep2p/external.h`、新版 `include/nativep2p/transfer.h` 和 `scripts/prepare_webrtc.py`。首次准备依赖需要网络。工具包括 Node.js 22.12+、Git、Python 3、Rust stable、CMake 3.24+、C++17 工具链及 Tauri 2 平台依赖。
 
 | 平台 | 准备工作 |
 |---|---|
@@ -60,7 +60,7 @@ Lumen 与 [native-p2p](https://github.com/cool2528/native-p2p) 默认放在同�
 | Linux x64 | GTK 3、WebKitGTK 4.1、Ayatana AppIndicator、librsvg 开发包及 patchelf。Ubuntu 包名见工作流 |
 | macOS arm64、x64 | Xcode 命令行工具，部署目标 12.0。工作流仅做本地签名，尚待真机验证 |
 
-Windows PowerShell 示例，在 Lumen 根目录执行。`bash` 使用 Git Bash。
+Windows PowerShell 示例，在 SendShuttle 根目录执行。`bash` 使用 Git Bash。
 
 ```powershell
 $env:OPENSSL_ROOT_DIR = Join-Path $env:VCPKG_ROOT 'installed\x64-windows-static-md'
@@ -82,14 +82,14 @@ python3 scripts/prepare-native-transport.py --test --bundle
 
 - [准备脚本](../scripts/prepare-native-transport.py) 支持 `--source` 指定 NativeP2P 源码目录，`--openssl` 指定静态 OpenSSL 3.5+ 前缀。非标准布局可用 `OPENSSL_LICENSE_FILE` 指向该版本许可。它构建 SDK 和诊断程序，生成链接清单，收集许可，并调用 Tauri。`--test` 运行 CTest 和 Rust 传输测试，构建两个互通测试程序。省略 `--bundle` 可只准备 SDK 和测试。
 - 自行运行 Cargo 时，将 `NATIVEP2P_LINK_MANIFEST` 设为脚本打印的 `build-desktop/nativep2p-Release.txt` 绝对路径。清单只在该构建环境有效。Tauri 的 `native-transport` feature 与 [试用包配置](../apps/desktop/src-tauri/tauri.native.conf.json) 配套使用。
-- 输出位于 `apps/desktop/src-tauri/target/release/bundle/` 下的 `nsis`、`deb` 或 `dmg`。应用标识为 `com.lumen.desktop.native`，主程序及两个子程序使用 `lumen-native` 前缀，许可文件位于资源目录的 `native-notices`。保留原有发行工作流和常规版应用标识。
+- 输出位于 `apps/desktop/src-tauri/target/release/bundle/` 下的 `nsis`、`deb` 或 `dmg`。应用标识、主程序名和两个子程序名见 [SendShuttle Native 打包配置](../apps/desktop/src-tauri/tauri.native.conf.json)。许可文件位于资源目录的 `native-notices`。保留原有发行工作流和常规版应用标识。
 - 手动运行 [NativeP2P 桌面试验包](../.github/workflows/native-transport.yml) 时，输入 NativeP2P 完整 40 位提交 SHA。工作流先验证源码和 SDK，再用 SDK 构建安装包。Windows、Linux 临时运行器还会执行安装和卸载，macOS 挂载并校验应用签名。完整试用产物保留 7 天，不部署 Worker 或创建发行版。
-- 公开发布时，手动运行 [Lumen App Release](../.github/workflows/release.yml)，填写版本号，勾选「同时构建 Lumen Native 双协议桌面版」和「发布到 GitHub Releases」。流程使用固定的 NativeP2P 提交，给普通版与双协议版写入同一版本号。四个双协议安装包通过测试后，随常规安装包一起发布。带有 `-rc.` 的版本标为预发布。
-- 在干净的 Lumen 提交上运行 `python scripts/package-native-preview.py --pair "$SDK_ZIP" "$INSTALLER" --output release/preview` 可收集同一版本的两仓源码、SDK、安装包和校验清单。SDK 旁需有 `native-p2p-source.zip`。多平台时重复传入 `--pair`，使用新的输出目录。
+- 公开发布时，手动运行 [SendShuttle App Release](../.github/workflows/release.yml)，填写版本号，勾选「同时构建 SendShuttle Native 双协议桌面版」和「发布到 GitHub Releases」。流程使用固定的 NativeP2P 提交，给普通版与双协议版写入同一版本号。四个双协议安装包通过测试后，随常规安装包一起发布。带有 `-rc.` 的版本标为预发布。
+- 在干净的 SendShuttle 提交上运行 `python scripts/package-native-preview.py --pair "$SDK_ZIP" "$INSTALLER" --output release/preview` 可收集同一版本的两仓源码、SDK、安装包和校验清单。SDK 旁需有 `native-p2p-source.zip`。多平台时重复传入 `--pair`，使用新的输出目录。
 
 ## 测试与排查
 
-在上述 `--test --bundle` 完成后执行以下命令。浏览器往返探针与本地 TURN 测试服务需要用 NativeP2P 源码执行过 `--test`。自定义源码目录时用 `NATIVEP2P_WEBRTC_PROBE` 和 `NATIVEP2P_ICE_SERVER` 指向对应程序。可用 `LUMEN_BROWSER=firefox` 或 `LUMEN_BROWSER=edge` 选择浏览器。Firefox 需先用 `node node_modules/playwright-core/cli.js install firefox` 准备对应版本。
+在上述 `--test --bundle` 完成后执行以下命令。浏览器往返探针与本地 TURN 测试服务需要用 NativeP2P 源码执行过 `--test`。自定义源码目录时用 `NATIVEP2P_WEBRTC_PROBE` 和 `NATIVEP2P_ICE_SERVER` 指向对应程序。可用 `SENDSHUTTLE_BROWSER=firefox` 或 `SENDSHUTTLE_BROWSER=edge` 选择浏览器。Firefox 需先用 `node node_modules/playwright-core/cli.js install firefox` 准备对应版本。
 
 ```bash
 npm run typecheck
