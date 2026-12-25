@@ -7,6 +7,7 @@
  * 用法：node scripts/smoke.mjs [port] [--bundled]
  */
 import { spawn } from 'node:child_process';
+import { checkRoomProtocol } from './room-protocol.mjs';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
@@ -191,6 +192,7 @@ async function main() {
     setTimeout(() => resolve(false), 4000);
   });
   check('房间锁定与解锁权限控制', lockOk);
+  await checkRoomProtocol(BASE);
 
   a.close();
   b.close();

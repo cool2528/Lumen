@@ -567,13 +567,13 @@ export function useLumen() {
 
           case 'signal': {
             const sig = msg.data as RoomSignal | undefined;
-            if (sig && (sig.kind === 'native-offer' || sig.kind === 'native-answer') && typeof sig.code === 'string') {
-              setNativeSignal({ from: msg.from, kind: sig.kind, code: sig.code, ts: Date.now() });
-              break;
-            }
             if (!sig || msg.from === meRef.current?.id) break;
             const sender = peersRef.current.find(p => p.id === msg.from);
             if (!sender) break;
+            if ((sig.kind === 'native-offer' || sig.kind === 'native-answer') && typeof sig.code === 'string') {
+              setNativeSignal({ from: msg.from, kind: sig.kind, code: sig.code, ts: Date.now() });
+              break;
+            }
             const native = nativeRef.current;
             if (sig.kind === 'file-cancel') {
               const { fileId } = sig;

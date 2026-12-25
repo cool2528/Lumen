@@ -188,7 +188,7 @@ export class RoomHub {
       seq: ++room.seq,
     };
 
-    const audience = fileAudience(record, to);
+    const audience = fileAudience(record, to, () => room.peers.keys());
     if (!audience) {
       room.history.push(record);
       if (room.history.length > HISTORY_LIMIT) room.history.splice(0, room.history.length - HISTORY_LIMIT);
@@ -201,7 +201,7 @@ export class RoomHub {
   /** WebRTC offer / answer / ICE 定向转发 */
   signal(ws: WebSocket, to: string, data: unknown): boolean {
     const conn = this.byWs.get(ws);
-    if (!conn) return false;
+    if (!conn || typeof to !== 'string' || !to || to === conn.peer.id) return false;
     const room = this.rooms.get(conn.room);
     if (!room) return false;
     const target = room.peers.get(to);

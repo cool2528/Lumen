@@ -297,7 +297,7 @@ export class ChatRoom implements DurableObject {
 
       case 'signal': {
         const me = this.peerOf(ws);
-        if (!me || !msg.to) return;
+        if (!me || typeof msg.to !== 'string' || !msg.to || msg.to === me.id) return;
         const payload: ServerMsg = { t: 'signal', from: me.id, data: msg.data };
         this.sendTo(msg.to, payload, ws);
         break;
@@ -357,12 +357,20 @@ export class ChatRoom implements DurableObject {
         break;
 
       case 'leave':
-        await this.onLeave(ws);
+        await this.onLeave(ws, 1000, 'bye');
         break;
     }
   }
 
-  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+  webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    return this.onLeave(ws, code, reason);
+  }
+
+  webSocketError(ws: WebSocket): Promise<void> {
+    return this.onLeave(ws, 1011, 'error');
+  }
+
+  private async onLeave(ws: WebSocket, code: number, reason: string): Promise<void> {
     const me = this.peerOf(ws);
     // Hibernation sockets can remain in getWebSockets() until this handler returns.
     // Clear the attachment before broadcasting so departed peers are not retained.
@@ -375,18 +383,12 @@ export class ChatRoom implements DurableObject {
     if (!me) return;
     this.broadcast({ t: 'chat', record: this.systemRecord(`${me.name} 离开了房间`) });
     this.broadcastPeers();
-    if (this.peers().length === 0 && this.locked) {
-      this.locked = false;
-      await this.state.storage.put('locked', false);
-    }
+    if (this.locked && !this.peers().length) await this.unlockEmptyRoom();
   }
 
-  webSocketError(ws: WebSocket): void {
-    try {
-      ws.close(1011, 'error');
-    } catch {
-      /* ignore */
-    }
+  private async unlockEmptyRoom(): Promise<void> {
+    this.locked = false;
+    await this.state.storage.put('locked', false);
   }
 
   /* ---------- 业务 ---------- */
@@ -412,15 +414,20 @@ export class ChatRoom implements DurableObject {
   }
 
   private async onJoin(ws: WebSocket, incoming: Peer): Promise<void> {
-    const activePeers = this.peers();
-    if (this.locked && activePeers.length > 0) {
+    if (this.peerOf(ws)) return;
+    if (this.locked && this.peers().length > 0) {
       safeSend(ws, { t: 'error', code: 'room-locked', message: '该房间已被锁定，暂不允许新成员加入' });
       try { ws.close(4003, 'room-locked'); } catch { /* ignore */ }
       return;
     }
-    const existingIds = new Set(activePeers.map((p) => p.id));
-    let id = incoming?.id || `p${randomId(8)}`;
-    if (existingIds.has(id)) id = `${id}-${randomId(5)}`;
+    // 兼容曾经主动离房后仍保留锁的空房间。
+    if (this.locked) await this.unlockEmptyRoom();
+    const history = await this.history();
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const existingIds = new Set(this.peers().map(p => p.id));
+    const requested = typeof incoming?.id === 'string' && incoming.id ? incoming.id : `p${randomId(8)}`;
+    let id = requested;
+    while (existingIds.has(id)) id = `${requested}-${randomId(5)}`;
     const peer: Peer = {
       id,
       name: String(incoming?.name || '匿名').slice(0, 32),
@@ -431,8 +438,6 @@ export class ChatRoom implements DurableObject {
       nativeFiles: incoming?.nativeFiles === 1 ? 1 : undefined,
       receiveLimit: validReceiveLimit(incoming?.receiveLimit),
     };
-    const history = await this.history();
-    if (ws.readyState !== WebSocket.OPEN) return;
     ws.serializeAttachment(peer);
     const welcome: ServerMsg = {
       t: 'welcome',
@@ -451,18 +456,6 @@ export class ChatRoom implements DurableObject {
     this.broadcastPeers();
   }
 
-  private async onLeave(ws: WebSocket): Promise<void> {
-    const me = this.peerOf(ws);
-    try { ws.serializeAttachment(null); } catch { /* already detached */ }
-    try {
-      ws.close(1000, 'bye');
-    } catch {
-      /* ignore */
-    }
-    if (me) this.broadcast({ t: 'chat', record: this.systemRecord(`${me.name} 离开了房间`) });
-    this.broadcastPeers();
-  }
-
   private async onChat(me: Peer, kind: ChatKind, text: string, file?: FileMeta, to?: string[]): Promise<void> {
     const safeFile = normalizeFile(file);
     const record: ChatRecord = {
@@ -478,7 +471,7 @@ export class ChatRoom implements DurableObject {
       seq: ++this.seq,
     };
 
-    const audience = fileAudience(record, to);
+    const audience = fileAudience(record, to, () => this.peers().map(peer => peer.id));
     this.broadcast({ t: 'chat', record }, undefined, audience);
     if (!audience) await this.appendHistory(record);
   }
@@ -505,7 +498,8 @@ export class ChatRoom implements DurableObject {
     const data = JSON.stringify(msg);
     for (const ws of this.state.getWebSockets()) {
       if (except && ws === except) continue;
-      if (audience && !audience.has(this.peerOf(ws)?.id ?? '')) continue;
+      const peer = this.peerOf(ws);
+      if (!peer || (audience && !audience.has(peer.id))) continue;
       try {
         ws.send(data);
       } catch {

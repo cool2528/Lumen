@@ -11,6 +11,7 @@ import { tmpdir, networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { root, launchBrowser, startRoom } from './native-room.mjs';
+import { checkRoomProtocol } from './room-protocol.mjs';
 
 const fixture = process.env.LUMEN_ROOM_PEER || path.join(root,
   'apps/desktop/native-transport/target/debug/examples/room_peer' + (process.platform === 'win32' ? '.exe' : ''));
@@ -605,6 +606,7 @@ async function checkPreparation() {
 }
 
 try {
+  if (harness) await checkRoomProtocol(url);
   if (!turnOnly) await checkDirect();
   if (large && !turnOnly) await checkPreparation();
   if (testTurn || turnOnly) await checkTurn(browser, url);

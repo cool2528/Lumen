@@ -122,11 +122,15 @@ export type ChatRecord = {
 /* ─────────────────────────── 工具 ─────────────────────────── */
 
 /** 实时文件卡片与文件本身使用同一批收件人。旧客户端不带名单，仍按房间消息处理。 */
-export function fileAudience(record: ChatRecord, to: unknown): Set<string> | undefined {
+export function fileAudience(record: ChatRecord, to: unknown, online: () => Iterable<string>): Set<string> | undefined {
   const mode = record.file?.mode;
   if (to === undefined || record.kind !== 'file' || (mode !== 'p2p' && mode !== 'turn' && mode !== 'live')) return;
   const ids = new Set([record.from]);
-  if (Array.isArray(to)) for (const id of to) if (typeof id === 'string') ids.add(id);
+  // 只保留当前房间成员。显式提供的空名单或无效名单不能退回全房间广播。
+  if (Array.isArray(to) && to.length) {
+    const members = new Set(online());
+    for (const id of to) if (typeof id === 'string' && members.has(id)) ids.add(id);
+  }
   return ids;
 }
 

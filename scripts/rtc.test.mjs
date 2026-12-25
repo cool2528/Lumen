@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { fileAudience } from '../packages/shared/src/index.ts';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
 import { Delivery, phaseInfo, sampleRate } from '../apps/web/src/lib/delivery.ts';
@@ -68,6 +69,20 @@ test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和�
   window.dispatchEvent(new Event('online'));
   tick(30_000);
   assert.equal(sockets.length, 4);
+});
+
+test('实时卡片只保留已选在线成员，无效名单不会变成公开广播', () => {
+  const online = () => ['sender', 'peer', 'other'];
+  for (const mode of ['p2p', 'turn', 'live']) {
+    const record = { from: 'sender', kind: 'file', file: { mode } };
+    assert.equal(fileAudience(record, undefined, online), undefined);
+    for (const to of [[], null, 'peer', [false, {}, 'left']]) {
+      assert.deepEqual(fileAudience(record, to, online), new Set(['sender']));
+    }
+    const to = Array.from({ length: 10000 }, (_, i) => 'unknown' + i);
+    to.push('peer', 'peer');
+    assert.deepEqual(fileAudience(record, to, online), new Set(['sender', 'peer']));
+  }
 });
 
 test('批量发送以点击时看到的收件人为准，后加入者不能替代原收件人', () => {
