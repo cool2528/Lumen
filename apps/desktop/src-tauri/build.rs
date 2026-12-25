@@ -6,6 +6,7 @@ fn main() {
             "get_connection",
             "set_connection",
             "set_room_endpoint",
+            "open_room_socket",
             "check_tailnet",
             "diagnostic",
             "export_diagnostics",

@@ -11,12 +11,12 @@ rust-version = "1.77"
 tauri-build = { version = "2", features = [] }
 
 [features]
-native-transport = ["dep:lumen-native-transport", "dep:httparse", "dep:tempfile"]
+native-transport = ["dep:lumen-native-transport", "dep:tempfile"]
 
 [dependencies]
 lumen-file-io = { path = "../file-io" }
 lumen-native-transport = { path = "../native-transport", optional = true }
-httparse = { version = "1", optional = true }
+httparse = "1"
 tempfile = { version = "3", optional = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
@@ -28,7 +28,7 @@ tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "socks", "system-proxy"] }
 futures-util = "0.3"
 url = "2"
 rand = "0.8"

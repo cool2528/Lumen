@@ -38,6 +38,7 @@ function installTauriShim(): void {
     },
     setConnection: (settings: unknown) => call('set_connection', { settings }),
     setRoomEndpoint: (endpoint: unknown) => call('set_room_endpoint', { endpoint }),
+    openRoomSocket: (origin: string, room: string) => call<string>('open_room_socket', { origin, room }),
     mapRtcUdp: (details: unknown) => call('map_rtc_udp', details as Record<string, unknown>).catch(() => null),
     releaseRtcUdp: (owner: string) => {
       void call('release_rtc_udp', { owner }).catch(() => undefined);

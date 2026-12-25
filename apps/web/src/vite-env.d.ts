@@ -60,6 +60,7 @@ interface Window {
     isDesktop: boolean;
     platform?: string;
     version?: string;
+    openRoomSocket?: (origin: string, room: string) => Promise<string>;
     recordDiagnostic?: (name: string, fields: Record<string, string | number | boolean | undefined>) => void;
     connection: LumenDesktopConnection;
     setRoomEndpoint?: (endpoint: { origin: string; mode: LumenDesktopMode } | null) => Promise<void>;

@@ -8,7 +8,7 @@
 // 已知降级（与 Electron 版的差异）：
 //   · 无 setWebRTCUDPPortRange 等价 API：手动转发端口范围不再生效，
 //     自动 PCP/NAT-PMP 映射仍按候选实际端口申请和续租
-//   · 无会话级代理：proxy 设置仅持久化，实际流量跟随系统代理
+//   · WebView 流量跟随系统代理，原生房间连接和文件下载使用应用设置
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use futures_util::StreamExt;
@@ -37,6 +37,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 #[cfg(feature = "native-transport")]
 mod native_bridge;
 mod recovery;
+mod room_socket;
 mod save;
 
 const DEFAULT_CLOUD_URL: &str = "https://glmd.de5.net";
@@ -2068,6 +2069,7 @@ fn main() {
             get_connection,
             set_connection,
             set_room_endpoint,
+            room_socket::open_room_socket,
             check_tailnet,
             diagnostic,
             export_diagnostics,

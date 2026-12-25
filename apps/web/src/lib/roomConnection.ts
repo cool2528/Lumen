@@ -1,25 +1,35 @@
 import { HEARTBEAT, type ServerMsg } from '@sendshuttle/shared';
 import { diagnostic } from './diagnostics';
 
+type Stage = 'connect' | 'join' | 'online' | 'heartbeat';
+
 type RoomEvents = {
   join: (retry: number) => void;
   message: (socket: WebSocket, data: ServerMsg | ArrayBuffer) => void;
-  interrupted: (code: number) => void;
+  interrupted: (code: number, stage: Stage) => void;
   countdown: (seconds: number) => void;
 };
 
 /** 只负责房间信令的生命周期。独立的直连和已接收的文件可以跨信令重连保留。 */
 export class RoomConnection {
   socket: WebSocket | null = null;
-  private ready = false;
+  private stage: Stage = 'connect';
   private stopped = false;
   private locked = false;
   private retry = 0;
   private tick?: number;
   private deadline?: number;
   private heartbeat?: number;
+  private opening = false;
+  private generation = 0;
+  private route: 'webview' | 'native' = 'webview';
+  private started = 0;
 
   constructor(private readonly url: string, private readonly events: RoomEvents) {}
+
+  private get ready() {
+    return this.stage === 'online' || this.stage === 'heartbeat';
+  }
 
   start() {
     window.addEventListener('online', this.wake);
@@ -38,7 +48,7 @@ export class RoomConnection {
   }
 
   reconnect() {
-    if (this.stopped || this.socket) return false;
+    if (this.stopped || this.socket || this.opening) return false;
     this.locked = false;
     this.open();
     return true;
@@ -51,22 +61,55 @@ export class RoomConnection {
   };
 
   private closeSocket() {
+    this.generation++;
+    this.opening = false;
     window.clearTimeout(this.deadline);
     window.clearTimeout(this.heartbeat);
     const socket = this.socket;
     this.socket = null;
-    this.ready = false;
+    this.stage = 'connect';
     socket?.close(1000, 'bye');
   }
 
   private open() {
     window.clearInterval(this.tick);
     this.events.countdown(0);
-    const socket = this.socket = new WebSocket(this.url);
+    this.started = Date.now();
+    this.opening = true;
+    const generation = ++this.generation;
+    this.expectResponse('connect');
+    const native = window.lumenDesktop?.openRoomSocket;
+    if (this.route === 'native' && native) {
+      const url = new URL(this.url);
+      void native('https://' + url.host, url.searchParams.get('room') || '').then(endpoint => {
+        if (generation === this.generation) this.attach(endpoint);
+      }, () => {
+        if (generation !== this.generation) return;
+        diagnostic('socket.native-unavailable');
+        this.route = 'webview';
+        this.attach(this.url);
+      });
+      return;
+    }
+    this.attach(this.url);
+  }
+
+  private attach(endpoint: string) {
+    this.opening = false;
+    diagnostic('socket.dial', { route: this.route, retry: this.retry });
+    let socket: WebSocket;
+    try {
+      socket = this.socket = new WebSocket(endpoint);
+    } catch {
+      this.interrupt(1006);
+      return;
+    }
     socket.binaryType = 'arraybuffer';
-    this.expectResponse();
     socket.onopen = () => {
-      if (socket === this.socket) this.events.join(this.retry);
+      if (socket !== this.socket) return;
+      diagnostic('socket.connected', { route: this.route, durationMs: Date.now() - this.started });
+      this.expectResponse('join');
+      this.events.join(this.retry);
     };
     socket.onmessage = event => {
       if (socket !== this.socket) return;
@@ -74,7 +117,6 @@ export class RoomConnection {
       let message: ServerMsg;
       try { message = JSON.parse(event.data); } catch { return; }
       if (message?.t === 'welcome') {
-        this.ready = true;
         this.retry = 0;
         this.schedulePing();
       } else if (message?.t === 'pong' && this.ready) {
@@ -87,40 +129,50 @@ export class RoomConnection {
     };
     socket.onclose = event => {
       if (socket !== this.socket) return;
-      diagnostic('socket.close', { code: event.code, clean: event.wasClean });
+      diagnostic('socket.close', { code: event.code, clean: event.wasClean, route: this.route, stage: this.stage });
       this.interrupt(event.code);
     };
   }
 
   private schedulePing() {
+    this.stage = 'online';
     window.clearTimeout(this.deadline);
     window.clearTimeout(this.heartbeat);
     this.heartbeat = window.setTimeout(() => this.ping(), HEARTBEAT);
   }
 
   private ping() {
-    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      if (this.ready) this.interrupt(1006);
+      return;
+    }
     window.clearTimeout(this.heartbeat);
     this.socket.send(JSON.stringify({ t: 'ping', ts: Date.now() }));
-    this.expectResponse();
+    this.expectResponse('heartbeat');
   }
 
-  private expectResponse() {
+  private expectResponse(stage: Stage) {
+    this.stage = stage;
     window.clearTimeout(this.deadline);
     this.deadline = window.setTimeout(() => {
-      diagnostic('socket.timeout', { stage: this.ready ? 'heartbeat' : 'join' });
+      diagnostic('socket.timeout', { stage, route: this.route, retry: this.retry });
       this.interrupt(4000);
     }, 12_000);
   }
 
   private interrupt(code: number) {
+    const stage = this.stage;
     this.closeSocket();
     this.locked = code === 4003;
-    this.events.interrupted(code);
+    this.events.interrupted(code, stage);
     if (this.stopped || this.locked) return;
+    // 重试仍在同一个云端房间。两条路径串行切换，避免同一设备重复入房。
+    if (window.lumenDesktop?.openRoomSocket && this.url.startsWith('wss://')) {
+      this.route = this.route === 'webview' ? 'native' : 'webview';
+    }
     this.retry = Math.min(this.retry + 1, 8);
-    const delay = Math.min(1000 * Math.pow(1.7, this.retry - 1), 15_000);
-    diagnostic('socket.reconnect', { retry: this.retry, delayMs: delay });
+    const delay = Math.round(Math.min(1000 * Math.pow(1.7, this.retry - 1), 15_000));
+    diagnostic('socket.reconnect', { retry: this.retry, delayMs: delay, route: this.route });
     const until = Date.now() + delay;
     this.events.countdown(Math.ceil(delay / 1000));
     this.tick = window.setInterval(() => {

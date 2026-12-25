@@ -684,7 +684,7 @@ export function useSendShuttle() {
         }
       },
       countdown: setReconnectIn,
-      interrupted(code) {
+      interrupted(code, stage) {
         nativeRef.current?.resetAnnouncements();
         setManagedTurn(false);
         for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
@@ -700,8 +700,9 @@ export function useSendShuttle() {
         setStatus('connecting');
         setError(navigator.onLine === false
           ? '网络已断开，恢复后会自动重连。'
-          : entered ? '正在重新连接，已选文件和聊天草稿会保留。'
-          : '暂时连不上房间，正在自动重试。请确认邀请方仍在线。');
+          : stage === 'connect' ? '暂时连不上房间服务，正在自动重试。已选文件和聊天草稿会保留。'
+          : stage === 'join' ? '房间服务还没确认加入，正在自动重试。'
+          : '房间连接中断，正在自动重连。已选文件和聊天草稿会保留。');
       },
     });
     connectionRef.current = connection;

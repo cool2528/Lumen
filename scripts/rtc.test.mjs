@@ -38,7 +38,7 @@ test('双方偏好不同仍能达成一致，单端授权不会触发 Tailscale'
   assert.deepEqual(meshPlan('b','a',{ ...right, tailscale:false },left), { first:'easytier', backups:[] });
 });
 
-test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和主动离开后停止重连', t => {
+function mockRoomSockets(t) {
   const saved = { window: globalThis.window, document: globalThis.document, WebSocket: globalThis.WebSocket };
   t.after(() => {
     for (const [k, v] of Object.entries(saved)) {
@@ -55,11 +55,16 @@ test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和�
     static OPEN = 1;
     readyState = 1;
     sent = [];
-    constructor() { sockets.push(this); }
+    constructor(url) { this.url = url; sockets.push(this); }
     send(data) { this.sent.push(JSON.parse(data).t); }
     message(t) { this.onmessage({ data: JSON.stringify({ t }) }); }
     close(code) { this.readyState = 3; this.onclose({ code }); }
   };
+  return { tick, sockets };
+}
+
+test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和主动离开后停止重连', t => {
+  const { tick, sockets } = mockRoomSockets(t);
   const lost = [], delivered = [];
   const room = new RoomConnection('ws://fixture.invalid', {
     join() {}, countdown() {}, interrupted: code => lost.push(code), message: (_, msg) => delivered.push(msg.t),
@@ -93,6 +98,51 @@ test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和�
   window.dispatchEvent(new Event('online'));
   tick(30_000);
   assert.equal(sockets.length, 4);
+});
+
+test('云端断心跳后切原生线路，握手与入房分别计时，离房后忽略迟到的原生端点', async t => {
+  const { tick, sockets } = mockRoomSockets(t);
+  const stages = [], opened = [];
+  const url = 'wss://fixture.invalid/ws?room=ABC123';
+  const local = 'ws://127.0.0.1:13245/once';
+  let accept;
+  window.lumenDesktop = { openRoomSocket(origin, room) {
+    opened.push([origin, room]);
+    return new Promise(resolve => { accept = resolve; });
+  } };
+  const room = new RoomConnection(url, {
+    join() {}, countdown() {}, interrupted: (_, stage) => stages.push(stage), message() {},
+  });
+  room.start();
+  sockets[0].onopen();
+  sockets[0].message('welcome');
+  tick(20_000);
+  tick(12_000);
+  assert.deepEqual(stages, ['heartbeat']);
+  tick(1000);
+  window.dispatchEvent(new Event('online'));
+  assert.deepEqual(opened, [['https://fixture.invalid', 'ABC123']]);
+  accept(local);
+  await Promise.resolve();
+  assert.equal(sockets[1].url, local);
+  tick(9000);
+  sockets[1].onopen();
+  tick(6000);
+  assert.equal(stages.length, 1);
+  sockets[1].message('welcome');
+  sockets[0].close(1006);
+  assert.equal(room.socket, sockets[1]);
+  sockets[1].close(1006);
+  tick(1000);
+  assert.equal(sockets[2].url, url);
+  tick(12_000);
+  tick(2000);
+  assert.deepEqual(stages, ['heartbeat', 'online', 'connect']);
+  assert.equal(opened.length, 2);
+  room.stop();
+  accept(local);
+  await Promise.resolve();
+  assert.equal(sockets.length, 3);
 });
 
 test('实时卡片只保留已选在线成员，无效名单不会变成公开广播', () => {

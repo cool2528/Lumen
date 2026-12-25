@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-room-socket"
+description = "Enables the open_room_socket command without any pre-configured scope."
+commands.allow = ["open_room_socket"]
+
+[[permission]]
+identifier = "deny-open-room-socket"
+description = "Denies the open_room_socket command without any pre-configured scope."
+commands.deny = ["open_room_socket"]

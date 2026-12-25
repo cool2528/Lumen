@@ -10,6 +10,7 @@
     "allow-get-connection",
     "allow-set-connection",
     "allow-set-room-endpoint",
+    "allow-open-room-socket",
     "allow-check-tailnet",
     "allow-diagnostic",
     "allow-export-diagnostics",
