@@ -233,7 +233,7 @@ jobs:
     needs: prepare
     uses: ./.github/workflows/native-transport.yml
     with:
-      native_commit: ebd0932aa36899b1494ef64162253e1dd59cdc6a # NativeP2P v0.4.2 + Windows dual-stack ICE fix
+      native_commit: 821b866456684e55df4a524aa77b5a058b1beb4c # NativeP2P v0.4.2 + dual-stack ICE and connection failure fixes
       app_version: ${{ needs.prepare.outputs.version }}
 
   publish:
