@@ -2,7 +2,7 @@
 
 在电脑、手机和浏览器间传文件、发消息。打开 SendShuttle，点「创建新房间」，另一台设备扫码或打开邀请链接就能加入。
 
-[下载安装包](https://github.com/cool2528/SendShuttle/releases) · [双协议桌面版指南](docs/native-transport.md) · [自己部署](DEPLOY.md) · [AGPL-3.0-only](LICENSE)
+[下载安装包](https://github.com/cool2528/SendShuttle/releases) · [Native 桌面版指南](docs/native-transport.md) · [自己部署](DEPLOY.md) · [AGPL-3.0-only](LICENSE)
 
 两台电脑互传，优先下载 **SendShuttle Native**。Windows 选 `x64-setup.exe`，Apple 芯片的 Mac 选 `aarch64.dmg`，Intel Mac 选 `x64.dmg`，Debian 或 Ubuntu 选 `amd64.deb`。手机可直接用浏览器，Android 也提供测试 APK。每个版本的 `SHA256SUMS.txt` 列出安装包校验值。
 
@@ -13,7 +13,7 @@
 | **PWA** | 手机 / 平板 / 桌面浏览器 | 浏览器 WebRTC |
 | **本地服务** | Windows / macOS / Linux | 提供房间、信令与可选中转 |
 | **SendShuttle 桌面版** | Windows / macOS / Linux | 系统 WebView 的 WebRTC |
-| **SendShuttle Native** | Windows / macOS / Linux | 桌面之间优先 QUIC，与浏览器通过 WebRTC 互传 |
+| **SendShuttle Native** | Windows / macOS / Linux | 桌面优先 QUIC，可自动尝试内置组网。与浏览器通过 WebRTC 互传 |
 | **Capacitor 移动端** | Android / iOS | 系统 WebView 的 WebRTC |
 
 ## 核心能力
@@ -121,11 +121,17 @@ cloudflared tunnel run sendshuttle
 
 两台设备都有可达的公网 IPv6 时，SendShuttle 会自动尝试 IPv6 直连。使用 IPv4 时，部分网络会按目标地址分配不同的公网端口。桌面端开启自动映射且未指定端口时，如果两个 STUN 服务观察到同一公网 IPv4 的相邻端口、路由器未提供映射且常规探测仍无应答，SendShuttle 会额外尝试一个低优先级的下一端口候选。实际连通性由 WebRTC 验证，端口分配不连续时可能失败。
 
-普通版文件直连使用 WebRTC。[桌面双协议试用包](docs/native-transport.md)会为每位成员自动选择原生 WebRTC 或 NativeP2P QUIC。点击「房间成员」里的设备可查看具体协议。连接工具里的网络自检和手动配对不会切换文件通道。
+普通版文件直连使用 WebRTC。[SendShuttle Native](docs/native-transport.md) 按收件人选择线路。同一份文件可以直传给另一台电脑，也能同时发到浏览器。点击「房间成员」里的设备可查看具体协议。连接工具里的网络自检和手动配对不会切换文件通道。
 
-### 通过 Tailscale 跨网传输
+### 两台电脑跨网络传文件
 
-双方安装 [Tailscale](https://tailscale.com/download) 并加入同一个 Tailnet。桌面端在入房页展开「更多连接方式」选择 **Tailscale**，应用会检测本机地址。也可以点「重新检测」。只需一台电脑建房，另一台设备扫码或打开邀请链接。
+两台电脑使用包含内置组网的 **SendShuttle Native**，加入同一个云端房间后正常发送即可。默认先试直传。连接不上时，两端可自动尝试 EasyTier 临时专网，无需注册或安装组网软件。出现安全码时，请通过电话或当面核对。先前发布的旧包没有这项功能。
+
+如果双方已有同一个 Tailscale 专网，可以在入房前打开「设置 → 文件传输 → 自定义直连协议」，分别点「去授权」。在系统浏览器确认一次即可，应用只接入自己的文件通道。Tailscale 可能通过中继传输。授权保留在本机，可在同一位置移除。内置组网支持 Windows x64、macOS 13 及以上和 Linux x64。详情见[选路和使用范围](docs/native-transport.md#应用内组网)。
+
+### 通过系统 Tailscale 建房
+
+双方安装 [Tailscale](https://tailscale.com/download) 并加入同一个 Tailnet。桌面端在入房页展开「更多连接方式」选择 **Tailscale 建房**，应用会检测本机地址。也可以点「重新检测」。只需一台电脑建房，另一台设备扫码或打开邀请链接。
 
 房间服务监听本机回环和 Tailscale IPv4 地址，文件通过房间连接分块传给在线成员。两台设备互传时，托管房间的电脑就是其中一端。传输时可以用 `tailscale status` 查看底层选路，`direct` 表示设备间直连，`relay` 或 `peer-relay` 表示 Tailscale 正在转发流量。
 
@@ -176,9 +182,9 @@ npm run desktop:pack
 
 先找最近一次 `app.start` 核对版本，再用 `offerId` 匹配两端协商，用 `link` 关联本端事件。查看 `rtc.router-map` 的 `probe` 了解 PCP 和 NAT-PMP 的结果，`rtc.predicted-candidate` 只表示生成了候选。连接关闭时的 `rtc.summary` 保留最后一次非空采样，`ice-no-reply` 表示采样时发出了探测且未收到对方请求或应答。不同时间的 `rtc.stats` 是累计值，不能相加。
 
-推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **SendShuttle App Release**，勾选「同时构建 SendShuttle Native 双协议桌面版」，在同一版本中提供 Windows x64、Apple 芯片 Mac、Intel Mac 和 Linux x64 的双协议安装包。
+推送 `v1.0.0` 这样的版本标签会通过 GitHub Actions 构建 Windows、macOS、Linux 和 Android 安装包，全部成功后发布到 Releases。也可以手动运行 **SendShuttle App Release**，勾选「同时构建 SendShuttle Native 桌面版」，在同一版本中提供 Windows x64、Apple 芯片 Mac、Intel Mac 和 Linux x64 的 Native 安装包。
 
-只想试用双协议版时，勾选「同时构建 SendShuttle Native 双协议桌面版」，取消勾选「发布到 GitHub Releases」。构建通过后可在本次 Actions 运行记录的 **Artifacts** 下载 Native 安装包，保留 7 天。普通桌面版和 Android 在此模式下只做构建验证，不上传安装包，Releases 页面保持不变。
+只想试用 Native 版时，勾选「同时构建 SendShuttle Native 桌面版」，取消勾选「发布到 GitHub Releases」。构建通过后可在本次 Actions 运行记录的 **Artifacts** 下载 Native 安装包，保留 7 天。普通桌面版和 Android 在此模式下只做构建验证，不上传安装包，Releases 页面保持不变。
 
 Windows 和 Linux 安装包未签名。macOS 使用临时签名，未经 Apple 公证。Android APK 使用临时调试签名，适合手动安装测试，不同构建之间可能需要卸载旧版才能安装。
 

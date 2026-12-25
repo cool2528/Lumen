@@ -1,13 +1,13 @@
-# SendShuttle Native 桌面双协议试用
+# SendShuttle Native 桌面版
 
-这份试用包把文件传输接入 NativeP2P。浏览器继续用内置 WebRTC，无需插件。桌面端可以用原生 WebRTC 和网页互传，也可以给另一台支持的桌面端走 QUIC。文字聊天、房间管理、文件卡片和信令仍走同一个房间服务。
+这份试用包把文件传输接入 NativeP2P。浏览器继续用内置 WebRTC，无需插件。桌面端可以用原生 WebRTC 和网页互传，也可以给另一台支持的桌面端走 QUIC。内置的 EasyTier 和 Tailscale 提供额外的文件通道。文字聊天、房间管理、文件卡片和信令仍走同一个房间服务。
 
 ## 快速试用
 
 1. 打开 **SendShuttle Native**，直接点「创建新房间」。名字和房间号可自动生成。新装试用版默认使用「自动选择」，已有设置会保留，包括显式关闭的选项。普通版仍使用系统 WebRTC。
 2. 想用内置新版房间服务完整验证时，第一台电脑先展开「更多连接方式」，选择「局域网」再建房。另一台设备扫码、用浏览器打开邀请，或者在客户端粘贴完整邀请链接。桌面端会显示目的地，点击加入才校验房间服务并临时连接，退出后恢复原服务。只输入房号时，双方需在同一服务上。
-3. 选择、拖入、粘贴或从系统分享文件，核对收件人后点发送。首次建立 QUIC 配对时，两端通过当面或电话等独立渠道核对六位安全码。只有完全相同才点击「安全码一致」。不一致或无法确认就拒绝。拒绝后同批排队的文件一起停止。
-4. 核实身份后可勾选「本次运行期间信任此设备」。信任与已验证的公钥指纹绑定。双方都记住对方时，跨房间重连无需再次确认。单方信任时仍能核对安全码。设置中可移除信任，下次连接生效。任一端应用重启后需要重新核对，私钥与信任列表不写入配置。
+3. 选择、拖入、粘贴或从系统分享文件，核对收件人后点发送。首次建立 QUIC 或应用内组网配对时，两端通过当面或电话等独立渠道核对六位安全码。只有完全相同才点击「安全码一致」。不一致或无法确认就拒绝。拒绝后同批排队的文件一起停止。
+4. QUIC 核实身份后可勾选「本次运行期间信任此设备」。信任与已验证的公钥指纹绑定。双方都记住对方时，跨房间重连无需再次确认。单方信任时仍能核对安全码。设置中可移除信任，下次连接生效。任一端应用重启后需要重新核对，私钥与信任列表不写入配置。
 5. 点击「房间成员」中的设备查看通道和统计。文件卡片显示各收件人的进度、送达和失败原因。房间连接中断、设备唤醒或重新上线时会尝试恢复连接，也可点「立即重连」。选「设置 → 文件传输 → 系统兼容模式」重新入房可回到原路径。
 6. 收到文件后可在底部一次保存到下载文件夹或已选目录。点击单张卡片仍可单独保存。重名文件自动编号，批量保存失败时只重试未保存项。支持文件夹选择器的网页端也可一次保存多份。没有该能力的浏览器逐份发起下载，是否完成由浏览器决定。
 
@@ -15,19 +15,20 @@
 
 ## 如何选择通道
 
-| 条件 | 文件直连路径 |
+| 条件 | 文件路径 |
 |---|---|
 | 两台桌面都打开 QUIC，房间服务向双方转发 `nativeFiles: 1` | 优先 NativeP2P QUIC，首次发送时配对 |
 | 网页、旧客户端、旧服务或只有一端打开 QUIC | 桌面有原生 WebRTC 开关时用它，否则用系统 WebView 的 WebRTC |
 | 同一房间有新桌面和网页 | 每个接收方独立协商，只发布一张文件卡片 |
 | 两个开关都关闭，或使用常规安装包 | 原有 WebRTC 文件通道 |
 | 手动 TURN | 原生 WebRTC 支持 TURN/UDP，TCP 和 TLS 地址仍需系统 WebRTC。只将凭据传给发起方的独立会话 |
-| Tailscale 模式、内嵌小图、实时转发或暂存 | 沿用原有路径和限制 |
+| 两台新版电脑均启用组网，普通直传不可用 | 尝试双方可用的 EasyTier 或已授权的 Tailscale，再次配对后才传文件 |
+| 系统 Tailscale 建房、内嵌小图、实时转发或暂存 | 沿用原有路径和限制 |
 
 - 原生 WebRTC 沿用与旧版兼容的有序可靠文件通道，每块 16 KiB。新版双方协商每 256 KiB 累计确认，尾块立即确认，发送窗口在 512 KiB 到 4 MiB 之间调整。旧端保持 1 MiB 确认间隔。TURN 与实时转发单独处理。普通浏览器接收上限为 200 MiB，桌面接收流式写入临时文件。
 - 系统选择器和桌面拖放直接使用文件令牌。仅有 HTML 文件对象时，大于等于 512 KiB 的文件优先通过单次本机连接流式暂存，校验 WebView 来源、临时票据、请求方法和长度，不能使用该连接时保留原分块 IPC。多收件人发送共用源令牌，QUIC 可复用一次准备的只读文件清单。
-- QUIC 在身份验证开始前未接通时，如果原生 WebRTC 已打开，2.5 秒后改用它，否则最多等 7 秒再尝试 WebRTC。认证开始后再失败、拒绝、断开或传输失败都会停止对应发送，不会静默降级或上传文件。网络自检与手动配对工具不会切换文件链路。
-- 一次发送固定接收方。网页通过 `receiveLimit` 声明单文件接收上限。能接收的成员按文件独立筛选，全部超限的文件保留在待发区。旧端没有声明时仍由接收端检查。中断后在原房间点重试，已确认完成的成员不重复接收。两端支持续传且保留进度时，WebRTC 从连续偏移恢复，QUIC 复验分块后恢复。跨协议、跨房间和进程重启后的续传不在本版范围内。
+- QUIC 在身份验证开始前未接通时，如果原生 WebRTC 已打开，2.5 秒后改用它，否则最多等 7 秒再尝试 WebRTC。本机已确认安全码后，仅本机明确报告打洞失败时才可换到重新核对安全码的组网通道。拒绝、认证失败、等待确认超时或传输中断会停止对应发送，不自动降级或上传文件。网络自检与手动配对工具不会切换文件链路。
+- 一次发送固定接收方。网页通过 `receiveLimit` 声明单文件接收上限。能接收的成员按文件独立筛选，全部超限的文件保留在待发区。旧端没有声明时仍由接收端检查。中断后在原房间点重试，已确认完成的成员不重复接收。两端支持续传且保留进度时，WebRTC 和组网通道从连续偏移恢复，QUIC 复验分块后恢复。跨协议、跨房间和进程重启后的续传不在本版范围内。
 - 普通直传没有内嵌图片或缩略图。房间服务仍能看到文件名、大小等卡片信息。新版 Node 与 Worker 只为发送方和 `to` 名单里的成员投递实时文件卡片，不将它们加入房间公共历史。旧服务可能广播和保存这些卡片。文字、明确选择的聊天图片及服务器暂存消息仍按房间历史处理。
 - 离房和切换连接前检查待发、传输中和待保存的文件。桌面端完成接收后，在本机临时文件旁记录净化后的名称、大小和接收时间。异常退出后，重启时只找回最近 24 小时内有记录且长度相符的完整接收文件。正常保存、主动放弃或正常退出会清理相应临时内容。恢复不含发送缓存和接收中的分块。
 - 原生 WebRTC 可使用手动转发的 UDP 端口范围，支持按候选端口申请 PCP/NAT-PMP 映射。WebView 使用系统分配的端口。QUIC 独立分配 UDP socket。此次没有增加原生 TURN TCP/TLS、音视频或移动端原生绑定。
@@ -36,11 +37,25 @@
 - WebRTC 新版双方协商流式 SHA-256。续传前双方各自读取已有前缀，摘要不同时自动从零开始，末尾摘要验证通过才完成。旧客户端仍可完整首传，旧断点无法校验时要求重新发送。源文件的长度或修改时间变化会使现有令牌失效。桌面接收和跨盘保存会预检剩余空间。启动时清理能确认原进程已退出的接收临时目录。
 - QUIC 准备清单由每房间一个按需启动的后台线程分块处理，多位收件人复用清单。准备中可暂停、继续或取消，暂停时后续文件可以先发。复验落盘块后返回位图。发送方按文件大小预留 30 至 300 秒等待位图，正常传输的空闲超时保持 120 秒。准备、断点核对、收尾校验和等待确认分别显示，本机检查不计入网络速度，收到对端确认后才算送达。
 
+## 应用内组网
+
+**日常使用**　两端保留「自动选择」即可。桌面端优先复用已配对连接，通常先尝试 NativeP2P QUIC 和已预热的 WebRTC。遇到网络不通，双方均支持组网时再尝试备用线路。浏览器和旧版仍走原有协议。拒绝安全码会终止整批发送。已开始传输的文件只在原通道重试。
+
+**EasyTier**　每一对设备为本次连接建立独立的临时网络。房间定向信令交换临时公钥、证书与 ICE 候选。两端通过 X25519 和 HKDF 得到网络密钥，密钥不发到房间。Pion ICE 只协商 UDP 直连，云端房间使用现有 STUN 列表，局域网房间不访问公共 STUN。EasyTier 只获得一条已选定的 UDP 连接和一个内部 TCP 端口，不加入公共节点，不创建虚拟网卡、系统路由、代理或子网出口。双方都被严格 NAT 或防火墙阻断时，这条路径也可能失败。
+
+**Tailscale（可选）**　在进入云端房间前，两端分别在「设置 → 文件传输 → 自定义直连协议」点「去授权」。系统浏览器会打开 Tailscale 官方登录页，授权后会添加一个名为 SendShuttle 的应用节点。只在双方均声明可用时按需启动 tsnet。双方设备需在同一个允许互访的专网中，访问控制应允许应用节点之间的 TCP 41358。该端口仅在专网用户态协议栈中监听。发送方只能从自己的专网设备列表匹配目标，房间不能指定任意 IP 或端口。Tailscale 可经 DERP 中继，因此界面单列为专网。离房关闭节点，授权留在本机应用数据目录下的 `sendshuttle-tsnet`。在同一处点「移除授权」会注销并清理本机状态。如果设备离线，按提示在 Tailscale 管理台删除该节点。
+
+**自动选择**　两条备用通道均可用时，发送端按本机时区给出尝试顺序。中国大陆时区先试 EasyTier，其他时区先试 Tailscale。时区只作为本地提示，不查询 IP 所在地，不把时区发给房间。双方使用发起方指定的同一条通道。可在高级设置里改为优先某条线路或「关闭组网」。选择「系统兼容模式」会停用所有原生通道。「更多连接方式 → Tailscale 建房」仍是原来的系统专网建房功能，只有该方式才需要系统客户端。
+
+**保护范围**　两种通道都使用临时证书双向验证的 TLS 1.3，六位安全码来自本次会话。两端均确认后才开放文件通道，QUIC 设备信任不会代替这次确认。组网进程通过匿名管道与桌面端交换限定大小的数据帧，不接收本机文件路径。双方使用与原生 WebRTC 一致的暂停、取消、续传和完整性校验。组网信令使用已有的 `native-file` 定向消息版本 2，无需另部署组网协调服务器。手选 TURN、实时转发及暂存保留原有流程。
+
+**系统支持**　Windows x64、macOS 13+（Apple 芯片与 Intel）、Linux x64。[Go 1.27 需要 macOS 13](https://go.dev/doc/go1.27#darwin)。在 macOS 12 上，应用保留原有 QUIC 和 WebRTC 并隐藏内置组网功能。普通版、浏览器和移动端不打包组网程序。
+
 ## 使用预编译 SDK 构建
 
 从 [NativeP2P v0.4.2 发布页](https://github.com/cool2528/native-p2p/releases/tag/v0.4.2) 下载本机平台对应的 `native-p2p-sdk-0.4.2-*.zip`。SendShuttle Native `1.2.0-rc.6` 使用 [提交 `e7dbb6e`](https://github.com/cool2528/native-p2p/tree/e7dbb6e73eb80010df2aac6e9bf3540d3c38043c)。此版本修复了发送端刚完成准备就取消时，接收端可能停在 0% 的问题。SDK 内 `DELIVERY.json` 的 `git_revision` 记录对应源码提交。
 
-通过可信渠道核对校验清单的来源，取其中对应 SDK 的 64 位十六进制 SHA-256 摘要。安装 Python 3.11+、Node.js 22.12+、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 SendShuttle 根目录执行。
+通过可信渠道核对校验清单的来源，取其中对应 SDK 的 64 位十六进制 SHA-256 摘要。安装 Python 3.11+、Node.js 22.12+、Go 1.27.4+（CI 使用 1.27.5）、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 SendShuttle 根目录执行。
 
 ```bash
 npm ci
@@ -52,7 +67,7 @@ python scripts/prepare-native-transport.py --sdk "$SDK_ZIP" --sdk-sha256 "$SDK_S
 
 ## 从源码构建
 
-SendShuttle 与 [native-p2p](https://github.com/cool2528/native-p2p) 默认放在同一父目录。可使用同批次源码包中的 NativeP2P，须包含 `include/nativep2p/webrtc.h`、`include/nativep2p/external.h`、新版 `include/nativep2p/transfer.h` 和 `scripts/prepare_webrtc.py`。首次准备依赖需要网络。工具包括 Node.js 22.12+、Git、Python 3、Rust stable、CMake 3.24+、C++17 工具链及 Tauri 2 平台依赖。
+SendShuttle 与 [native-p2p](https://github.com/cool2528/native-p2p) 默认放在同一父目录。可使用同批次源码包中的 NativeP2P，须包含 `include/nativep2p/webrtc.h`、`include/nativep2p/external.h`、新版 `include/nativep2p/transfer.h` 和 `scripts/prepare_webrtc.py`。首次准备依赖需要网络。工具包括 Node.js 22.12+、Git、Python 3、Go 1.27.4+、Rust stable、CMake 3.24+、C++17 工具链及 Tauri 2 平台依赖。
 
 | 平台 | 准备工作 |
 |---|---|
@@ -80,11 +95,11 @@ bash scripts/fetch-node-sidecar.sh
 python3 scripts/prepare-native-transport.py --test --bundle
 ```
 
-- [准备脚本](../scripts/prepare-native-transport.py) 支持 `--source` 指定 NativeP2P 源码目录，`--openssl` 指定静态 OpenSSL 3.5+ 前缀。非标准布局可用 `OPENSSL_LICENSE_FILE` 指向该版本许可。它构建 SDK 和诊断程序，生成链接清单，收集许可，并调用 Tauri。`--test` 运行 CTest 和 Rust 传输测试，构建两个互通测试程序。省略 `--bundle` 可只准备 SDK 和测试。
+- [准备脚本](../scripts/prepare-native-transport.py) 支持 `--source` 指定 NativeP2P 源码目录，`--openssl` 指定静态 OpenSSL 3.5+ 前缀。非标准布局可用 `OPENSSL_LICENSE_FILE` 指向该版本许可。它构建 SDK 和诊断程序，生成链接清单，收集许可，并调用 Tauri。`--test` 运行 CTest、Go 组网测试和 Rust 传输测试，构建两个互通测试程序。省略 `--bundle` 可只准备 SDK 和测试。
 - 自行运行 Cargo 时，将 `NATIVEP2P_LINK_MANIFEST` 设为脚本打印的 `build-desktop/nativep2p-Release.txt` 绝对路径。清单只在该构建环境有效。Tauri 的 `native-transport` feature 与 [试用包配置](../apps/desktop/src-tauri/tauri.native.conf.json) 配套使用。
 - 输出位于 `apps/desktop/src-tauri/target/release/bundle/` 下的 `nsis`、`deb` 或 `dmg`。应用标识、主程序名和两个子程序名见 [SendShuttle Native 打包配置](../apps/desktop/src-tauri/tauri.native.conf.json)。许可文件位于资源目录的 `native-notices`。保留原有发行工作流和常规版应用标识。
 - 手动运行 [NativeP2P 桌面试验包](../.github/workflows/native-transport.yml) 时，输入 NativeP2P 完整 40 位提交 SHA。工作流先验证源码和 SDK，再用 SDK 构建安装包。Windows、Linux 临时运行器还会执行安装和卸载，macOS 挂载并校验应用签名。完整试用产物保留 7 天，不部署 Worker 或创建发行版。
-- 公开发布时，手动运行 [SendShuttle App Release](../.github/workflows/release.yml)，填写版本号，勾选「同时构建 SendShuttle Native 双协议桌面版」和「发布到 GitHub Releases」。流程使用固定的 NativeP2P 提交，给普通版与双协议版写入同一版本号。四个双协议安装包通过测试后，随常规安装包一起发布。带有 `-rc.` 的版本标为预发布。
+- 公开发布时，手动运行 [SendShuttle App Release](../.github/workflows/release.yml)，填写版本号，勾选「同时构建 SendShuttle Native 桌面版」和「发布到 GitHub Releases」。流程使用固定的 NativeP2P 提交，给普通版与 Native 版写入同一版本号。四个 Native 安装包通过测试后，随常规安装包一起发布。带有 `-rc.` 的版本标为预发布。
 - 在干净的 SendShuttle 提交上运行 `python scripts/package-native-preview.py --pair "$SDK_ZIP" "$INSTALLER" --output release/preview` 可收集同一版本的两仓源码、SDK、安装包和校验清单。SDK 旁需有 `native-p2p-source.zip`。多平台时重复传入 `--pair`，使用新的输出目录。
 
 ## 测试与排查
@@ -97,7 +112,8 @@ node --import tsx --test scripts/rtc.test.mjs
 npm run smoke -- --bundled
 node scripts/web-e2e.mjs
 node scripts/native-webrtc-e2e.mjs
-node scripts/native-desktop-e2e.mjs --large --turn
+export SENDSHUTTLE_TEST_MESH="$(find "$PWD/apps/desktop/src-tauri/binaries" -name 'sendshuttle-mesh-*' -type f -print -quit)"
+node scripts/native-desktop-e2e.mjs --large --turn --mesh
 node scripts/native-desktop-e2e.mjs --worker --large
 ```
 
@@ -168,8 +184,15 @@ bash scripts/native-network-check.sh
 
 早期测试中，将原生两组的输入改成 HTML 文件，触发分块 IPC 暂存，中位耗时分别为 12.137 s 和 11.032 s。随后在同台机器上用 32 MiB 文件各做一次前后对照，流式暂存使原生 WebRTC 从 10.241 s 降到 1.907 s，QUIC 从 10.782 s 降到 1.897 s。两次都核对了本机单次请求和接收内容。上述结果只反映这台机器和本地链路，不能推断公网速度或打洞成功率。
 
+## 组网组件与许可
+
+- [Go 模块与依赖版本](../apps/desktop/mesh/go.mod)和 [校验值](../apps/desktop/mesh/go.sum)随源码发布。使用 [EasyTier Go SDK](https://github.com/EasyTier/EasyTier/tree/2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c/easytier-go) 的未修改内嵌核心，核心源码对应[该 SDK 记录的提交](https://github.com/EasyTier/EasyTier/tree/469614084533781d4352668042a31594718f604a)。Tailscale 使用 [tsnet](https://tailscale.com/docs/features/tsnet)。安装包的 `native-notices/Mesh.txt` 包含程序与依赖的许可。
+- 在 `apps/desktop/mesh` 执行 `go test ./...` 即可通过回环网络和本地测试控制服务验证两种通道，无需登录个人账号。修改或替换依赖后，用 `CGO_ENABLED=0 go build -trimpath -o sendshuttle-mesh .` 重建独立程序，Windows 文件名添加 `.exe`。可将其放到桌面端主程序旁重新打包，macOS 需重新签名。仅构建普通版无需 Go。
+- `node scripts/native-desktop-e2e.mjs --mesh-only` 单独验证组网配对拒绝、取消、混合房间和自动换路。可附加 `--worker` 验证本地 Worker，附加 `--large` 发送 96 MiB 并验证暂停恢复。真实跨网表现仍与防火墙、NAT 和可用专网有关。
+
 ## 实现入口
 
+- [应用内组网](../apps/desktop/mesh)、[线路选择](../apps/web/src/lib/mesh.ts)、[桌面授权](../apps/desktop/src-tauri/src/native_bridge/mesh.rs)
 - [逐成员选路和发送](../apps/web/src/lib/useSendShuttle.ts)、[连接协商](../apps/web/src/lib/nativeTransport.ts)、[收件人进度](../apps/web/src/lib/delivery.ts)
 - [Tauri 主进程文件桥](../apps/desktop/src-tauri/src/native_bridge.rs)、[Rust 传输模块](../apps/desktop/native-transport/src/lib.rs)
 - [Node 房间](../apps/server/src/rooms.ts)、[Worker 房间](../apps/worker/src/index.ts)、[共享协议](../packages/shared/src/index.ts)
