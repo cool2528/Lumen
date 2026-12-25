@@ -27,18 +27,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2022, platform: windows-x64, bundle: 'nsis/Lumen Native_*.exe' }
-          - { os: macos-15, platform: macos-arm64, bundle: 'dmg/Lumen Native_*.dmg' }
-          - { os: macos-15-intel, platform: macos-x64, bundle: 'dmg/Lumen Native_*.dmg' }
-          - { os: ubuntu-24.04, platform: linux-x64, bundle: 'deb/Lumen Native_*.deb' }
+          - { os: windows-2022, platform: windows-x64, bundle: 'nsis/SendShuttle Native_*.exe' }
+          - { os: macos-15, platform: macos-arm64, bundle: 'dmg/SendShuttle Native_*.dmg' }
+          - { os: macos-15-intel, platform: macos-x64, bundle: 'dmg/SendShuttle Native_*.dmg' }
+          - { os: ubuntu-24.04, platform: linux-x64, bundle: 'deb/SendShuttle Native_*.deb' }
     defaults:
       run:
         shell: bash
-        working-directory: Lumen
+        working-directory: SendShuttle
     steps:
       - uses: actions/checkout@v4
         with:
-          path: Lumen
+          path: SendShuttle
           persist-credentials: false
       - name: 校验原生源码版本
         env:
@@ -54,7 +54,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: Lumen/package-lock.json
+          cache-dependency-path: SendShuttle/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -115,21 +115,21 @@ jobs:
           ext=""
           case "$RUNNER_OS" in
             Windows)
-              7z x "$bundle/nsis/Lumen Native_"*.exe "-o$(cygpath -w "$dest")"
+              7z x "$bundle/nsis/SendShuttle Native_"*.exe "-o$(cygpath -w "$dest")"
               bin="$dest"
               resources="$dest"
               ext=".exe"
               ;;
             Linux)
-              bash scripts/package-linux-deb.sh "$bundle/deb/Lumen Native_"*.deb "$bundle/deb"
-              dpkg-deb -x "$bundle/deb/Lumen Native_"*.deb "$dest"
+              bash scripts/package-linux-deb.sh "$bundle/deb/SendShuttle Native_"*.deb "$bundle/deb"
+              dpkg-deb -x "$bundle/deb/SendShuttle Native_"*.deb "$dest"
               bin="$dest/usr/bin"
-              resources="$dest/usr/lib/Lumen Native"
+              resources="$dest/usr/lib/SendShuttle Native"
               ;;
             macOS)
-              hdiutil attach -readonly -nobrowse -mountpoint "$dest" "$bundle/dmg/Lumen Native_"*.dmg
+              hdiutil attach -readonly -nobrowse -mountpoint "$dest" "$bundle/dmg/SendShuttle Native_"*.dmg
               trap 'hdiutil detach "$dest"' EXIT
-              app="$dest/Lumen Native.app"
+              app="$dest/SendShuttle Native.app"
               codesign --verify --deep --strict "$app"
               bin="$app/Contents/MacOS"
               resources="$app/Contents/Resources"
@@ -147,7 +147,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $installer = Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis/Lumen Native_*.exe'
+          $installer = Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis/SendShuttle Native_*.exe'
           $dest = Join-Path $env:RUNNER_TEMP "lumen-native-$env:GITHUB_RUN_ID"
           if (Test-Path -LiteralPath $dest) { throw "Install directory already exists" }
           $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /NS /D=$dest" -WindowStyle Hidden -Wait -PassThru
@@ -162,7 +162,7 @@ jobs:
       - name: 在 Linux 临时运行器试装并卸载
         if: runner.os == 'Linux'
         run: |
-          sudo dpkg -i apps/desktop/src-tauri/target/release/bundle/deb/Lumen\ Native_*.deb
+          sudo dpkg -i apps/desktop/src-tauri/target/release/bundle/deb/SendShuttle\ Native_*.deb
           test -x /usr/bin/lumen-native
           /usr/bin/lumen-native-peer --version
           /usr/bin/lumen-native-node --version
@@ -190,7 +190,7 @@ jobs:
           test -f "$installer"
           if [[ -n "$APP_VERSION" ]]; then
             name=$(basename "$installer")
-            [[ "$name" == "Lumen Native_${APP_VERSION}_"* ]]
+            [[ "$name" == "SendShuttle Native_${APP_VERSION}_"* ]]
             mkdir -p release/preview
             cp "$installer" "release/preview/${name/ /-}"
           else
@@ -199,7 +199,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: lumen-native-${{ matrix.platform }}
-          path: Lumen/release/preview/
+          name: sendshuttle-native-${{ matrix.platform }}
+          path: SendShuttle/release/preview/
           if-no-files-found: error
           retention-days: 7

@@ -1,4 +1,4 @@
-name: Lumen App Release
+name: SendShuttle App Release
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ on:
         default: true
         type: boolean
       include_native:
-        description: '同时构建 Lumen Native 双协议桌面版'
+        description: '同时构建 SendShuttle Native 双协议桌面版'
         default: false
         type: boolean
   push:
@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-lumen
+  group: release-sendshuttle
   cancel-in-progress: false
 
 jobs:
@@ -134,7 +134,7 @@ jobs:
           volume="$(mktemp -d)"
           hdiutil attach -readonly -nobrowse -mountpoint "$volume" apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
           trap 'hdiutil detach "$volume"' EXIT
-          app="$volume/Lumen 流明.app"
+          app="$volume/SendShuttle.app"
           codesign --verify --deep --strict "$app"
           cmp apps/server/dist/index.mjs "$app/Contents/Resources/server/server.mjs"
           "$app/Contents/MacOS/node" scripts/smoke.mjs --bundled
@@ -143,19 +143,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          find apps/desktop/src-tauri/target/release/bundle -type f -name 'Lumen*' \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' \) -exec cp {} release/ \;
+          find apps/desktop/src-tauri/target/release/bundle -type f -name 'SendShuttle*' \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' \) -exec cp {} release/ \;
           ls -lh release/
       - name: 整理 Linux 普通版 deb，试装并卸载
         if: matrix.platform == 'linux'
         run: |
-          bash scripts/package-linux-deb.sh apps/desktop/src-tauri/target/release/bundle/deb/Lumen*.deb release
-          sudo dpkg -i release/lumen-desktop_*.deb
+          bash scripts/package-linux-deb.sh apps/desktop/src-tauri/target/release/bundle/deb/SendShuttle*.deb release
+          sudo dpkg -i release/SendShuttle_*.deb
           test -x /usr/bin/lumen-desktop
           bin=/usr/lib/lumen-desktop/bin
           "$bin/node" --version
           "$bin/p2p-peer" --version
-          cmp apps/server/dist/index.mjs "/usr/lib/lumen-desktop/lib/Lumen 流明/server/server.mjs"
-          cmp apps/web/dist/index.html "/usr/lib/lumen-desktop/lib/Lumen 流明/web/index.html"
+          cmp apps/server/dist/index.mjs "/usr/lib/lumen-desktop/lib/SendShuttle/server/server.mjs"
+          cmp apps/web/dist/index.html "/usr/lib/lumen-desktop/lib/SendShuttle/web/index.html"
           "$bin/node" scripts/smoke.mjs --bundled
           xvfb-run -a dbus-run-session -- bash scripts/smoke-linux-desktop.sh lumen-desktop
           sudo dpkg --purge lumen-desktop
@@ -170,7 +170,7 @@ jobs:
         if: needs.prepare.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: lumen-${{ matrix.platform }}
+          name: sendshuttle-${{ matrix.platform }}
           path: ${{ matrix.files }}
           if-no-files-found: error
           retention-days: 1
@@ -217,18 +217,18 @@ jobs:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           mkdir -p release
-          cp apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk "release/Lumen-${APP_VERSION}-android-debug.apk"
+          cp apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk "release/SendShuttle-${APP_VERSION}-android-debug.apk"
       - name: 上传构建产物
         if: needs.prepare.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: lumen-android
+          name: sendshuttle-android
           path: release/*.apk
           if-no-files-found: error
           retention-days: 1
 
   native:
-    name: Lumen Native
+    name: SendShuttle Native
     if: inputs.include_native
     needs: prepare
     uses: ./.github/workflows/native-transport.yml
@@ -250,20 +250,30 @@ jobs:
       - name: 下载全部安装包
         uses: actions/download-artifact@v4
         with:
-          pattern: lumen-*
+          pattern: sendshuttle-*
           path: release
           merge-multiple: true
-      - name: 核对双协议桌面安装包
-        if: inputs.include_native
+      - name: 核对安装包名称和版本，生成 SHA-256 校验清单
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
+          INCLUDE_NATIVE: ${{ inputs.include_native }}
+        working-directory: release
         run: |
-          for suffix in x64-setup.exe aarch64.dmg x64.dmg amd64.deb; do
-            test -s "release/Lumen-Native_${APP_VERSION}_$suffix"
-          done
+          set -euo pipefail
+          installers=("SendShuttle-${APP_VERSION}-android-debug.apk"
+                      "SendShuttle_${APP_VERSION}_"{x64-setup.exe,aarch64.dmg,amd64.AppImage,amd64.deb})
+          if [[ "$INCLUDE_NATIVE" == true ]]; then
+            installers+=("SendShuttle-Native_${APP_VERSION}_"{x64-setup.exe,aarch64.dmg,x64.dmg,amd64.deb})
+          fi
+          files=(*)
+          test "${#files[@]}" = "${#installers[@]}"
+          for name in "${installers[@]}"; do test -s "$name"; done
+          sha256sum "${installers[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
       - name: 发布安装包
         uses: softprops/action-gh-release@v3
         with:
+          name: SendShuttle 传梭 ${{ needs.prepare.outputs.tag }}
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
@@ -275,9 +285,12 @@ jobs:
             release/*.AppImage
             release/*.deb
             release/*.apk
+            release/SHA256SUMS.txt
           body: |
-            ${{ inputs.include_native && '电脑之间使用 QUIC、与浏览器使用 WebRTC，请下载 Lumen-Native 开头的安装包。Mac 的 Apple 芯片选 aarch64，Intel 选 x64。' || '' }}
+            ${{ inputs.include_native && '电脑之间使用 QUIC、与浏览器使用 WebRTC，请下载 SendShuttle-Native 开头的安装包。Mac 的 Apple 芯片选 aarch64，Intel 选 x64。' || '' }}
 
             Windows 和 Linux 安装包未签名。macOS 安装包仅使用临时签名，未经 Apple 公证。
 
             Android APK 使用临时调试签名，仅供手动安装测试。不同构建的签名可能不同，升级时可能需要先卸载旧版。
+
+            安装包校验值见 `SHA256SUMS.txt`。[本版本源码](${{ github.server_url }}/${{ github.repository }}/tree/${{ github.sha }}) · [AGPL-3.0-only](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/LICENSE)

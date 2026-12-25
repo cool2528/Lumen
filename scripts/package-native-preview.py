@@ -1,4 +1,4 @@
-"""Collect checked local SDKs and Lumen Native installers without publishing anything."""
+"""Collect checked local SDKs and SendShuttle Native installers without publishing anything."""
 import argparse
 import hashlib
 import json
@@ -33,7 +33,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if git("status", "--porcelain"):
-        raise SystemExit("Commit the Lumen tree before collecting a preview")
+        raise SystemExit("Commit the SendShuttle tree before collecting a preview")
     commit = git("rev-parse", "HEAD")
     source = args.pair[0][0].with_name("native-p2p-source.zip")
     native = delivery(source)["git_revision"]
@@ -45,8 +45,8 @@ def main():
         extension = {"windows": ".exe", "linux": ".deb", "macos": ".dmg"}[target.split("-")[0]]
         if info["git_revision"] != native or target in pairs:
             raise SystemExit(f"Mismatched SDK revision or duplicate platform: {target}")
-        if not (installer.is_file() and installer.suffix == extension and installer.name.startswith("Lumen Native_")):
-            raise SystemExit(f"Expected a Lumen Native {extension} installer for {target}")
+        if not (installer.is_file() and installer.suffix == extension and installer.name.startswith("SendShuttle Native_")):
+            raise SystemExit(f"Expected a SendShuttle Native {extension} installer for {target}")
         pairs[target] = {"sdk": sdk.name, "version": info["sdk"]["version"], "installer": installer.name}
         files.extend([sdk, installer])
     if len({p.name for p in files}) != len(files):
@@ -58,9 +58,9 @@ def main():
         shutil.copyfile(path, out / path.name)
         if sha256(path) != sha256(out / path.name):
             raise SystemExit(f"Copy verification failed: {path}")
-    git("archive", "--format=zip", "--prefix=Lumen/", "-o", str(out / "Lumen-source.zip"), commit)
+    git("archive", "--format=zip", "--prefix=SendShuttle/", "-o", str(out / "SendShuttle-source.zip"), commit)
     shutil.copyfile(ROOT / "docs/native-preview.md", out / "README.md")
-    info = {"channel": "local-preview", "lumen": commit, "nativeP2P": native, "platforms": pairs}
+    info = {"channel": "local-preview", "sendshuttle": commit, "nativeP2P": native, "platforms": pairs}
     (out / "BUILDINFO.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     checksums = "".join(f"{sha256(p)}  {p.name}\n" for p in sorted(out.iterdir()))
     (out / "SHA256SUMS.txt").write_text(checksums, encoding="utf-8", newline="\n")

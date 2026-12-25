@@ -1,4 +1,4 @@
-name: Lumen Deploy
+name: SendShuttle Deploy
 
 on:
   workflow_dispatch:

@@ -26,15 +26,17 @@ if [[ "$version" == *-* ]]; then deb_version+="~${version#*-}"; fi
 sed -i "s/^Version: .*/Version: $deb_version/" "$control"
 
 if [[ -x "$root/usr/bin/lumen-native" ]]; then
-  filename="Lumen Native_${version}_${arch}.deb"
+  # 新名称仅改变展示与下载文件名，沿用原包名以支持原地升级。
+  sed -i 's/^Package: .*/Package: lumen-native/' "$control"
+  filename="SendShuttle Native_${version}_${arch}.deb"
 else
   test -x "$root/usr/bin/lumen-desktop"
-  filename="lumen-desktop_${version}_${arch}.deb"
+  filename="SendShuttle_${version}_${arch}.deb"
   sed -i 's/^Package: .*/Package: lumen-desktop/' "$control"
   # 保留 Tauri 的 bin/ 与 lib/ 相对位置，避免覆盖系统的 /usr/bin/node。
   mkdir -p "$root/usr/lib/lumen-desktop/lib"
   mv "$root/usr/bin" "$root/usr/lib/lumen-desktop/bin"
-  mv "$root/usr/lib/Lumen 流明" "$root/usr/lib/lumen-desktop/lib/"
+  mv "$root/usr/lib/SendShuttle" "$root/usr/lib/lumen-desktop/lib/"
   mkdir "$root/usr/bin"
   ln -s ../lib/lumen-desktop/bin/lumen-desktop "$root/usr/bin/lumen-desktop"
 fi

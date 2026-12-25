@@ -1,4 +1,4 @@
-name: Lumen CI
+name: SendShuttle CI
 
 on:
   push:

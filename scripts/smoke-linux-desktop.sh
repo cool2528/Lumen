@@ -2,8 +2,8 @@
 # 在 CI 的虚拟显示器上从空目录启动已安装程序，验证 Tauri 能找到包内资源。
 set -euo pipefail
 case "$1" in
-  lumen-desktop) app_id=com.lumen.desktop; name='Lumen 流明'; node=/usr/lib/lumen-desktop/bin/node ;;
-  lumen-native) app_id=com.lumen.desktop.native; name='Lumen Native'; node=/usr/bin/lumen-native-node ;;
+  lumen-desktop) app_id=com.lumen.desktop; name='SendShuttle'; node=/usr/lib/lumen-desktop/bin/node ;;
+  lumen-native) app_id=com.lumen.desktop.native; name='SendShuttle Native'; node=/usr/bin/lumen-native-node ;;
   *) exit 2 ;;
 esac
 launcher="/usr/share/applications/$name.desktop"
