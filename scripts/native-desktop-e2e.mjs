@@ -23,6 +23,9 @@ const room = 'P2P123';
 const large = process.argv.includes('--large');
 const testTurn = process.argv.includes('--turn');
 const turnOnly = process.argv.includes('--turn-only');
+const meshOnly = process.argv.includes('--mesh-only');
+const testMesh = meshOnly || process.argv.includes('--mesh');
+if (testMesh) assert.ok(process.env.SENDSHUTTLE_TEST_MESH, '测试组网需要 SENDSHUTTLE_TEST_MESH 指向当前构建的程序');
 
 async function digest(file) {
   const hash = createHash('sha256');
@@ -133,6 +136,7 @@ async function join(browser, url, id, sources, options = {}) {
     const send = WebSocket.prototype.send;
     window.announced = [];
     window.wire = [];
+    window.meshOffers = [];
     window.liveFrames = 0;
     window.turnScopes = [];
     WebSocket.prototype.send = function (data) {
@@ -146,6 +150,10 @@ async function join(browser, url, id, sources, options = {}) {
         }
         if (msg.t === 'chat' && msg.file) window.announced.push(msg.file);
         if (msg.t === 'signal') window.wire.push(msg.data.kind);
+        if (msg.t === 'signal' && msg.data.kind === 'native-file' && msg.data.v === 2) {
+          if (msg.data.op === 'open') window.meshOffers.push(msg.data.engine);
+          if (/networkSecret|tailscaled\.state|authKey|privateKey|login\.tailscale\.com/.test(data)) window.leakedMesh = true;
+        }
         if (options.dropDirect && msg.t === 'signal' && msg.data.kind === 'ice') return;
         if (msg.t === 'signal' && msg.data.kind === 'turn' && /"credential"|"username"|"urls"/.test(data)) window.leakedTurn = true;
         if (msg.t === 'signal' && msg.data.kind === 'turn' && msg.data.data?.kind === 'ice') {
@@ -627,10 +635,62 @@ async function checkPreparation() {
   console.log('✓ QUIC 取消后的迟到首包和完成回调只清理临时文件，不加入待保存列表');
 }
 
+async function checkMesh() {
+  const options = { room: 'MESH23', meshAvailable: true, nativeMesh: 'auto' };
+  const a = await join(browser, url, 'aaengine01', sources, { ...options, nativeMesh: 'easytier' });
+  const b = await join(browser, url, 'zzengine02', [], options);
+  const c = await join(browser, url, 'meshweb03', null, options);
+  pages.push(a.page,b.page,c.page);
+  await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
+  await choose(a.page);
+  await pair(a.page,b.page,false);
+  await fileCard(a.page,'reject.bin','failed');
+  assert.deepEqual(await a.page.evaluate(() => window.meshOffers), ['easytier']);
+  assert.deepEqual(await a.page.evaluate(() => window.announced), []);
+  assert.equal(await c.page.locator('.filecard').count(),0);
+  console.log('✓ 拒绝组网配对后不切换协议，也不向其他收件人公开文件');
+  await choose(a.page);
+  await pair(a.page,b.page,true);
+  if (large) {
+    await fileCard(b.page,'双协议.bin','active');
+    await pauseResume(a.page,[b.page,c.page],'双协议.bin');
+  }
+  await Promise.all([a.page,b.page,c.page].map(p=>fileCard(p,'双协议.bin','done',100000)));
+  const [first] = await a.page.evaluate(() => window.announced);
+  assert.equal(first.mode,'p2p');
+  assert.deepEqual(a.host.sent.map(e=>e.engine).sort(),['easytier','rtc']);
+  await verifyNative(b.host,sources[1],first.id,'easytier');
+  await verifyBrowser(c.page,sources[1]);
+  console.log('✓ 同一个文件分别经 EasyTier 与浏览器 WebRTC 传递，两端内容校验一致');
+  a.host.pauseOnSend = true;
+  await choose(a.page);
+  const card = await fileCard(b.page,'retry.bin','active');
+  await card.getByRole('progressbar', { name: '对方已暂停' }).waitFor();
+  await a.page.getByRole('button', { name:'取消传输 retry.bin' }).click();
+  await b.page.locator('.filecard.failed').filter({hasText:'retry.bin'}).filter({hasText:'已取消'}).waitFor({timeout:4000});
+  assert.equal(b.host.received.length,1);
+  console.log('✓ 已配对通道复用，发送方暂停中取消也会关闭接收卡片');
+  // An unreachable original RTC path must activate a mutually supported
+  // backup without asking either user to choose a protocol.
+  const automatic = { ...options, room: 'MESH24', nativeQuic: false, dropDirect: true };
+  const receiver = await join(browser, url, 'aameshauto', [], automatic);
+  const sender = await join(browser, url, 'zzmeshauto', [sources[2]], automatic);
+  pages.push(sender.page, receiver.page);
+  await sender.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('2 人'));
+  await choose(sender.page);
+  await pair(sender.page,receiver.page,true);
+  await fileCard(receiver.page,'retry.bin');
+  await fileCard(sender.page,'retry.bin');
+  await verifyNative(receiver.host,sources[2],sender.host.sent[0].id,'easytier');
+  for (const p of [a,b,receiver,sender]) assert.ok(!await p.page.evaluate(()=>window.leakedMesh));
+  console.log('✓ 两端自动选择，原生 WebRTC 不可达时反向发起 EasyTier，未上传文件或网络密钥');
+}
+
 try {
   if (harness) await checkRoomProtocol(url);
-  if (!turnOnly) await checkDirect();
-  if (large && !turnOnly) await checkPreparation();
+  if (!turnOnly && !meshOnly) await checkDirect();
+  if (large && !turnOnly && !meshOnly) await checkPreparation();
+  if (testMesh) await checkMesh();
   if (testTurn || turnOnly) await checkTurn(browser, url);
   for (const page of pages) {
     assert.equal(await page.evaluate(() => window.liveFrames),0);
