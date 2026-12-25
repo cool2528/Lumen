@@ -18,6 +18,7 @@ export function useConnectionSettings() {
   const [autoMapPorts, setAutoMapPorts] = useState(DESKTOP_CONNECTION?.autoMapPorts ?? true);
   const [autoSave, setAutoSave] = useState(DESKTOP_CONNECTION?.autoSave ?? false);
   const [nativeRtc, setNativeRtc] = useState(DESKTOP_CONNECTION?.nativeRtc ?? false);
+  const [nativeMesh, setNativeMesh] = useState(DESKTOP_CONNECTION?.nativeMesh ?? 'auto');
   const [nativeQuic, setNativeQuic] = useState(DESKTOP_CONNECTION?.nativeQuic ?? false);
   const [downloadDir, setDownloadDir] = useState(DESKTOP_CONNECTION?.downloadDir || '');
 
@@ -54,20 +55,21 @@ export function useConnectionSettings() {
     setAutoSave(saved?.autoSave ?? false);
     setNativeRtc(saved?.nativeRtc ?? false);
     setNativeQuic(saved?.nativeQuic ?? false);
+    setNativeMesh(saved?.nativeMesh ?? 'auto');
     setDownloadDir(saved?.downloadDir || '');
   };
 
   const apply = async () => {
     if (IS_DESKTOP_APP) {
       await setDesktopConnection({ mode: connectionMode, cloudUrl: serverUrl, proxyMode, proxyUrl,
-        forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic });
+        forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic, nativeMesh });
     } else if (IS_NATIVE_APP) {
       setServerOrigin(serverUrl);
     }
   };
 
   const restoreAutomatic = async () => {
-    await setDesktopConnection({ ...DESKTOP_CONNECTION!, nativeRtc: true, nativeQuic: true });
+    await setDesktopConnection({ ...DESKTOP_CONNECTION!, nativeRtc: true, nativeQuic: true, nativeMesh: 'auto' });
     resetEdits();
   };
 
@@ -82,6 +84,7 @@ export function useConnectionSettings() {
     autoSave, setAutoSave,
     nativeRtc, setNativeRtc,
     nativeQuic, setNativeQuic,
+    nativeMesh, setNativeMesh,
     downloadDir, setDownloadDir,
     apply, resetEdits, restoreAutomatic,
   };

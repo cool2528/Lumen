@@ -56,6 +56,7 @@ function installTauriShim(): void {
     receiveDiscard: (token: string, keepPart?: boolean) => call('receive_discard', { token, keepPart }),
     receiveSave: (id: string, token: string, name: string, mode?: 'quick' | 'as') => call('receive_save', { id, token, name, mode }),
     transport: connection?.nativeTransport ? {
+      tailnet: (action: 'login' | 'logout' | 'cancel') => call('native_tailnet', { action }),
       room: (enabled: boolean) => call('native_room', { enabled }),
       devices: (forget?: string) => call('native_devices', { forget }),
       command: (action: unknown) => call('native_transport', { action }),
@@ -289,9 +290,17 @@ function normalizeProxyOrigin(value: string): string {
 
 type DesktopSettings = Parameters<NonNullable<Window['lumenDesktop']>['setConnection']>[0];
 
+export async function manageTailnet(action: 'login' | 'cancel' | 'logout') {
+  const change = window.lumenDesktop?.transport?.tailnet;
+  if (!change) throw new Error('当前版本不支持应用内授权');
+  const status = await change(action);
+  if (DESKTOP_CONNECTION) DESKTOP_CONNECTION.tailscaleAuthorized = status.authorized;
+  return status;
+}
+
 export async function setDesktopConnection(settings: DesktopSettings): Promise<void> {
   if (!window.lumenDesktop) throw new Error('桌面连接服务不可用');
-  const { mode, cloudUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic } = settings;
+  const { mode, cloudUrl, proxyMode, proxyUrl, forwardedPorts, autoMapPorts, autoSave, downloadDir, nativeRtc, nativeQuic, nativeMesh } = settings;
   const info = await window.lumenDesktop.setConnection({
     mode,
     cloudUrl: mode === 'cloud' ? normalizeServerOrigin(cloudUrl) : cloudUrl,
@@ -303,6 +312,7 @@ export async function setDesktopConnection(settings: DesktopSettings): Promise<v
     downloadDir: downloadDir?.trim(),
     nativeRtc,
     nativeQuic,
+    nativeMesh,
   }).catch((error: unknown) => {
     // Electron 拒绝值是 Error 对象，Tauri 是字符串——两种都归一成可读消息
     const message = typeof error === 'string'

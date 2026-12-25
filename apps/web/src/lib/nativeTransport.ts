@@ -4,10 +4,13 @@ import type { TransferPhase } from './delivery';
 import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 import { nativeToken, type FileToken, type SendFile } from './fileSource';
 import { nativeCandidate, rtcPorts } from './rtcPorts';
+import { isMesh, meshPlan, meshSupport, type MeshEngine, type MeshSupport } from './mesh';
 import type { IncomingMeta, LinkDetailInfo, RtcHooks, RtcSignal, SignalData } from './rtc';
 import type { nativeTurnServer } from './turn';
 
-type Engine = 'rtc' | 'quic';
+type Paired = 'quic' | MeshEngine;
+type Engine = 'rtc' | Paired;
+type MeshData = { kind: 'mesh'; hello: Record<string, unknown> };
 type TurnServer = NonNullable<ReturnType<typeof nativeTurnServer>>;
 type Turn = { fileId: string; session: string; sender: boolean };
 type IceStats = {
@@ -19,15 +22,16 @@ type IceStats = {
 };
 type QuicData = { kind: 'key'; key: number[] } | { kind: 'frame'; frame: number[] };
 export type PendingState = 'queued' | 'preparing' | 'paused' | 'cancelled' | 'failed';
-export type NativeSignal = {
-  kind: 'native-file'; v: 1; session: string;
+type LinkSignal = {
+  kind: 'native-file'; v: 1 | 2; session: string; engine?: MeshEngine;
   op: 'request' | 'open' | 'signal' | 'reject' | 'close' | 'pending';
-  data?: QuicData;
+  data?: QuicData | MeshData;
   fileId?: string;
   state?: PendingState;
 };
+export type NativeSignal = LinkSignal | ({ kind: 'native-file'; v: 2; op: 'routes' } & MeshSupport);
 export type TrustedDevice = { name: string; fingerprint: string };
-export type PairRequest = { peer: string; session: string; sas: string; fingerprint?: string; trustedName?: string };
+export type PairRequest = { peer: string; session: string; sas: string; fingerprint?: string; trustedName?: string; engine?: Paired };
 type NativeEvent = { session: string } & (
   | IceStats
   | { kind: 'quic-stats'; rttMs: number; bytesSent: number; bytesReceived: number }
@@ -35,8 +39,8 @@ type NativeEvent = { session: string } & (
   | { kind: 'window'; id: string; bytes: number }
   | { kind: 'pause'; id: string; paused: boolean }
   | { kind: 'state'; state: 'open'; elapsedMs: number }
-  | { kind: 'signal'; data: RtcSignal | QuicData }
-  | { kind: 'pair'; sas: string; fingerprint: string; trustedName?: string }
+  | { kind: 'signal'; data: RtcSignal | QuicData | MeshData }
+  | { kind: 'pair'; sas: string; fingerprint?: string; trustedName?: string }
   | { kind: 'error'; reason: string }
   | { kind: 'incoming'; meta: IncomingMeta; offset: number }
   | ({ kind: 'phase'; direction: 'in' | 'out'; id: string } & TransferPhase)
@@ -47,6 +51,7 @@ type NativeEvent = { session: string } & (
 );
 export interface NativeBridge {
   room(enabled: boolean): Promise<void>;
+  tailnet?(action: 'login' | 'logout' | 'cancel'): Promise<{ authorized: boolean; warning?: string }>;
   devices?(forget?: string): Promise<TrustedDevice[]>;
   command(action: Record<string, unknown>): Promise<void>;
   listen(callback: (event: NativeEvent) => void): Promise<() => void>;
@@ -63,7 +68,7 @@ type Hooks = RtcHooks & {
   onPair: (pair: PairRequest) => void;
   onNativeStart: (peer: string, meta: IncomingMeta, offset: number, mode: 'p2p' | 'turn', route: Engine | 'native-turn') => void;
 };
-type Result = 'open' | 'unavailable' | 'denied';
+type Result = 'open' | 'unavailable' | 'denied' | 'ice-failed';
 type Task = {
   id: string; attempt: string; file: SendFile;
   paused?: boolean; started?: boolean;
@@ -90,6 +95,7 @@ class Link {
   retrying = false;
   started = false;
   authenticating = false;
+  confirmed = false;
   open = false;
   current?: Task;
 
@@ -142,8 +148,14 @@ export function desktopEngineEnabled(): boolean {
 export class NativeTransport {
   readonly rtc = !!DESKTOP_CONNECTION?.nativeRtc;
   readonly quic = !!DESKTOP_CONNECTION?.nativeQuic;
+  private readonly mesh = meshSupport(DESKTOP_CONNECTION, ROOM_MODE === 'cloud');
+  private readonly remote = new Map<string, MeshSupport>();
+  private readonly announced = new Set<string>();
   private readonly bridge = window.lumenDesktop!.transport!;
-  private readonly links = { rtc: new Map<string, Link>(), quic: new Map<string, Link>() };
+  private readonly links = {
+    rtc: new Map<string, Link>(), quic: new Map<string, Link>(),
+    easytier: new Map<string, Link>(), tailscale: new Map<string, Link>(),
+  };
   private readonly turns = new Map<string, Link>();
   private readonly sessions = new Map<string, Link>();
   private readonly scopes = new Map<string, string>();
@@ -162,11 +174,30 @@ export class NativeTransport {
   setMyId(id: string): void {
     if (id === this.self) return;
     for (const link of [...this.sessions.values()]) this.close(link, 'identity-change');
+    this.remote.clear();
+    this.announced.clear();
     this.self = id;
   }
 
   isOpen(peer: string, engine: Engine): boolean {
     return !!this.links[engine].get(peer)?.open;
+  }
+
+  // v1 clients already ignore unknown versions of native-file. This works
+  // through existing room servers without changing their join schema.
+  announce(peer: string): void {
+    if (!this.mesh || this.announced.has(peer)) return;
+    if (this.hooks.sendSignal(peer, { kind: 'native-file', v: 2, op: 'routes', ...this.mesh })) {
+      this.announced.add(peer);
+    }
+  }
+
+  plan(peer: string) {
+    return meshPlan(this.self, peer, this.mesh, this.remote.get(peer));
+  }
+
+  paired(peer: string): Paired | undefined {
+    return (['quic', 'easytier', 'tailscale'] as const).find(engine => this.isOpen(peer, engine));
   }
 
   private create(peer: string, engine: Engine, id = randomId(16)): Link {
@@ -175,6 +206,7 @@ export class NativeTransport {
     this.sessions.set(id, link);
     if (!this.scopes.has(peer)) this.scopes.set(peer, randomId(16));
     if (engine === 'rtc') this.hooks.onLinkState(peer, 'connecting');
+    else if (isMesh(engine)) link.timer = window.setTimeout(() => this.close(link, 'mesh-timeout', true), 20_000);
     else link.timer = window.setTimeout(() => {
       if (link.open || link.authenticating) return;
       if (this.isOpen(peer, 'rtc')) this.close(link, 'pre-key-timeout', true);
@@ -217,16 +249,19 @@ export class NativeTransport {
     if (!this.hooks.sendSignal(link.peer, signal)) this.close(link, 'signaling');
   }
 
-  private nativeSignal(link: Link, op: NativeSignal['op'], data?: QuicData): void {
-    const ok = this.hooks.sendSignal(link.peer, { kind: 'native-file', v: 1, session: link.session, op, data });
+  private nativeSignal(link: Link, op: LinkSignal['op'], data?: QuicData | MeshData): void {
+    const engine = isMesh(link.engine) ? link.engine : undefined;
+    const ok = this.hooks.sendSignal(link.peer, { kind: 'native-file', v: engine ? 2 : 1, engine, session: link.session, op, data });
     if (!ok && op !== 'close' && op !== 'reject') this.close(link, 'signaling');
   }
 
   // Advisory only. The authenticated data channel takes over on the first
   // offer. A room notification can never accept a file or mark it delivered.
   private waitingState(link: Link, fileId: string, state: PendingState): void {
-    if (link.engine === 'quic') this.hooks.sendSignal(link.peer,
-      { kind: 'native-file', v: 1, session: link.session, op: 'pending', fileId, state });
+    if (link.engine === 'rtc') return;
+    const engine = isMesh(link.engine) ? link.engine : undefined;
+    this.hooks.sendSignal(link.peer,
+      { kind: 'native-file', v: engine ? 2 : 1, engine, session: link.session, op: 'pending', fileId, state });
   }
 
   private event(event: NativeEvent): void {
@@ -235,7 +270,7 @@ export class NativeTransport {
     const { peer, engine } = link;
     switch (event.kind) {
       case 'signal': {
-        if (event.data.kind === 'key' || event.data.kind === 'frame') {
+        if (event.data.kind === 'key' || event.data.kind === 'frame' || event.data.kind === 'mesh') {
           this.nativeSignal(link, 'signal', event.data);
         } else {
           this.rtcOut(link, event.data);
@@ -276,14 +311,15 @@ export class NativeTransport {
             checks: event.checks, responses: event.responses, requests: event.requests,
             checkErrors: event.checkErrors, unreachable: event.unreachable, rttMs: event.rttMs });
         }
-        if (link.open && !link.turn && !this.isOpen(peer, 'quic')) this.detail(link);
+        if (link.open && !link.turn && !this.paired(peer)) this.detail(link);
         break;
       }
       case 'pair': {
         link.authenticating = true;
+        link.confirmed = !!event.trustedName;
         window.clearTimeout(link.timer);
         link.timer = window.setTimeout(() => this.close(link, 'timeout', true), 125_000);
-        const show = () => this.hooks.onPair({ peer, session: link.session, sas: event.sas,
+        const show = () => this.hooks.onPair({ peer, session: link.session, sas: event.sas, engine: engine === 'rtc' ? undefined : engine,
           fingerprint: event.fingerprint, trustedName: event.trustedName });
         // 如果只有本端记住了设备，仍需给对方查看本次安全码。
         if (event.trustedName) link.trustTimer = window.setTimeout(show, 900);
@@ -304,7 +340,8 @@ export class NativeTransport {
           this.hooks.onTurnState?.(link.turn.session, peer, true);
           link.timer = window.setTimeout(() => this.close(link, 'turn-idle'), 45_000);
         } else this.detail(link);
-        diagnostic('native.open', { peer, engine, elapsedMs: event.elapsedMs, route: link.turn ? 'turn' : 'direct' });
+        diagnostic('native.open', { peer, engine, elapsedMs: event.elapsedMs,
+          route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : 'direct' });
         break;
       case 'error':
         this.close(link, event.reason, true);
@@ -382,8 +419,9 @@ export class NativeTransport {
     } : {};
     this.hooks.onLinkState(link.peer, 'open');
     this.hooks.onLinkDetail?.(link.peer, {
-      engine: link.engine === 'rtc' ? 'native-rtc' : 'native-quic',
-      protocol: link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP', pairType: 'direct', ...ice,
+      engine: isMesh(link.engine) ? link.engine : link.engine === 'rtc' ? 'native-rtc' : 'native-quic',
+      protocol: isMesh(link.engine) ? 'TLS 1.3 / TCP' : link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP',
+      pairType: link.engine === 'tailscale' ? undefined : 'direct', ...ice,
     });
   }
 
@@ -432,16 +470,16 @@ export class NativeTransport {
     return result === 'open' && link.open;
   }
 
-  private offerQuic(link: Link): void {
+  private offerPaired(link: Link): void {
     this.nativeSignal(link, 'open');
     if (this.sessions.has(link.session)) this.start(link);
   }
 
-  async waitQuic(peer: string, fileId: string): Promise<Result> {
-    let link = this.links.quic.get(peer);
+  async waitPaired(peer: string, fileId: string, engine: Paired): Promise<Result> {
+    let link = this.links[engine].get(peer);
     if (!link) {
-      link = this.create(peer, 'quic');
-      if (this.self < peer) this.offerQuic(link);
+      link = this.create(peer, engine);
+      if (this.self < peer) this.offerPaired(link);
       else this.nativeSignal(link, 'request');
     }
     link.waiting.add(fileId);
@@ -450,16 +488,29 @@ export class NativeTransport {
     return result === 'open' && !link.open ? 'denied' : result;
   }
 
-  quicSignal(peer: string, signal: NativeSignal): void {
+  receive(peer: string, signal: NativeSignal): void {
+    if (signal.op === 'routes') {
+      if (!this.mesh || signal.v !== 2 || typeof signal.tailscale !== 'boolean') return;
+      this.remote.set(peer, { tailscale: signal.tailscale, prefer: isMesh(signal.prefer) ? signal.prefer : undefined });
+      this.announce(peer);
+      return;
+    }
     const { op, session, data } = signal;
-    if (!this.quic || signal.v !== 1 || typeof session !== 'string' || !/^[a-z0-9]{16}$/.test(session)) return;
-    let link = this.links.quic.get(peer);
+    if (typeof session !== 'string' || !/^[a-z0-9]{16}$/.test(session)) return;
+    const engine = signal.v === 1 ? 'quic' : signal.engine;
+    if (engine === 'quic') {
+      if (signal.v !== 1 || !this.quic) return;
+    } else {
+      if (signal.v !== 2 || !isMesh(engine) || !this.mesh || !this.remote.has(peer)) return;
+      if (engine === 'tailscale' && (!this.mesh.tailscale || !this.remote.get(peer)?.tailscale)) return;
+    }
+    let link = this.links[engine].get(peer);
     if (this.sessions.has(session) && this.sessions.get(session) !== link) return;
     if (op === 'request' && this.self < peer) {
-      if (!link) this.offerQuic(this.create(peer, 'quic', session));
+      if (!link) this.offerPaired(this.create(peer, engine, session));
     } else if (op === 'open' && peer < this.self) {
       if (link?.started) return;
-      if (!link) link = this.create(peer, 'quic', session);
+      if (!link) link = this.create(peer, engine, session);
       // Simultaneous sends converge on the lower peer ID's generation.
       if (link.session !== session) {
         this.sessions.delete(link.session);
@@ -480,6 +531,10 @@ export class NativeTransport {
         return;
       }
       if (op !== 'signal' || !link.started || !data) return;
+      if (isMesh(engine)) {
+        if (data.kind === 'mesh' && !link.authenticating && !link.open) this.command(link, { op: 'signal', data });
+        return;
+      }
       if (data.kind === 'key' && !link.authenticating) {
         link.authenticating = true;
         window.clearTimeout(link.timer);
@@ -493,8 +548,9 @@ export class NativeTransport {
 
   confirm(session: string, accept: boolean, remember?: string): void {
     const link = this.sessions.get(session);
-    if (!link || link.engine !== 'quic') return;
+    if (!link || link.engine === 'rtc' || !link.authenticating) return;
     if (!accept) return this.close(link, 'rejected', true);
+    link.confirmed = true;
     this.hooks.onPair({ peer: link.peer, session, sas: '' });
     this.command(link, { op: 'confirm', accept, remember });
   }
@@ -609,10 +665,11 @@ export class NativeTransport {
     return !!link && (link.pending.has(id) || link.incoming.has(id));
   }
 
-  /** 房间通知只处理 RTC，QUIC 仅由本机接收事件明确指定。 */
+  /** QUIC 的取消只接受已经认证的通道事件。 */
   cancelIncoming(peer: string, id: string, route?: Engine | 'native-turn'): void {
     const turn = this.turns.get(peer + '/' + id);
-    const link = route && route !== 'native-turn' ? this.links[route].get(peer) : turn ?? this.links.rtc.get(peer);
+    const link = route && route !== 'native-turn' ? this.links[route].get(peer)
+      : turn ?? [this.links.rtc, this.links.easytier, this.links.tailscale].map(m => m.get(peer)).find(l => l?.incoming.has(id));
     if (link?.incoming.has(id)) this.command(link, { op: 'cancel', id, discard: true });
     else if (link?.turn && !link.turn.sender) this.close(link, 'cancelled');
   }
@@ -623,7 +680,7 @@ export class NativeTransport {
         this.close(link, 'cancelled');
         continue;
       }
-      if (link.engine === 'quic' && link.waiting.delete(id) && !link.waiting.size && !link.open) {
+      if (link.engine !== 'rtc' && link.waiting.delete(id) && !link.waiting.size && !link.open) {
         this.close(link, 'cancelled', true);
         continue;
       }
@@ -656,30 +713,36 @@ export class NativeTransport {
     window.clearTimeout(link.timer);
     window.clearTimeout(link.trustTimer);
     link.ports?.release();
-    const denied = link.authenticating || ['authentication', 'rejected', 'cancelled'].includes(reason);
-    if (engine === 'quic') {
+    // Only a locally reported ICE failure after confirmation can retry with
+    // a fresh mutually verified route. A room message cannot grant this.
+    const iceFailed = engine === 'quic' && !link.open && link.confirmed && reason === 'ice';
+    const denied = !iceFailed && (link.authenticating || ['authentication', 'rejected', 'cancelled'].includes(reason));
+    if (engine !== 'rtc') {
       if (notify) this.nativeSignal(link, denied ? 'reject' : 'close');
       this.hooks.onPair({ peer, session: link.session, sas: '' });
     }
     link.open = false;
-    link.resolve(denied ? 'denied' : 'unavailable');
+    link.resolve(denied ? 'denied' : iceFailed ? 'ice-failed' : 'unavailable');
     if (link.started) this.command(link, { op: 'close' });
     for (const id of link.pending) this.hooks.onNativeWaiting(peer, id, 'failed');
     for (const id of link.incoming) this.hooks.onIncomingError(peer, id, reasonText(reason));
     if (link.current) link.current.error(reasonText(reason));
     for (const task of link.queue) task.error(reasonText(reason));
     if (!link.turn) {
-      const other = this.links[engine === 'rtc' ? 'quic' : 'rtc'].get(peer);
+      const other = this.links[this.paired(peer) ?? 'rtc'].get(peer);
       if (other?.open) this.detail(other);
       else if (engine === 'rtc' || !this.rtc) this.hooks.onLinkState(peer, 'closed');
     }
     diagnostic('native.close', { peer, engine, reason, elapsedMs: Math.round(performance.now() - link.since),
-      route: link.turn ? 'turn' : 'direct' });
+      route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : 'direct' });
   }
 
   destroy(peer: string): void {
+    this.announced.delete(peer);
+    this.remote.delete(peer);
     for (const link of this.turns.values()) if (link.peer === peer) this.close(link, 'peer-left');
-    for (const link of [this.links.rtc.get(peer), this.links.quic.get(peer)]) {
+    for (const links of Object.values(this.links)) {
+      const link = links.get(peer);
       if (link) this.close(link, 'peer-left');
     }
   }

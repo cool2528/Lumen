@@ -76,7 +76,11 @@ try {
     window.lumenDesktop = {
       isDesktop: true,
       connection: { mode: 'cloud', cloudUrl: location.origin, proxyMode: 'system', proxyUrl: '',
-        nativeTransport: true, nativeRtc: true, nativeQuic: true },
+        nativeTransport: true, nativeRtc: true, nativeQuic: true, meshAvailable: true, nativeMesh: 'auto' },
+      transport: { tailnet: async action => {
+        (window.testAccounts ??= []).push(action);
+        return { authorized: action === 'login' };
+      } },
       checkTailnet: async () => !!window.tailnetReady,
       setConnection: async settings => {
         window.applied.push(settings);
@@ -104,6 +108,19 @@ try {
   await gate.locator('.settings-entry').click();
   check('取消设置后不会在下一次入房时偷偷生效', await address.inputValue() === BASE
     && await settings.getByRole('button', { name: '自动选择' }).getAttribute('aria-pressed') === 'true');
+  await settings.getByText('自定义直连协议').click();
+  const mesh = settings.getByRole('combobox', { name: '应用内组网' });
+  const ts = mesh.locator('option[value=tailscale]');
+  check('内置组网默认自动，未授权时不连接 Tailscale',
+    await mesh.inputValue() === 'auto' && await ts.isDisabled() && !await gate.evaluate(() => window.testAccounts));
+  await settings.getByRole('button', { name:'去授权' }).click();
+  await settings.getByRole('button', { name:'移除授权' }).waitFor();
+  await mesh.selectOption('tailscale');
+  await settings.getByRole('button', { name:'移除授权' }).click();
+  await settings.getByRole('button', { name:'去授权' }).waitFor();
+  check('移除授权后恢复自动选择并禁用 Tailscale 偏好',
+    await mesh.inputValue() === 'auto' && await ts.isDisabled()
+      && await gate.evaluate(() => window.testAccounts.join(',') === 'login,logout'));
   await settings.getByText('取消', { exact: true }).click();
   await gate.getByText('更多连接方式').click();
   await gate.locator('.connection-option').filter({ hasText: 'Tailscale' }).click();

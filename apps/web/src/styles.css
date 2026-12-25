@@ -1529,6 +1529,13 @@ button.status-pill:hover { filter: brightness(1.15); }
   padding: 8px 4px; font-size: 12px; background: var(--hover); color: var(--text-2);
 }
 .engine-presets button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.mesh-settings { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+.mesh-settings select {
+  flex: none; max-width: 48%; font: inherit; font-size: 12px; padding: 7px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+}
+.mesh-settings .link-btn { flex: none; }
+.mesh-settings .field-hint { margin: 2px 0 8px; line-height: 1.5; }
 
 /* 消息滚动区外wrap（回到底部悬浮钮定位层） */
 .msgs-wrap {

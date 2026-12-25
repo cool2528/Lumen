@@ -51,6 +51,7 @@ function PairPrompt({ pair, name, confirm }: {
       <section className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         <p className="sheet-sub">正在与「{name}」配对传文件</p>
+        {pair.engine === 'tailscale' && <p className="sheet-sub">通过已授权的专网传输，可能经 Tailscale 中继。</p>}
         <div className="pair-sas" dir="ltr">{pair.sas}</div>
         <p className="sheet-sub">{trusted
           ? `已验证可信设备「${trusted}」。如果对方需要核对，请当面或通过电话告知上方数字。`
@@ -172,6 +173,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
     [lumen.typingPeers, lumen.peers],
   );
   const p2pOpen = Object.values(lumen.links).filter((s) => s === 'open').length;
+  const hasTailnet = Object.entries(lumen.linkDetails).some(([id, d]) => lumen.links[id] === 'open' && d.engine === 'tailscale');
   const p2pConnecting = Object.values(lumen.links).filter((s) => s === 'connecting').length;
   const online = lumen.status === 'online';
   const mode = lumen.tailnet ? 'tailnet' : serviceMode;
@@ -358,7 +360,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   ) : p2pOpen > 0 ? (
                     <span className="status-pill accent" title="文件可以直接发到对方设备">
                       <IconBolt width={13} height={13} />
-                      直连 ×{p2pOpen}
+                      {hasTailnet ? '已连接' : '直连'} ×{p2pOpen}
                     </span>
                   ) : p2pConnecting > 0 ? (
                     <span className="status-pill warn">
@@ -493,7 +495,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   <PlatformIcon platform={p.platform} width={15} height={15} />
                   <em>{PLATFORM_LABEL[p.platform || 'web'] || 'Web'}</em>
                 </span>
-                {lumen.links[p.id] === 'open' && <span className="member-link">直连</span>}
+                {lumen.links[p.id] === 'open' && <span className="member-link">{lumen.linkDetails[p.id]?.engine === 'tailscale' ? '专网' : '直连'}</span>}
               </div>
             ))}
             <div className="members-foot">

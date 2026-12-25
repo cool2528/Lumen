@@ -6,6 +6,7 @@ import { fileAudience } from '../packages/shared/src/index.ts';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
 import { Delivery, phaseInfo, sampleRate } from '../apps/web/src/lib/delivery.ts';
+import { meshPlan, meshSupport } from '../apps/web/src/lib/mesh.ts';
 import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
 import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, TURN_WINDOW, FlowWindow } from '../apps/web/src/lib/flowWindow.ts';
 import { nativeTurnServer, turnServer } from '../apps/web/src/lib/turn.ts';
@@ -13,6 +14,29 @@ import { NetworkMetrics } from '../apps/web/src/lib/networkMetrics.ts';
 import { invitationUrl, parseRoomTarget } from '../apps/web/src/lib/invitation.ts';
 import { RoomConnection } from '../apps/web/src/lib/roomConnection.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
+
+test('只选择双方共同可用的应用内组网线路，时区仅决定备用顺序', () => {
+  const local = { meshAvailable: true, nativeRtc: true, nativeMesh: 'auto', tailscaleAuthorized: true };
+  const both = meshSupport(local, true);
+  const easy = meshSupport({ ...local, tailscaleAuthorized: false }, true);
+  assert.deepEqual(meshPlan('a','b',both,both,'Asia/Shanghai').backups, ['easytier','tailscale']);
+  assert.deepEqual(meshPlan('b','a',both,both,'Europe/Berlin').backups, ['tailscale','easytier']);
+  assert.deepEqual(meshPlan('a','b',both,easy,'America/New_York').backups, ['easytier']);
+  assert.deepEqual(meshPlan('a','b',both,undefined,'Asia/Shanghai').backups, []);
+  assert.deepEqual(meshSupport(local, false), easy);
+  assert.equal(meshSupport({ ...local, nativeMesh:'off' }, true), undefined);
+  assert.equal(meshSupport({ ...local, nativeRtc:false }, true), undefined);
+  assert.equal(meshSupport({ ...local, meshAvailable:false }, true), undefined);
+});
+
+test('双方偏好不同仍能达成一致，单端授权不会触发 Tailscale', () => {
+  const left = { tailscale:true, prefer:'tailscale' };
+  const right = { tailscale:true, prefer:'easytier' };
+  const plan = { first:'tailscale', backups:['easytier'] };
+  assert.deepEqual(meshPlan('a','b',left,right,'Europe/London'), plan);
+  assert.deepEqual(meshPlan('b','a',right,left,'Asia/Shanghai'), plan);
+  assert.deepEqual(meshPlan('b','a',{ ...right, tailscale:false },left), { first:'easytier', backups:[] });
+});
 
 test('入房超时、唤醒探测和恢复联网复用一条连接，锁房和主动离开后停止重连', t => {
   const saved = { window: globalThis.window, document: globalThis.document, WebSocket: globalThis.WebSocket };
@@ -336,9 +360,9 @@ test('按发送尝试和已确认成员分别统计直连和中继', t => {
   metrics.connection('open', 10);
   metrics.connection('unavailable', 2000);
   metrics.connection('open', 20);
-  for (const route of ['rtc', 'quic', 'webview', 'native-turn']) metrics.complete(route);
+  for (const route of ['rtc', 'quic', 'webview', 'native-turn', 'tailscale']) metrics.complete(route);
   assert.deepEqual(metrics.snapshot(), {
-    attempts: 3, opened: 2, direct: 3, relayed: 1, successPercent: 67, meanWaitMs: 15,
+    attempts: 3, opened: 2, direct: 3, relayed: 1, tailnet: 1, successPercent: 67, meanWaitMs: 15,
     relayPercent: 25, failures: { unavailable: 1 },
   });
 });

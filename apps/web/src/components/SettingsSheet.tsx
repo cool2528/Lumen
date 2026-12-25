@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, HOME_ORIGIN } from '../lib/env';
+import { DESKTOP_CONNECTION, IS_DESKTOP_APP, IS_NATIVE_APP, HOME_ORIGIN, manageTailnet } from '../lib/env';
+import type { MeshMode } from '../lib/mesh';
 import { getSoundOn, setSoundOn } from '../lib/session';
 import { downloadBrowserDiagnostics } from '../lib/diagnostics';
 import type { ConnectionSettings } from '../lib/useConnectionSettings';
@@ -33,6 +34,9 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
   const [loginItem, setLoginItem] = useState<boolean | null>(null);
   const [loginError, setLoginError] = useState('');
   const [devices, setDevices] = useState<TrustedDevice[]>([]);
+  const [authorized, setAuthorized] = useState(!!DESKTOP_CONNECTION?.tailscaleAuthorized);
+  const [authorizing, setAuthorizing] = useState<'login' | 'logout'>();
+  const [accountMessage, setAccountMessage] = useState('');
   const deviceList = window.lumenDesktop?.transport?.devices;
   const showLoginItem = IS_DESKTOP_APP && Boolean(window.lumenDesktop?.loginItemSupported);
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -62,6 +66,26 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
   };
 
   const s = settings;
+  const automatic = s.nativeRtc && s.nativeQuic && s.nativeMesh === 'auto';
+  const account = async () => {
+    if (authorizing === 'login') {
+      await manageTailnet('cancel').catch(() => setAccountMessage('未能取消授权，请稍后重试'));
+      return;
+    }
+    const action = authorized ? 'logout' : 'login';
+    setAccountMessage('');
+    setAuthorizing(action);
+    try {
+      const status = await manageTailnet(action);
+      setAuthorized(status.authorized);
+      setAccountMessage(status.warning ?? (status.authorized ? '已授权，下次入房自动使用。' : '已移除本机授权。'));
+      if (!status.authorized && s.nativeMesh === 'tailscale') s.setNativeMesh('auto');
+    } catch (err) {
+      setAccountMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthorizing(undefined);
+    }
+  };
   const showServerField = IS_NATIVE_APP || (IS_DESKTOP_APP && s.connectionMode === 'cloud');
   const showDesktopCloud = IS_DESKTOP_APP && s.connectionMode === 'cloud';
   const showPortField = showDesktopCloud && Boolean(DESKTOP_CONNECTION?.webrtcUdpRange);
@@ -76,11 +100,13 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
       || (prev.autoMapPorts ?? true) !== s.autoMapPorts
       || (prev.nativeRtc ?? false) !== s.nativeRtc
       || (prev.nativeQuic ?? false) !== s.nativeQuic
+      || (prev.nativeMesh ?? 'auto') !== s.nativeMesh
     : IS_NATIVE_APP && s.serverUrl.trim() !== HOME_ORIGIN;
   const leaveOnSave = inRoom && connectionChanged;
 
   const close = () => {
     if (busy) return;
+    if (authorizing === 'login') void manageTailnet('cancel').catch(() => {});
     s.resetEdits();
     onClose();
   };
@@ -283,13 +309,13 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
             <section className="set-section">
               <h3>文件传输</h3>
               <div className="engine-presets" role="group" aria-label="直连协议预设">
-                <button type="button" aria-pressed={s.nativeRtc && s.nativeQuic}
-                  onClick={() => { s.setNativeRtc(true); s.setNativeQuic(true); }}>自动选择</button>
+                <button type="button" aria-pressed={automatic}
+                  onClick={() => { s.setNativeRtc(true); s.setNativeQuic(true); s.setNativeMesh('auto'); }}>自动选择</button>
                 <button type="button" aria-pressed={!s.nativeRtc && !s.nativeQuic}
                   onClick={() => { s.setNativeRtc(false); s.setNativeQuic(false); }}>系统兼容模式</button>
               </div>
-              <p className="field-hint">{s.nativeRtc && s.nativeQuic
-                ? '推荐。电脑之间优先配对直传，手机浏览器也能接收。拒绝配对后会停止发送。'
+              <p className="field-hint">{automatic
+                ? '电脑之间优先直传，连接不上时自动尝试双方都支持的线路。手机浏览器也能接收。拒绝配对后会停止发送。'
                 : s.nativeRtc || s.nativeQuic ? '正在使用自定义协议。选择「自动选择」可恢复推荐设置。' : '使用系统自带的 WebView 传输文件。'}</p>
               {!s.nativeRtc && typeof RTCPeerConnection === 'undefined' &&
                 <p className="set-inline-error">当前系统无法与网页直传，请选择「自动选择」。</p>}
@@ -307,6 +333,33 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                     <input type="checkbox" checked={s.nativeQuic} onChange={e => s.setNativeQuic(e.target.checked)} />
                   </span>
                 </label>
+                {DESKTOP_CONNECTION.meshAvailable && (
+                  <div className="mesh-settings">
+                    <label className="set-switch-row">
+                      <span>应用内组网<small>只传本应用的文件，无需安装客户端或虚拟网卡。</small></span>
+                      <select aria-label="应用内组网" disabled={!s.nativeRtc && !s.nativeQuic} value={s.nativeMesh}
+                        onChange={e => s.setNativeMesh(e.target.value as MeshMode)}>
+                        <option value="auto">自动选择</option>
+                        <option value="easytier">优先 EasyTier</option>
+                        <option value="tailscale" disabled={!authorized || !showDesktopCloud}>优先 Tailscale</option>
+                        <option value="off">关闭组网</option>
+                      </select>
+                    </label>
+                    <p className="field-hint">EasyTier 无需账号，直连时自动建立临时专网，离房后清除。</p>
+                    {window.lumenDesktop?.transport?.tailnet && (
+                      <div className="set-switch-row">
+                        <span>Tailscale · {authorized ? '已授权' : '可选'}
+                          <small>{inRoom ? '请在入房前管理授权。' : authorizing === 'login'
+                            ? '请在系统浏览器中完成授权。'
+                            : '云端房间可用。双方需在同一专网内，文件可能经 Tailscale 中继。授权保存在本机。'}</small>
+                        </span>
+                        {!inRoom && <button type="button" className="link-btn" disabled={authorizing === 'logout'}
+                          onClick={() => void account()}>{authorizing === 'login' ? '取消授权' : authorizing ? '正在移除…' : authorized ? '移除授权' : '去授权'}</button>}
+                      </div>
+                    )}
+                    {accountMessage && <p className="field-hint" role="status">{accountMessage}</p>}
+                  </div>
+                )}
                 <p className="field-hint">仅在普通房间生效。保存后重新入房，TURN 和实时转发仍需手动选择。</p>
               </details>
               {deviceList && (
@@ -381,7 +434,7 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
           <div className="sheet-actions set-actions">
             <button type="button" className="btn ghost" onClick={close} disabled={busy}>取消</button>
             <button type="button" className="btn primary"
-              onClick={() => leaveOnSave && beforeLeave ? beforeLeave(save) : void save()} disabled={busy}>
+              onClick={() => leaveOnSave && beforeLeave ? beforeLeave(save) : void save()} disabled={busy || !!authorizing}>
               {busy ? '保存中…' : leaveOnSave ? '保存并退出房间' : '保存'}
             </button>
           </div>

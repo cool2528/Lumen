@@ -26,6 +26,7 @@ import { RoomConnection } from './roomConnection';
 import { diagnostic, failureKind } from './diagnostics';
 import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type LinkDetailInfo, type RtcHooks, type SignalData, type StreamMode } from './rtc';
 import { NativeTransport, desktopEngineEnabled, type PairRequest } from './nativeTransport';
+import { isMesh, type MeshEngine } from './mesh';
 import { releaseSource, smallWebFile, type SendFile } from './fileSource';
 import { Delivery, sampleRate, type Rate, type Recipient, type Route, type TransferPhase } from './delivery';
 import { NetworkMetrics } from './networkMetrics';
@@ -397,6 +398,7 @@ export function useSendShuttle() {
   /* ───────────── WebSocket 生命周期 ───────────── */
 
   const connectPeer = useCallback((peerId: string) => {
+    nativeRef.current?.announce(peerId);
     if (nativeRef.current?.rtc) nativeRef.current.connect(peerId);
     else rtcRef.current?.connectPeer(peerId);
   }, []);
@@ -614,7 +616,7 @@ export function useSendShuttle() {
             }
             if (tailnetRef.current) break;
             if (sig.kind === 'native-file') {
-              if (sender.nativeFiles === 1) native?.quicSignal(msg.from, sig);
+              if (sig.v === 2 || sender.nativeFiles === 1) native?.receive(msg.from, sig);
             } else if (sig.kind === 'turn' && native?.rtc && native.turnSignal(msg.from, sig)) {
               break;
             } else if (sig.kind === 'turn' || !native?.rtc) {
@@ -770,7 +772,7 @@ export function useSendShuttle() {
           });
         },
         onLinkState: (peerId, state) => {
-          if (state !== 'open' && nativeRef.current?.isOpen(peerId, 'quic')) return;
+          if (state !== 'open' && nativeRef.current?.paired(peerId)) return;
           if (state === 'closed' && !nativeRef.current?.rtc && rtcRef.current?.isOpen(peerId)) {
             // A lazy QUIC attempt ended while the WebView channel stayed open.
             setLinks(prev => ({ ...prev, [peerId]: 'open' }));
@@ -788,7 +790,7 @@ export function useSendShuttle() {
           }
         },
         onLinkDetail: (peerId, detail) => {
-          if (detail.engine !== 'native-quic' && nativeRef.current?.isOpen(peerId, 'quic')) return;
+          if (detail.engine !== 'native-quic' && !isMesh(detail.engine) && nativeRef.current?.paired(peerId)) return;
           setLinkDetails((prev) => ({ ...prev, [peerId]: detail }));
         },
       };
@@ -896,7 +898,7 @@ export function useSendShuttle() {
   /** 只有用户明确选择时才会使用中继、实时转发或上传暂存。 */
   const sendOneFile = useCallback(
     async (file: SendFile, retryId?: string, requestedMode: StreamMode | 'relay' = 'p2p',
-      server?: RTCIceServer | 'managed', selected?: Peer[], deniedPeers?: Set<string>) => {
+      server?: RTCIceServer | 'managed', selected?: Peer[], deniedPeers?: Map<string, Route>) => {
       const mode = tailnetRef.current ? 'live' : requestedMode;
       const currentGeneration = generation.current;
       if (!Number.isSafeInteger(file.size) || file.size < 0) {
@@ -927,8 +929,8 @@ export function useSendShuttle() {
         skipped: delivery.skipped, managedTurn: server === 'managed', requestingTurn: server === 'managed',
       });
       if (deniedPeers?.size) {
-        for (const id of deniedPeers) {
-          delivery.routes.set(id, 'quic');
+        for (const [id, route] of deniedPeers) {
+          delivery.routes.set(id, route);
           delivery.fail(id, '配对未完成');
         }
         patchTransfer(fileId, { status: 'failed', directOnly: true, recipients: delivery.snapshot(),
@@ -1006,18 +1008,45 @@ export function useSendShuttle() {
         const connect = async (p: Peer) => {
           const started = performance.now();
           const previous = delivery.routes.get(p.id);
-          if (previous === 'quic' && (!selfCapable || p.nativeFiles !== 1)) return 'denied';
-          if (selfCapable && p.nativeFiles === 1 && (!previous || previous === 'quic')) {
-            const result = await native!.waitQuic(p.id, fileId);
+          const plan = native?.plan(p.id) ?? { backups: [] };
+          const canQuic = selfCapable && p.nativeFiles === 1;
+          const canContinue = () => active() && peersRef.current.some(peer => peer.id === p.id)
+            && connectionRef.current?.socket?.readyState === WebSocket.OPEN;
+          const paired = async (engine: 'quic' | MeshEngine) => {
+            if (!native || !canContinue()) return 'unavailable';
+            const result = await native.waitPaired(p.id, fileId, engine);
             if (!active()) return 'unavailable';
-            if (result === 'open') {
-              routes.set(p.id, 'quic');
-              delivery.routes.set(p.id, 'quic');
-              return 'open';
+            if (result === 'open' || result === 'denied') {
+              routes.set(p.id, engine);
+              delivery.routes.set(p.id, engine);
             }
-            if (result === 'denied' || previous === 'quic') {
+            return result;
+          };
+          // Retrying a previously paired file never switches its trust boundary.
+          if (previous === 'quic' || isMesh(previous)) {
+            if (previous === 'quic' ? !canQuic : previous !== plan.first && !plan.backups.includes(previous)) return 'denied';
+            return await paired(previous) === 'open' ? 'open' : 'denied';
+          }
+          const first = !previous && (native?.paired(p.id) ?? plan.first);
+          if (first && isMesh(first)) {
+            const result = await paired(first);
+            if (result === 'open' || result === 'denied') return result;
+          }
+          const backups = async () => {
+            for (const route of plan.backups) {
+              if (route === first || !canContinue()) continue;
+              const result = await paired(route);
+              if (result === 'open' || result === 'denied') return result;
+            }
+            return 'unavailable' as const;
+          };
+          if (canQuic && !previous) {
+            const result = await paired('quic');
+            if (result === 'open' || result === 'denied') return result;
+            if (result === 'ice-failed') {
+              const fallback = await backups();
+              if (fallback !== 'unavailable') return fallback;
               delivery.routes.set(p.id, 'quic');
-              native!.cancel(fileId, false);
               return 'denied';
             }
           }
@@ -1028,12 +1057,16 @@ export function useSendShuttle() {
           if (direct) {
             if (await direct.waitRtc(p.id, wait, !!retryId)) return 'open';
           } else {
-            if (!rtcSupported) return 'unavailable';
+            if (!rtcSupported) return previous ? 'unavailable' : backups();
             if (retryId && !rtc.isOpen(p.id)) rtc.restart(p.id);
             if (rtc.isOpen(p.id) || await rtc.waitOpen(p.id, wait, fileId)) return 'open';
           }
-          if (retryId || !active() || !peersRef.current.some(peer => peer.id === p.id)
-            || connectionRef.current?.socket?.readyState !== WebSocket.OPEN) return 'unavailable';
+          if (!previous && plan.backups.length && canContinue()) {
+            patchTransfer(fileId, { retryingDirect: true });
+            const result = await backups();
+            if (result !== 'unavailable') return result;
+          }
+          if (retryId || !canContinue()) return 'unavailable';
           diagnostic('rtc.auto-retry', { transfer: fileId, peer: p.id, retry: 1 });
           patchTransfer(fileId, { retryingDirect: true });
           const ready = direct ? await direct.waitRtc(p.id, 8000, true) : await rtc.retryOpen(p.id, fileId);
@@ -1044,7 +1077,7 @@ export function useSendShuttle() {
           const outcome = await connect(p);
           if (active()) {
             metrics.current.connection(outcome, Math.round(performance.now() - started));
-            if (outcome === 'denied') deniedPeers?.add(p.id);
+            if (outcome === 'denied') deniedPeers?.set(p.id, delivery.routes.get(p.id) ?? 'quic');
             if (outcome !== 'open') delivery.fail(p.id, outcome === 'denied' ? '配对未完成' : '直连未建立');
           }
           return outcome;
@@ -1121,7 +1154,7 @@ export function useSendShuttle() {
             delivery.setPhase(peerId, event);
             patchTransfer(fileId, { phase: delivery.phase, recipients: delivery.snapshot() });
           };
-          if (route === 'rtc' || route === 'quic' || route === 'native-turn') native!.enqueue(peerId, route, fileId, file, progress, error, phase);
+          if (route === 'rtc' || route === 'quic' || isMesh(route) || route === 'native-turn') native!.enqueue(peerId, route, fileId, file, progress, error, phase);
           else rtcRef.current?.enqueue(peerId, mode, fileId, file, progress, error);
         }
         return;
@@ -1198,7 +1231,7 @@ export function useSendShuttle() {
       const currentGeneration = generation.current;
       // 整批共用点击发送时确认的收件人，排队期间加入的人不会收到文件。
       // 任一方拒绝配对时，队列里的后续文件也停下，不再反复弹出确认框。
-      const deniedPeers = new Set<string>();
+      const deniedPeers = new Map<string, Route>();
       let next = 0;
       const workers = Array.from({ length: Math.min(3, list.length) }, async () => {
         while (next < list.length) {

@@ -9,6 +9,7 @@ export class NetworkMetrics {
   private waitMs = 0;
   private direct = 0;
   private relayed = 0;
+  private tailnet = 0;
   private failures = new Map<string, number>();
 
   connection(outcome: string, elapsedMs: number) {
@@ -23,7 +24,8 @@ export class NetworkMetrics {
   }
 
   complete(route: Route) {
-    if (route === 'turn' || route === 'native-turn' || route === 'live') this.relayed++;
+    if (route === 'tailscale') this.tailnet++;
+    else if (route === 'turn' || route === 'native-turn' || route === 'live') this.relayed++;
     else this.direct++;
     diagnostic('network.delivered', { route, ...this.totals() });
   }
@@ -32,6 +34,7 @@ export class NetworkMetrics {
     const delivered = this.direct + this.relayed;
     return {
       attempts: this.attempts, opened: this.opened, direct: this.direct, relayed: this.relayed,
+      tailnet: this.tailnet,
       successPercent: this.attempts ? Math.round(100 * this.opened / this.attempts) : undefined,
       meanWaitMs: this.opened ? Math.round(this.waitMs / this.opened) : undefined,
       relayPercent: delivered ? Math.round(100 * this.relayed / delivered) : undefined,

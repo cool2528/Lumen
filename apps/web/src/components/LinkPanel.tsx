@@ -32,6 +32,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
   const [expanded, setExpanded] = useState<string | null>(null);
   const everyone = (me ? [me, ...peers.filter((p) => p.id !== me.id)] : peers);
   const directCount = peers.filter((p) => p.id !== me?.id && links[p.id] === 'open').length;
+  const hasTailnet = peers.some(p => links[p.id] === 'open' && linkDetails[p.id]?.engine === 'tailscale');
   const engines = [...new Set(everyone.filter(p => p.id !== me?.id && links[p.id] === 'open')
     .map(p => engineName(linkDetails[p.id])))];
 
@@ -39,7 +40,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
     <section className="link-panel" aria-label="房间成员">
       <header className="link-head">
         <h2>房间成员</h2>
-        <span>{everyone.length} 人{directCount > 0 ? ` · 直连 ${directCount}` : ''}</span>
+        <span>{everyone.length} 人{directCount > 0 ? ` · ${hasTailnet ? '已连接' : '直连'} ${directCount}` : ''}</span>
       </header>
 
       <ul className="link-rows">
@@ -99,15 +100,16 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
 
       {(metrics.attempts > 0 || metrics.relayPercent != null) && (
         <details className="network-metrics">
-          <summary>本次发送{metrics.successPercent != null && ` · 直连成功率 ${metrics.successPercent}%`}</summary>
+          <summary>本次发送{metrics.successPercent != null && ` · ${hasTailnet || metrics.tailnet ? '连接' : '直连'}成功率 ${metrics.successPercent}%`}</summary>
           <dl className="link-detail">
-            <div className="link-detail-row"><dt>直连成功 / 尝试</dt><dd>{metrics.opened} / {metrics.attempts}</dd></div>
+            <div className="link-detail-row"><dt>连接成功 / 尝试</dt><dd>{metrics.opened} / {metrics.attempts}</dd></div>
+            {!!metrics.tailnet && <div className="link-detail-row"><dt>专网送达 · 单独统计</dt><dd>{metrics.tailnet}</dd></div>}
             {metrics.meanWaitMs != null && <div className="link-detail-row"><dt>平均连接等待</dt><dd>{metrics.meanWaitMs} ms</dd></div>}
             {!!metrics.failures.unavailable && <div className="link-detail-row"><dt>直连不可用</dt><dd>{metrics.failures.unavailable} 次</dd></div>}
             {!!metrics.failures.denied && <div className="link-detail-row"><dt>配对未完成</dt><dd>{metrics.failures.denied} 次</dd></div>}
             {metrics.relayPercent != null && <>
               <div className="link-detail-row"><dt>直连 / 转发送达</dt><dd>{metrics.direct} / {metrics.relayed}</dd></div>
-              <div className="link-detail-row"><dt>转发占比</dt><dd>{metrics.relayPercent}%</dd></div>
+              <div className="link-detail-row"><dt>转发占比{metrics.tailnet ? '（不含专网）' : ''}</dt><dd>{metrics.relayPercent}%</dd></div>
             </>}
             <p className="link-detail-note">按本次入房后每次发送的收件人计数。转发包括 TURN 和实时转发，只统计已确认送达的文件。</p>
           </dl>
@@ -168,6 +170,8 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
 }
 
 function engineName(detail?: LinkDetailInfo): string {
+  if (detail?.engine === 'easytier') return 'EasyTier';
+  if (detail?.engine === 'tailscale') return 'Tailscale（可能经中继）';
   if (detail?.engine === 'native-quic') return 'NativeP2P QUIC';
   if (detail?.engine === 'native-rtc') return '原生 WebRTC';
   if (detail?.engine === 'native') return 'NativeP2P 手动配对';
@@ -214,6 +218,7 @@ function linkChip(peer: Peer, me: Peer | null, state: LinkState | undefined, det
   if (me && peer.id === me.id) return <span className="link-chip self">本机</span>;
   if (!online) return <span className="link-chip idle">等待连接</span>;
   if (state === 'open') {
+    if (detail?.engine === 'tailscale') return <span className="link-chip direct" title={engineName(detail)}>专网</span>;
     if (detail?.pairType === 'relay' || detail?.candidateType === 'relay') return <span className="link-chip relay">中继</span>;
     return <span className="link-chip direct" title={engineName(detail)}>可直传</span>;
   }

@@ -30,6 +30,9 @@ interface LumenDesktopConnection {
   nativeTransport?: boolean;
   nativeRtc?: boolean;
   nativeQuic?: boolean;
+  nativeMesh?: import('./lib/mesh').MeshMode;
+  meshAvailable?: boolean;
+  tailscaleAuthorized?: boolean;
   downloadDir?: string;
   defaultDownloadDir?: string;
   webrtcUdpRange?: { min: number; max: number };
@@ -60,7 +63,7 @@ interface Window {
     recordDiagnostic?: (name: string, fields: Record<string, string | number | boolean | undefined>) => void;
     connection: LumenDesktopConnection;
     setRoomEndpoint?: (endpoint: { origin: string; mode: LumenDesktopMode } | null) => Promise<void>;
-    setConnection: (settings: { mode: LumenDesktopMode; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string; forwardedPorts?: string; autoMapPorts?: boolean; autoSave?: boolean; downloadDir?: string; nativeRtc?: boolean; nativeQuic?: boolean }) => Promise<LumenDesktopConnection>;
+    setConnection: (settings: { mode: LumenDesktopMode; cloudUrl: string; proxyMode: 'system' | 'direct' | 'custom'; proxyUrl: string; forwardedPorts?: string; autoMapPorts?: boolean; autoSave?: boolean; downloadDir?: string; nativeRtc?: boolean; nativeQuic?: boolean; nativeMesh?: import('./lib/mesh').MeshMode }) => Promise<LumenDesktopConnection>;
     transport?: import('./lib/nativeTransport').NativeBridge;
     pickDownloadDir?: () => Promise<string | null>;
     checkTailnet?: () => Promise<boolean>;

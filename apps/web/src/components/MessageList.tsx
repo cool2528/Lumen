@@ -448,7 +448,7 @@ function Row({
 /* ───────────────────── 文件卡片 ───────────────────── */
 
 const routeLabels: Record<Route, string> = {
-  quic: 'QUIC', rtc: '原生 WebRTC', webview: 'WebRTC', turn: 'TURN',
+  quic: 'QUIC', easytier: 'EasyTier', tailscale: 'Tailscale', rtc: '原生 WebRTC', webview: 'WebRTC', turn: 'TURN',
   'native-turn': 'TURN / UDP', live: '实时转发',
 };
 
@@ -527,6 +527,7 @@ function FileCard({
   const percent = Math.floor(progress * 100);
   const mode = transfer?.mode || file.mode;
   const route = transfer?.route ?? (transfer?.recipients?.length === 1 ? transfer.recipients[0].route : undefined);
+  const usesTailnet = route === 'tailscale' || transfer?.recipients?.some(r => r.route === 'tailscale');
   const canStore = !!fallback.store && file.size <= MAX_STORAGE_RELAY;
   const showOther = !!fallback.turn || !!(fallback.managed && fallback.live) || canStore;
   const playableUrl = transfer?.blobUrl || (file.mode === 'relay' && file.url ? fileUrl(file.url) : undefined);
@@ -575,7 +576,8 @@ function FileCard({
           <span
             className="mode-tag"
             title={
-              mode === 'p2p'
+              usesTailnet ? '已授权的专网可能经 Tailscale 中继，文件在两端加密传输'
+                : mode === 'p2p'
                 ? `${route ? routeLabels[route] + ' · ' : ''}文件内容直接传到对方设备`
                 : mode === 'turn' ? '经发送方选择的 TURN 服务器中继'
                 : mode === 'relay'
@@ -585,7 +587,8 @@ function FileCard({
                     : '小文件直接内嵌在消息中'
             }
           >
-            {mode === 'p2p' ? '文件直传' : mode === 'turn' ? transfer?.managedTurn ? 'rstream 中继' : 'TURN 中继'
+            {usesTailnet ? route === 'tailscale' ? '专网传输' : '含专网传输'
+              : mode === 'p2p' ? '文件直传' : mode === 'turn' ? transfer?.managedTurn ? 'rstream 中继' : 'TURN 中继'
               : mode === 'live' ? liveLabel : mode === 'relay' ? '暂存 24 小时' : '聊天图片'}
           </span>
           {mine && <span className="dot-sep">·</span>}

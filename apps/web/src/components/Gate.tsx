@@ -218,13 +218,15 @@ export default function Gate({ onEnter, error, onClearError, shared, theme, onTo
                   <label className={`connection-option ${connectionMode === 'tailnet' ? 'selected' : ''}`}>
                     <input type="radio" name="connection" value="tailnet" checked={connectionMode === 'tailnet'} onChange={() => { setConnectionMode('tailnet'); setServerError(''); }} />
                     <IconBolt />
-                    <span><b>Tailscale</b><small>{settings.checkingTailnet ? '检测中…' : tailnetAvailable ? '跨网 · 已就绪' : settings.tailnetError ? '检测失败' : '跨网 · 未就绪'}</small></span>
+                    <span><b>Tailscale 建房</b><small>{settings.checkingTailnet ? '检测中…' : tailnetAvailable ? '系统专网 · 已就绪' : settings.tailnetError ? '检测失败' : '需要系统客户端'}</small></span>
                   </label>
                 </div>
                 {connectionMode === 'tailnet' ? (
                   <div className="tailnet-guide" aria-live="polite">
                     {needsTailnet
-                      ? <span>{settings.tailnetError ? '检测失败。' : '尚未检测到本机 Tailscale 地址。'}请在两台设备上安装并登录 Tailscale，加入同一个 Tailnet 后重新检测。</span>
+                      ? <span>{settings.tailnetError ? '检测失败。' : '尚未检测到本机 Tailscale 地址。'}
+                        {DESKTOP_CONNECTION?.meshAvailable && '只想传文件时，选择云端房间即可，无需额外安装。'}
+                        用专网建房需要两台设备安装并登录 Tailscale，加入同一个 Tailnet 后重新检测。</span>
                       : <span>已检测到本机 Tailscale 地址。在这台电脑建房，另一台设备连接同一个 Tailnet 后，用浏览器打开邀请链接。</span>}
                     <div>
                       {needsTailnet && <ServiceLink url="https://tailscale.com/download" label="官方下载" />}
