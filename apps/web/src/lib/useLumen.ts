@@ -35,7 +35,12 @@ import { saveBlobInFolder, type SaveOption } from './saveFiles';
 import { beep, getPeerId, notify, pushRoom } from './session';
 
 type RoomSignal = SignalData | { kind: 'file-cancel'; fileId: string };
-type IncomingCard = { peer: string; meta: IncomingMeta; cancelled?: boolean };
+type IncomingCard = {
+  peer: string;
+  meta: IncomingMeta;
+  announced?: boolean;
+  terminal?: 'cancelled' | 'done';
+};
 
 export type TransferState = {
   id: string;
@@ -199,7 +204,7 @@ export function useLumen() {
 
   /* ───────────── 接收文件（P2P 侧） ───────────── */
 
-  // 聊天卡片和文件首包任意一个都可能先到。只认最初的发送者，重复消息保留取消状态。
+  // 聊天卡片和文件首包可能乱序。离房前保留归属，避免重复首包覆盖已收文件。
   const trackIncoming = useCallback((peer: string, meta: IncomingMeta) => {
     const existing = incomingMeta.current.get(meta.id);
     if (existing) return existing.peer === peer ? existing : undefined;
@@ -215,7 +220,10 @@ export function useLumen() {
     }
     const card = trackIncoming(from, meta);
     if (!card) throw new Error('文件编号冲突，请重新发送');
-    if (card.cancelled) throw new Error('对方已取消发送');
+    if (card.terminal === 'done') throw new Error('对方已收到该文件');
+    if (card.terminal === 'cancelled') throw new Error('对方已取消发送');
+    // 本机拒绝只针对这一次尝试。交给 onIncomingError 清除标记，允许对方重试。
+    if (cancelledIds.current.has(meta.id)) throw new Error('对方已取消接收');
     addTransfer({
       id: meta.id,
       name: meta.name,
@@ -294,17 +302,20 @@ export function useLumen() {
   const handleIncomingDone = useCallback(
     (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => {
       const info = incomingMeta.current.get(meta.id);
-      if (info?.peer === from && info.cancelled) {
-        if (result.diskToken) void window.lumenDesktop?.receiveDiscard(result.diskToken).catch(() => {});
+      if (info?.peer !== from || info.terminal || cancelledIds.current.delete(meta.id)) {
+        if (result.diskToken) {
+          diskTokens.current.delete(result.diskToken);
+          void window.lumenDesktop?.receiveDiscard(result.diskToken).catch(() => {});
+        }
         return;
       }
+      info.terminal = 'done';
       const url = result.blob ? URL.createObjectURL(result.blob) : undefined;
       if (url) blobUrls.current.add(url);
       if (result.diskToken) diskTokens.current.add(result.diskToken);
       patchTransfer(meta.id, { progress: 1, status: 'done', blobUrl: url, diskToken: result.diskToken }, from);
       beep('in');
-      if (info?.peer === from) incomingMeta.current.delete(meta.id);
-      const name = info?.peer === from ? info.meta.name : meta.name;
+      const name = info.meta.name;
       if (result.diskToken) {
         const token = result.diskToken;
         void window.lumenDesktop?.receiveReady?.(token, name).catch(() => {
@@ -318,9 +329,10 @@ export function useLumen() {
 
   const handleIncomingError = useCallback(
     (from: string, id: string, reason: string) => {
-      if (cancelledIds.current.has(id)) {
+      const card = incomingMeta.current.get(id);
+      if (card?.peer !== from || card.terminal) return;
+      if (cancelledIds.current.delete(id)) {
         patchTransfer(id, { status: 'failed', error: '已取消', retryable: false, cancelled: true }, from);
-        cancelledIds.current.delete(id);
       } else {
         patchTransfer(id, { status: 'failed', error: reason }, from);
       }
@@ -502,12 +514,11 @@ export function useLumen() {
             const record = msg.record;
             if (!record) break;
             const mine = record.from === meRef.current?.id;
-            pushMessage(record);
-
             if (record.kind === 'file' && record.file) {
               if ((record.file.mode === 'p2p' || record.file.mode === 'live' || record.file.mode === 'turn') && !mine) {
                 const card = trackIncoming(record.from, record.file);
-                if (!card) break;
+                if (!card || card.announced) break;
+                card.announced = true;
                 card.meta = record.file;
                 const incoming: TransferState = {
                   id: record.file.id,
@@ -544,6 +555,7 @@ export function useLumen() {
               }
             }
 
+            pushMessage(record);
             if (!mine && record.kind !== 'system') {
               beep('in');
               notify('Lumen 新消息', record.kind === 'text' ? record.text : `[${record.kind}] ${record.file?.name || ''}`);
@@ -566,9 +578,9 @@ export function useLumen() {
             if (sig.kind === 'file-cancel') {
               const { fileId } = sig;
               const card = incomingMeta.current.get(fileId);
-              if (!card || card.peer !== msg.from || card.cancelled || cancelledIds.current.has(fileId)
+              if (!card || card.peer !== msg.from || card.terminal || cancelledIds.current.has(fileId)
                 || native?.isReceivingQuic(msg.from, fileId)) break;
-              card.cancelled = true;
+              card.terminal = 'cancelled';
               patchTransfer(fileId, { status: 'failed', error: '对方已取消发送', cancelled: true, waiting: undefined }, msg.from);
               rtcRef.current?.cancelIncoming(fileId, msg.from);
               native?.cancelIncoming(msg.from, fileId);
@@ -764,28 +776,34 @@ export function useLumen() {
           return pair.sas ? [...others, pair] : others;
         }),
         onNativeWaiting: (from, id, state) => {
-          if (incomingMeta.current.get(id)?.peer !== from || cancelledIds.current.has(id)) return false;
+          const card = incomingMeta.current.get(id);
+          if (card?.peer !== from || card.terminal || cancelledIds.current.has(id)) return false;
+          if (state === 'cancelled') {
+            card.terminal = 'cancelled';
+            patchTransfer(id, { status: 'failed', waiting: undefined, error: '对方已取消发送', cancelled: true }, from);
+            return true;
+          }
           setTransfers(prev => {
             const t = prev[id];
             if (t?.peer !== from || t.cancelled || t.status === 'active' || t.status === 'done') return prev;
-            const patch: Partial<TransferState> = state === 'cancelled' || state === 'failed'
-              ? { status: 'failed', waiting: undefined, error: state === 'cancelled' ? '对方已取消发送' : '传输中断，请等对方重新发送' }
+            const patch: Partial<TransferState> = state === 'failed'
+              ? { status: 'failed', waiting: undefined, error: '传输中断，请等对方重新发送' }
               : { status: 'pending', waiting: state, error: undefined };
             return { ...prev, [id]: { ...t, ...patch } };
           });
           return true;
         },
         onNativePhase: (from, id, phase) => {
-          if (cancelledIds.current.has(id)) {
-            if (phase.stage === 'resuming' && phase.bytes === 0) native.cancel(id, true);
+          const card = incomingMeta.current.get(id);
+          if ((card && (card.peer !== from || card.terminal)) || cancelledIds.current.has(id)) {
+            if (phase.stage === 'resuming' && phase.bytes === 0) native.cancelIncoming(from, id, 'quic');
             return;
           }
           patchTransfer(id, { status: 'active', waiting: undefined, phase }, from);
         },
         onNativeStart: (from, meta, offset, mode, route) => {
-          if (cancelledIds.current.has(meta.id)) return native.cancel(meta.id, true);
           const card = trackIncoming(from, meta);
-          if (!card || card.cancelled) return native.cancelIncoming(from, meta.id, route);
+          if (!card || card.terminal || cancelledIds.current.has(meta.id)) return native.cancelIncoming(from, meta.id, route);
           const display = card.meta;
           addTransfer({
             id: meta.id, peer: from, name: display.name, mime: display.mime, size: meta.size,

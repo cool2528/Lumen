@@ -415,14 +415,23 @@ try {
   await shared.locator('.attach-clear').click();
   await shared.evaluate(() => {
     const send = RTCDataChannel.prototype.send;
+    const delayed = new Set(['late.bin', 'declined.bin']);
+    let suppressAbort;
     RTCDataChannel.prototype.send = function (body) {
       if (typeof body === 'string') {
         const msg = JSON.parse(body);
-        if (msg.k === 'meta' && msg.name === 'late.bin') {
-          window.releaseMeta = () => send.call(this, body);
+        if (msg.k === 'meta' && msg.name === 'next.bin') {
+          window.replayMeta = () => send.call(this, body);
+        }
+        if (msg.k === 'meta' && delayed.delete(msg.name)) {
+          if (msg.name === 'late.bin') suppressAbort = msg.id;
+          window.releaseMeta = () => {
+            delete window.releaseMeta;
+            send.call(this, body);
+          };
           return;
         }
-        if (msg.k === 'abort' && window.releaseMeta) return;
+        if (msg.k === 'abort' && msg.id === suppressAbort) return;
       }
       return send.call(this, body);
     };
@@ -451,6 +460,25 @@ try {
   await shareReceiver.locator('.filecard.done').filter({ hasText: 'next.bin' }).waitFor();
   check('直连取消先于首包生效，迟到首包不恢复任务，已收文件和后续传输不受影响',
     await cancelled.isVisible() && await shareReceiver.locator('.filecard.done').filter({ hasText: '小文件.txt' }).isVisible());
+
+  const completed = shareReceiver.locator('.filecard.done').filter({ hasText: 'next.bin' });
+  const savedUrl = await completed.locator('a[download]').getAttribute('href');
+  await shared.evaluate(() => window.replayMeta());
+  await offerSmall('declined.bin');
+  await shared.waitForFunction(() => !!window.releaseMeta);
+  const declined = shareReceiver.locator('.filecard').filter({ hasText: 'declined.bin' });
+  await declined.getByLabel('取消传输 declined.bin').click();
+  await declined.getByText('已取消', { exact: true }).waitFor();
+  await shared.evaluate(() => window.releaseMeta());
+  const rejected = shared.locator('.filecard.failed').filter({ hasText: 'declined.bin' });
+  await rejected.filter({ hasText: '对方已取消接收' }).waitFor({ timeout: 5000 });
+  check('接收方在首包到达前取消，迟到的数据不会生成待保存文件', (await declined.textContent()).includes('已取消')
+    && !await declined.locator('a[download]').count());
+  await rejected.getByRole('button', { name: '重试直连' }).click();
+  await shareReceiver.locator('.filecard.done').filter({ hasText: 'declined.bin' }).waitFor({ timeout: 15000 });
+  check('接收方拒绝的是本轮发送，同一文件可由发送方手动重试', await declined.count() === 1);
+  check('同一文件的重复首包不会覆盖已经收完但尚未保存的文件', savedUrl?.startsWith('blob:')
+    && await completed.locator('a[download]').getAttribute('href') === savedUrl);
   await shared.close();
   await shareReceiver.close();
 
