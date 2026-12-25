@@ -187,7 +187,8 @@ bash scripts/native-network-check.sh
 ## 组网组件与许可
 
 - [Go 模块与依赖版本](../apps/desktop/mesh/go.mod)和 [校验值](../apps/desktop/mesh/go.sum)随源码发布。使用 [EasyTier Go SDK](https://github.com/EasyTier/EasyTier/tree/2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c/easytier-go) 的未修改内嵌核心，核心源码对应[该 SDK 记录的提交](https://github.com/EasyTier/EasyTier/tree/469614084533781d4352668042a31594718f604a)。Tailscale 使用 [tsnet](https://tailscale.com/docs/features/tsnet)。安装包的 `native-notices/Mesh.txt` 包含程序与依赖的许可。
-- 在 `apps/desktop/mesh` 执行 `go test ./...` 即可通过回环网络和本地测试控制服务验证两种通道，无需登录个人账号。修改或替换依赖后，用 `CGO_ENABLED=0 go build -trimpath -o sendshuttle-mesh .` 重建独立程序，Windows 文件名添加 `.exe`。可将其放到桌面端主程序旁重新打包，macOS 需重新签名。仅构建普通版无需 Go。
+- [构建脚本](../apps/desktop/mesh/build.py)会校验 EasyTier Go SDK 的 `udp.go` 和 `listener.go`，在临时副本中修复 UDP 接收和 TCP 接入时并发读取就绪标记的问题。不会改写 Go 模块缓存。升级 SDK 时需复核这两处修改。直接运行 `go build` 会绕过修复。
+- 在 `apps/desktop/mesh` 执行 `python build.py test ./...` 可通过回环网络和本地控制服务验证两种通道，无需登录个人账号。Linux 上可另用 `python build.py test -race -timeout=240s ./...` 检查并发读写。设置 `CGO_ENABLED=0` 后用 `python build.py build sendshuttle-mesh` 重建独立程序，Windows 文件名添加 `.exe`。可将其放到桌面端主程序旁重新打包，macOS 需重新签名。仅构建普通版无需 Go。
 - `node scripts/native-desktop-e2e.mjs --mesh-only` 单独验证组网配对拒绝、取消、混合房间和自动换路。可附加 `--worker` 验证本地 Worker，附加 `--large` 发送 96 MiB 并验证暂停恢复。真实跨网表现仍与防火墙、NAT 和可用专网有关。
 
 ## 实现入口

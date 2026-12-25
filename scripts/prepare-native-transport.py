@@ -31,19 +31,24 @@ def stage_mesh(host, suffix, test):
                                 stdout=subprocess.PIPE if capture else None, encoding="utf-8")
         return result.stdout
 
-    go("build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o", target, ".")
+    def mesh(*args):
+        subprocess.run([sys.executable, "build.py", *args], cwd=source, env=env, check=True)
+
+    mesh("build", target)
     run(target, "--version")
     if test:
         go("mod", "verify")
-        go("test", "-mod=readonly", "-timeout=120s", "./...")
+        mesh("test", "-timeout=120s", "./...")
     deps = go("list", "-mod=readonly", "-deps", "-f",
               "{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}", ".", capture=True)
     toolchain = Path(go("env", "GOROOT", capture=True).strip())
     notices = [
         "SendShuttle Mesh · AGPL-3.0-only · https://github.com/cool2528/SendShuttle\n"
-        "Rebuild or replace the helper with the source in apps/desktop/mesh.\n"
+        "Rebuild or replace the helper with apps/desktop/mesh/build.py.\n"
         "EasyTier is distributed under LGPL 3.0. The unmodified embedded core comes from\n"
         "https://github.com/EasyTier/EasyTier/tree/469614084533781d4352668042a31594718f604a\n"
+        "SendShuttle modifies the Go SDK reactor (udp.go and listener.go) to synchronize\n"
+        "readiness checks. See apps/desktop/mesh/build.py, 2026-12-25.\n"
         "The exact Go dependencies and checksums are in go.mod and go.sum.",
         "Go\n" + (toolchain / "LICENSE").read_text(encoding="utf-8"),
         (ROOT / "LICENSE").read_text(encoding="utf-8"),
