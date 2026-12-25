@@ -145,7 +145,7 @@ async function channelPair(t, { intercept = x => x, writer } = {}) {
     onIncomingProgress() {},
     onIncomingPause: (_, id, paused) => pauses.push(paused),
     onIncomingDone: (_, meta) => completed.push(meta.id),
-    onIncomingError: (_, id, reason) => errors.push(reason),
+    onIncomingError: (_, id, reason, senderCancelled) => errors.push({ reason, senderCancelled }),
   });
   const sender = new RtcManager('sender', {});
   const link = peerId => ({ peerId, mode: 'p2p', closed: false, queue: [], recv: null, outgoing: null });
@@ -190,6 +190,7 @@ test('WebRTC 缓冲区积压时取消立即唤醒发送方，后续文件仍可�
   assert.ok(pair.controls.some(m => m.k === 'abort' && m.reason === '传输已取消'));
   await rejected;
   assert.deepEqual(pair.aborted, [true]);
+  assert.deepEqual(pair.errors, [{ reason: '对方已取消发送', senderCancelled: true }]);
   pair.channel.bufferedAmount = 0;
   await pair.send(Buffer.from('next'));
   assert.equal(Buffer.concat(pair.chunks).toString(), 'next');
@@ -207,6 +208,7 @@ test('WebRTC 内容被修改或最终摘要缺失时双方都不能报成功', a
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(pair.completed, []);
       assert.deepEqual(pair.aborted, [true]);
+      assert.equal(pair.errors[0].senderCancelled, false, '完整性失败允许重新发送');
       assert.equal(pair.controls.some(m => m.k === 'complete'), false);
     });
   }

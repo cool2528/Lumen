@@ -572,13 +572,25 @@ async function checkPreparation() {
   const cancelled = name => b.page.locator('.filecard.failed').filter({ hasText: name })
     .filter({ hasText: '对方已取消发送' }).waitFor();
   await cancelled('limit.bin');
+  // 首包之后由 QUIC 文件通道通知取消，不再发送排队状态。
+  await choose(a.page);
+  await fileCard(b.page, 'active.bin', 'active');
+  await a.page.getByRole('button', { name: '取消传输 active.bin' }).click();
+  await cancelled('active.bin');
+  assert.equal(b.host.received.length, 1);
+  assert.deepEqual(a.host.sent.map(e => e.engine).sort(), ['quic', 'rtc']);
+  assert.ok(a.host.sent.every(e => e.id === b.host.received[0].id), '仅小文件能完成两条发送');
+  console.log('✓ 大文件准备中可暂停，让小文件先发，准备中和接收中取消均通知收件方');
+
   // 在同一已配对会话模拟落盘回调排在取消之后的情况，覆盖发送和接收两种方向。
   const local = { id: 'cancelrecv01', name: 'local-cancel.bin', size: 0, mime: 'application/octet-stream', mode: 'p2p' };
   await a.page.evaluate(file => window.roomSocket.send(JSON.stringify({
     t: 'chat', kind: 'file', text: '', file, to: ['prepclient02'],
   })), local);
   await b.page.getByRole('button', { name: '取消传输 local-cancel.bin' }).click();
-  const remote = await a.page.evaluate(() => window.announced.find(file => file.name === 'limit.bin'));
+  const remote = await a.page.evaluate(() => window.announced.filter(file => ['limit.bin', 'active.bin'].includes(file.name)));
+  assert.equal(remote.length, 2);
+  const files = [...remote, local];
   const callbacks = await b.page.evaluate(({ session, files }) => {
     const result = [];
     const desktop = window.lumenDesktop;
@@ -589,20 +601,12 @@ async function checkPreparation() {
       window.dispatchNative({ kind: 'received', session, meta, token: meta.id });
     }
     return result;
-  }, { session: b.host.received[0].session, files: [remote, local] });
-  assert.deepEqual(callbacks, [['discard', remote.id], ['discard', local.id]]);
+  }, { session: b.host.received[0].session, files });
+  assert.deepEqual(callbacks, files.map(file => ['discard', file.id]));
   await cancelled('limit.bin');
+  await cancelled('active.bin');
   await b.page.locator('.filecard.failed').filter({ hasText: local.name }).getByText('已取消', { exact: true }).waitFor();
   console.log('✓ QUIC 取消后的迟到首包和完成回调只清理临时文件，不加入待保存列表');
-  // After the receiver starts, QUIC delivers the cancellation instead of the pending signal.
-  await choose(a.page);
-  await fileCard(b.page, 'active.bin', 'active');
-  await a.page.getByRole('button', { name: '取消传输 active.bin' }).click();
-  await cancelled('active.bin');
-  assert.equal(b.host.received.length, 1);
-  assert.deepEqual(a.host.sent.map(e => e.engine).sort(), ['quic', 'rtc']);
-  assert.ok(a.host.sent.every(e => e.id === b.host.received[0].id), '仅小文件能完成两条发送');
-  console.log('✓ 大文件准备中可暂停，让小文件先发，准备中和接收中取消均通知收件方');
 }
 
 try {

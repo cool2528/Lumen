@@ -72,7 +72,7 @@ export type RtcHooks = {
   onIncomingProgress: (from: string, id: string, received: number, total: number) => void;
   onIncomingPause?: (from: string, id: string, paused: boolean) => void;
   onIncomingDone: (from: string, meta: IncomingMeta, result: { blob?: Blob; onDisk: boolean; diskToken?: string }) => void;
-  onIncomingError: (from: string, id: string, reason: string) => void;
+  onIncomingError: (from: string, id: string, reason: string, senderCancelled?: boolean) => void;
   onLinkState: (peerId: string, state: 'connecting' | 'open' | 'closed') => void;
   onLinkDetail?: (peerId: string, detail: LinkDetailInfo) => void;
   onTurnState?: (session: string, peerId: string, open: boolean) => void;
@@ -185,7 +185,7 @@ function errorText(err: unknown, fallback: string): string {
 function peerAbort(reason: unknown, receiving: boolean) {
   switch (reason) {
     case 'cancelled': case '已取消': case '传输已取消':
-      return { error: receiving ? '对方已取消发送' : '对方已取消接收', discard: true };
+      return { error: receiving ? '对方已取消发送' : '对方已取消接收', discard: true, senderCancelled: receiving };
     case 'source-changed': case '源文件已变化，请重新选择':
       return { error: '源文件已变化，请重新选择', discard: true };
     case 'integrity': case '文件完整性校验失败，请重新发送':
@@ -519,8 +519,8 @@ export class RtcManager {
         this.hooks.onIncomingPause?.(link.peerId, msg.id, msg.paused);
       }
       if (msg?.k === 'abort' && receiving && receiving.meta.id === msg.id && (!receiving.flow || receiving.attempt === msg.attempt)) {
-        const { error, discard } = peerAbort(msg.reason, true);
-        this.failReceive(link, receiving, error, 'peer-abort', discard);
+        const failure = peerAbort(msg.reason, true);
+        this.failReceive(link, receiving, failure.error, 'peer-abort', failure);
       }
       if (msg?.k === 'restart' && receiving?.canRestart && receiving.meta.id === msg.id && receiving.attempt === msg.attempt) {
         receiving.canRestart = false;
@@ -534,7 +534,7 @@ export class RtcManager {
           link.dc?.send(JSON.stringify({ k: 'ready', id: msg.id, attempt: msg.attempt, offset: 0,
             integrity: 'sha256', ackEvery: receiving.ackEvery }));
         });
-        void receiving.writing.catch(err => this.failReceive(link, receiving, errorText(err, '重新接收失败'), 'restart', true));
+        void receiving.writing.catch(err => this.failReceive(link, receiving, errorText(err, '重新接收失败'), 'restart', { discard: true }));
       }
       if (msg?.k === 'meta') {
         const meta: IncomingMeta = {
@@ -607,7 +607,7 @@ export class RtcManager {
           diagnostic('transfer.complete', { direction: 'in', peer: link.peerId, transfer: recv.meta.id,
             attempt: recv.attempt, mode: link.mode, writtenBytes: recv.written });
         });
-        void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '保存接收文件失败'), 'finish-writer', true));
+        void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '保存接收文件失败'), 'finish-writer', { discard: true }));
       }
       return;
     }
@@ -664,14 +664,15 @@ export class RtcManager {
     void recv.writing.catch((err) => this.failReceive(link, recv, errorText(err, '写入接收文件失败'), 'write'));
   }
 
-  private failReceive(link: FileLink, recv: Recv, reason: string, stage = 'receive', discard = false): void {
+  private failReceive(link: FileLink, recv: Recv, reason: string, stage = 'receive',
+    { discard = false, senderCancelled = false }: { discard?: boolean; senderCancelled?: boolean } = {}): void {
     if (recv.failed) return;
     recv.failed = true;
     diagnostic('transfer.failed', { direction: 'in', peer: link.peerId, transfer: recv.meta.id, attempt: recv.attempt,
       mode: link.mode, stage, error: failureKind(reason), bytes: recv.meta.size, receivedBytes: recv.received, writtenBytes: recv.written });
     if (link.recv === recv) link.recv = null;
     void recv.writing.catch(() => {}).then(() => recv.writer.then((writer) => writer.abort(discard)).catch(() => {}));
-    this.hooks.onIncomingError(link.peerId, recv.meta.id, reason);
+    this.hooks.onIncomingError(link.peerId, recv.meta.id, reason, senderCancelled);
     if (link.dc?.readyState === 'open') {
       try { link.dc.send(JSON.stringify({ k: 'abort', id: recv.meta.id, attempt: recv.attempt, reason })); } catch { /* 已断开 */ }
     }
@@ -811,7 +812,7 @@ export class RtcManager {
     const link = [...this.links.values(), ...this.liveLinks.values()]
       .find(l => (!from || l.peerId === from) && l.recv?.meta.id === id);
     if (link?.recv) {
-      this.failReceive(link, link.recv, from ? '对方已取消发送' : '对方已取消接收', 'cancel', true);
+      this.failReceive(link, link.recv, from ? '对方已取消发送' : '对方已取消接收', 'cancel', { discard: true, senderCancelled: !!from });
     }
     // TURN 首包未到时还没有 recv，也要释放这次专用连接。
     for (const turn of this.links.values()) {

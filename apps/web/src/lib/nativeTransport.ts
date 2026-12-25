@@ -357,7 +357,7 @@ export class NativeTransport {
         if (event.direction === 'in') {
           link.pending.delete(event.id);
           link.incoming.delete(event.id);
-          this.hooks.onIncomingError(peer, event.id, reasonText(event.reason, event.direction));
+          this.hooks.onIncomingError(peer, event.id, reasonText(event.reason, event.direction), event.reason === 'peer-abort');
         } else {
           const task = link.sending(event.id);
           if (!task) break;

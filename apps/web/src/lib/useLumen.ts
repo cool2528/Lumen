@@ -340,16 +340,17 @@ export function useLumen() {
   );
 
   const handleIncomingError = useCallback(
-    (from: string, id: string, reason: string) => {
+    (from: string, id: string, reason: string, senderCancelled = false) => {
       const card = incomingMeta.current.get(id);
       if (card?.peer !== from || card.terminal) return;
+      if (senderCancelled) return markSenderCancelled(card);
       if (cancelledIds.current.delete(id)) {
         patchTransfer(id, { status: 'failed', error: '已取消', retryable: false, cancelled: true }, from);
       } else {
         patchTransfer(id, { status: 'failed', error: reason }, from);
       }
     },
-    [patchTransfer],
+    [markSenderCancelled, patchTransfer],
   );
 
   const cancelTransfer = useCallback((fileId: string) => {
