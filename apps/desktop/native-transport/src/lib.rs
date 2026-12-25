@@ -7,7 +7,7 @@ mod rtc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     net::{SocketAddr, ToSocketAddrs},
@@ -264,7 +264,9 @@ struct Bus {
     fingerprint: OnceLock<String>,
     decision: Mutex<Option<Decision>>,
     confirm: Condvar,
-    cancelled: Mutex<HashSet<String>>,
+    // A prefix check runs on the session thread and can finish before it
+    // processes Message::Cancel. Keep the requested discard policy here too.
+    cancelled: Mutex<HashMap<String, bool>>,
 }
 
 impl Bus {
@@ -284,7 +286,7 @@ impl Bus {
     }
 
     fn cancelled(&self, id: &str) -> bool {
-        self.stopping.load(Ordering::Acquire) || self.cancelled.lock().unwrap().contains(id)
+        self.stopping.load(Ordering::Acquire) || self.cancelled.lock().unwrap().contains_key(id)
     }
 }
 
@@ -484,7 +486,7 @@ impl Transport {
                     fingerprint: OnceLock::new(),
                     decision: Mutex::new(None),
                     confirm: Condvar::new(),
-                    cancelled: Mutex::new(HashSet::new()),
+                    cancelled: Mutex::new(HashMap::new()),
                 });
                 let owner = Session {
                     id: session.clone(),
@@ -543,7 +545,7 @@ impl Transport {
                 discard,
             } => {
                 let bus = self.bus(&session)?;
-                bus.cancelled.lock().unwrap().insert(id.clone());
+                bus.cancelled.lock().unwrap().insert(id.clone(), discard);
                 bus.post(Message::Cancel(id, discard));
             }
             Action::Send {

@@ -182,6 +182,19 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : fallback;
 }
 
+function peerAbort(reason: unknown, receiving: boolean) {
+  switch (reason) {
+    case 'cancelled': case '已取消': case '传输已取消':
+      return { error: receiving ? '对方已取消发送' : '对方已取消接收', discard: true };
+    case 'source-changed': case '源文件已变化，请重新选择':
+      return { error: '源文件已变化，请重新选择', discard: true };
+    case 'integrity': case '文件完整性校验失败，请重新发送':
+      return { error: '文件完整性校验失败，请重新发送', discard: true };
+    default:
+      return { error: String(reason || (receiving ? '发送方已中止传输' : '接收方无法接收文件')).slice(0, 200), discard: false };
+  }
+}
+
 export class RtcManager {
   private myId: string;
   private readonly hooks: RtcHooks;
@@ -497,7 +510,7 @@ export class RtcManager {
           if (outgoing.integrity && msg.sha256 !== outgoing.sha256) outgoing.error = '接收方完整性校验失败';
           else outgoing.complete = true;
         }
-        else if (msg.k === 'abort') outgoing.error = String(msg.reason || '接收方无法接收文件').slice(0, 200);
+        else if (msg.k === 'abort') outgoing.error = peerAbort(msg.reason, false).error;
         for (const wake of outgoing.waiters) wake();
       }
       const receiving = link.recv;
@@ -506,9 +519,8 @@ export class RtcManager {
         this.hooks.onIncomingPause?.(link.peerId, msg.id, msg.paused);
       }
       if (msg?.k === 'abort' && receiving && receiving.meta.id === msg.id && (!receiving.flow || receiving.attempt === msg.attempt)) {
-        const cancelled = ['cancelled', '已取消', '传输已取消'].includes(msg.reason);
-        const reason = cancelled ? '对方已取消发送' : String(msg.reason || '发送方已中止传输').slice(0, 200);
-        this.failReceive(link, receiving, reason, 'peer-abort', cancelled || ['source-changed', 'integrity'].includes(msg.reason));
+        const { error, discard } = peerAbort(msg.reason, true);
+        this.failReceive(link, receiving, error, 'peer-abort', discard);
       }
       if (msg?.k === 'restart' && receiving?.canRestart && receiving.meta.id === msg.id && receiving.attempt === msg.attempt) {
         receiving.canRestart = false;

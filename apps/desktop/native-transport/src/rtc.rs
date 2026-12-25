@@ -13,6 +13,16 @@ const TURN_WINDOW: u64 = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 
+// Older WebViews send the displayed error text instead of a protocol code.
+fn incoming_abort(reason: &str) -> (&'static str, bool) {
+    match reason {
+        "cancelled" | "已取消" | "传输已取消" => ("peer-abort", true),
+        "source-changed" | "源文件已变化，请重新选择" => ("source-changed", true),
+        "integrity" | "文件完整性校验失败，请重新发送" => ("integrity", true),
+        _ => ("interrupted", false),
+    }
+}
+
 // A cumulative ACK advances the right edge immediately. Sample one full
 // window before adjusting it, independently of SCTP congestion control.
 struct FlowWindow {
@@ -213,11 +223,11 @@ impl Channel<'_> {
     fn abort_receive(&mut self, reason: &str, discard: bool) {
         if let Some(rx) = self.incoming.take() {
             self.control(json!({"k":"abort","id":rx.meta.id,"attempt":rx.attempt,"reason":reason}));
-            self.session.failed(&rx.meta.id, "in", reason);
             drop(rx.file);
             if discard {
                 let _ = fs::remove_file(rx.path);
             }
+            self.session.failed(&rx.meta.id, "in", reason);
         }
     }
 
@@ -253,14 +263,21 @@ impl Channel<'_> {
         if integrity && path.exists() {
             self.control(json!({"k":"checking","id":meta.id,"attempt":attempt}));
             self.flush_controls()?;
+            self.session.phase(&meta.id, "in", "resuming", 0, meta.size);
+        }
+        let partial = Partial::open(&path, meta.size, integrity, || {
+            self.session.bus.cancelled(&meta.id)
+        });
+        if matches!(partial, Err("cancelled"))
+            && self.session.bus.cancelled.lock().unwrap().get(&meta.id) == Some(&true)
+        {
+            let _ = fs::remove_file(&path);
         }
         let Partial {
             file,
             offset,
             digest,
-        } = Partial::open(&path, meta.size, integrity, || {
-            self.session.bus.cancelled(&meta.id)
-        })?;
+        } = partial?;
         self.session
             .emit(json!({"kind":"incoming","meta":meta,"offset":offset}));
         let ack_every = if self.session.turn.is_some() {
@@ -401,13 +418,11 @@ impl Channel<'_> {
                             .emit(json!({"kind":"pause","id":id,"paused":paused}));
                     }
                 }
-                "abort" => self.abort_receive(
-                    "peer-abort",
-                    matches!(
-                        msg["reason"].as_str(),
-                        Some("cancelled" | "source-changed" | "integrity")
-                    ),
-                ),
+                "abort" => {
+                    let (reason, discard) =
+                        incoming_abort(msg["reason"].as_str().unwrap_or_default());
+                    self.abort_receive(reason, discard);
+                }
                 _ => {}
             }
         }
@@ -500,6 +515,7 @@ impl Channel<'_> {
             }
             "abort" => {
                 let reason = match msg["reason"].as_str().unwrap_or_default() {
+                    "cancelled" | "对方已取消接收" => "peer-declined",
                     "disk-full" => "disk-full",
                     "integrity" => "integrity",
                     s if s.contains("200 MiB") => "browser-limit",

@@ -77,7 +77,7 @@ async function desktop(page, folder, sources) {
     });
   });
   const host = {
-    received, sent, pid: child.pid, trustedConnections: 0,
+    received, sent, folder, pid: child.pid, trustedConnections: 0,
     breakNextQuicSend() { failQuicSend = true; },
     async stop() {
       closing = true;
@@ -447,6 +447,7 @@ async function checkDirect() {
     : '✓ 未勾选信任时重新核对安全码，仅补发未完成的成员');
 
   if (large) {
+    await checkBrowserAbort(c.page, [a, b]);
     await choose(a.page);
     const failure = await fileCard(a.page,'limit.bin','failed',180000);
     assert.match(await failure.textContent(),/200 MiB/);
@@ -456,6 +457,58 @@ async function checkDirect() {
     console.log('✓ 200 MiB + 1 字节的文件，未声明上限的旧网页拒绝，桌面端完成并核对一致');
     await checkSaveAll(b);
   }
+}
+
+async function checkBrowserAbort(page, receivers) {
+  // 只放行第一段真实数据，等两个原生接收端都写入后，再只通过文件通道取消。
+  await page.evaluate(() => {
+    const send = RTCDataChannel.prototype.send;
+    const signal = WebSocket.prototype.send;
+    const sent = new Map();
+    window.acked = new Set();
+    window.dropped = 0;
+    WebSocket.prototype.send = function (data) {
+      if (typeof data === 'string' && JSON.parse(data).data?.kind === 'file-cancel') {
+        window.dropped++;
+        return;
+      }
+      return signal.call(this, data);
+    };
+    RTCDataChannel.prototype.send = function (data) {
+      if (typeof data === 'string' && JSON.parse(data).k === 'meta') {
+        sent.set(this, 0);
+        this.addEventListener('message', e => {
+          if (typeof e.data === 'string' && JSON.parse(e.data).k === 'ack') window.acked.add(this);
+        });
+      } else if (typeof data !== 'string') {
+        if (sent.get(this) >= 256 * 1024) return;
+        sent.set(this, sent.get(this) + data.byteLength);
+      }
+      return send.call(this, data);
+    };
+    window.restoreChannel = () => {
+      RTCDataChannel.prototype.send = send;
+      WebSocket.prototype.send = signal;
+    };
+  });
+  const name = 'in-band.bin';
+  await page.locator('input[type=file][multiple]').setInputFiles({
+    name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(2 * 1024 * 1024),
+  });
+  await page.locator('.attach-send').click();
+  await page.waitForFunction(n => window.acked.size === n, receivers.length);
+  const { id } = await page.evaluate(() => window.announced.at(-1));
+  const parts = async host => (await readdir(host.folder, { recursive: true }))
+    .filter(p => path.basename(p).startsWith(id + '-') && p.endsWith('.part'));
+  for (const { host } of receivers) assert.equal((await parts(host)).length, 1);
+  await page.getByLabel('取消传输 ' + name).click();
+  for (const { host, page: receiver } of receivers) {
+    await receiver.locator('.filecard.failed').filter({ hasText: name }).filter({ hasText: '对方已取消发送' }).waitFor();
+    assert.deepEqual(await parts(host), []);
+  }
+  assert.equal(await page.evaluate(() => window.dropped), receivers.length);
+  await page.evaluate(() => window.restoreChannel());
+  console.log('✓ 房间取消通知丢失时，两台原生接收端仍识别浏览器中止通知并删除断点');
 }
 
 async function checkSaveAll({ page, host }) {

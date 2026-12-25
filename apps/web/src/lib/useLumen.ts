@@ -793,10 +793,10 @@ export function useLumen() {
           });
           return true;
         },
-        onNativePhase: (from, id, phase) => {
+        onNativePhase: (from, id, phase, route) => {
           const card = incomingMeta.current.get(id);
           if ((card && (card.peer !== from || card.terminal)) || cancelledIds.current.has(id)) {
-            if (phase.stage === 'resuming' && phase.bytes === 0) native.cancelIncoming(from, id, 'quic');
+            if (phase.stage === 'resuming' && phase.bytes === 0) native.cancelIncoming(from, id, route);
             return;
           }
           patchTransfer(id, { status: 'active', waiting: undefined, phase }, from);

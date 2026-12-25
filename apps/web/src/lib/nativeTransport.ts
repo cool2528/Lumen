@@ -59,7 +59,7 @@ export interface NativeBridge {
 
 type Hooks = RtcHooks & {
   onNativeWaiting: (peer: string, id: string, state: PendingState) => boolean;
-  onNativePhase: (peer: string, id: string, phase: TransferPhase) => void;
+  onNativePhase: (peer: string, id: string, phase: TransferPhase, route: Engine | 'native-turn') => void;
   onPair: (pair: PairRequest) => void;
   onNativeStart: (peer: string, meta: IncomingMeta, offset: number, mode: 'p2p' | 'turn', route: Engine | 'native-turn') => void;
 };
@@ -118,6 +118,8 @@ const reasonText = (reason: string, direction?: 'in' | 'out') => {
     case 'source': case 'quic-source': return '源文件读取失败，请重新选择';
     case 'authentication': case 'rejected': return '安全码未确认，已停止本次传输';
     case 'peer-abort': return direction === 'in' ? '对方已取消发送' : '对方已取消或无法接收文件';
+    case 'peer-declined': return '对方已取消接收';
+    case 'interrupted': return '发送方已中止传输';
     case 'cancelled': return '传输已取消';
     case 'timeout': return '等待对方确认超时，请重试';
     default: return '直连已中断，请重试';
@@ -319,10 +321,11 @@ export class NativeTransport {
         const { stage, bytes, total, id } = event;
         if (event.direction === 'in') {
           if (stage === 'resuming') {
+            if (link.turn) window.clearTimeout(link.timer);
             link.pending.delete(id);
             link.incoming.add(id);
           }
-          if (link.incoming.has(id)) this.hooks.onNativePhase(peer, id, { stage, bytes, total });
+          if (link.incoming.has(id)) this.hooks.onNativePhase(peer, id, { stage, bytes, total }, link.turn ? 'native-turn' : engine);
         } else link.sending(id)?.phase({ stage, bytes, total });
         break;
       }
@@ -608,7 +611,7 @@ export class NativeTransport {
   /** 房间通知只处理 RTC，QUIC 仅由本机接收事件明确指定。 */
   cancelIncoming(peer: string, id: string, route?: Engine | 'native-turn'): void {
     const turn = this.turns.get(peer + '/' + id);
-    const link = route === 'quic' ? this.links.quic.get(peer) : turn ?? this.links.rtc.get(peer);
+    const link = route && route !== 'native-turn' ? this.links[route].get(peer) : turn ?? this.links.rtc.get(peer);
     if (link?.incoming.has(id)) this.command(link, { op: 'cancel', id, discard: true });
     else if (link?.turn && !link.turn.sender) this.close(link, 'cancelled');
   }
