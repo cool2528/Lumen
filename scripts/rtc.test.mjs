@@ -104,11 +104,21 @@ test('房间号和完整邀请保留目的地，错误输入不会被截成别�
   }
 });
 
-// 用内存通道只改一处数据或控制帧，仍走实际的浏览器收发逻辑。
-async function channelPair(t, { intercept = x => x, writer } = {}) {
+function mockWindow(t) {
   const original = { window: globalThis.window, location: globalThis.location };
   globalThis.location = { origin: 'http://localhost' };
   globalThis.window = { location: globalThis.location };
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+}
+
+// 用内存通道只改一处数据或控制帧，仍走实际的浏览器收发逻辑。
+async function channelPair(t, { intercept = x => x, writer } = {}) {
+  mockWindow(t);
   const { RtcManager } = await import('../apps/web/src/lib/rtc.ts');
   const chunks = [], completed = [], errors = [], controls = [], aborted = [], pauses = [];
   const receiver = new RtcManager('receiver', {
@@ -142,10 +152,6 @@ async function channelPair(t, { intercept = x => x, writer } = {}) {
   t.after(() => {
     sender.dispose();
     receiver.dispose();
-    for (const [key, value] of Object.entries(original)) {
-      if (value === undefined) delete globalThis[key];
-      else globalThis[key] = value;
-    }
   });
   return {
     chunks, completed, errors, controls, aborted, pauses,
@@ -378,6 +384,32 @@ test('原生 WebRTC 接收方就绪后固定协议，聚合进度只计算每人
   assert.deepEqual(delivery.update('a', 80, 100), { progress: 0.9, complete: false });
   assert.equal(delivery.update('a', 100, 100).complete, true);
   assert.equal(delivery.directOnly, false);
+});
+
+test('QUIC 在暂存时暂停大文件也能让出队列，恢复时不会重复发送', async t => {
+  mockWindow(t);
+  const upload = Promise.withResolvers();
+  const sent = [];
+  Object.assign(window, { setTimeout, clearTimeout, lumenDesktop: { transport: {
+    upload: () => upload.promise,
+    command: async action => { if (action.op === 'send') sent.push(action); },
+  } } });
+  const { NativeTransport } = await import('../apps/web/src/lib/nativeTransport.ts');
+  const native = new NativeTransport('self', { sendSignal: () => true });
+  const link = native.create('peer', 'quic');
+  clearTimeout(link.timer);
+  link.open = true;
+  const enqueue = (id, file) => native.enqueue('peer', 'quic', id, file, () => {}, assert.fail, () => {});
+  enqueue('big', new File([new Uint8Array(512 * 1024)], 'paste.bin'));
+  enqueue('small', { token: 'picked', name: 'small.txt', size: 1 });
+  native.pause('big', true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent.map(s => s.meta.id), ['small']);
+  native.event({ kind: 'sent', session: link.session, id: 'small', attempt: sent[0].attempt });
+  native.pause('big', false);
+  upload.resolve({ token: 'staged' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent.map(s => s.token), ['picked', 'staged']);
 });
 
 test('大 Blob 多路发送只暂存一次，取消与令牌返回同时发生仍释放源', async t => {

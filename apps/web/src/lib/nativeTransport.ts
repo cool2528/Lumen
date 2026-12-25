@@ -564,7 +564,8 @@ export class NativeTransport {
       return;
     }
     void nativeToken(file).then(token => {
-      if (link.current !== task || !link.open) return;
+      // 暂存完成前暂停又恢复，会有两个回调等待同一个令牌。
+      if (link.current !== task || task.started || !link.open) return;
       const meta = { id, name: file.name.slice(0, 180), size: file.size, mime: file.type || 'application/octet-stream' };
       diagnostic('transfer.start', { peer: link.peer, engine: link.engine, transfer: id, direction: 'out', bytes: file.size });
       task.started = true;
@@ -590,8 +591,8 @@ export class NativeTransport {
           if (!paused) this.pump(link);
           continue;
         }
-        if (task.started && paused) {
-          this.command(link, { op: 'pause', id, paused: true });
+        if (paused) {
+          if (task.started) this.command(link, { op: 'pause', id, paused: true });
           link.current = undefined;
           link.queue.unshift(task);
           this.pump(link);
