@@ -87,6 +87,9 @@ export type DownloadState = {
 };
 
 const P2P_WAIT = P2P_TIMEOUT;
+// 已经在入房时启动了 WebRTC。双方有共同的备用通道时，提早尝试它，
+// 原来的 RTC 仍在后台连接，无需先耗尽整段 ICE 超时。
+const MESH_AFTER_MS = 4000;
 const ROOM_MESSAGE_LIMIT = 400;
 const FILE_ID = /^[a-z0-9-]{6,64}$/;
 export const MAX_STORAGE_RELAY = 25 * 1024 * 1024;
@@ -1053,7 +1056,9 @@ export function useSendShuttle() {
           const direct = native?.rtc ? native : null;
           routes.set(p.id, direct ? 'rtc' : 'webview');
           // RTC 已在入房时预热。QUIC 预协商与首次 ICE 等待共用一段时间。
-          const wait = Math.max(2000, P2P_WAIT - Math.round(performance.now() - started));
+          const canUseBackup = !previous && plan.backups.length > 0;
+          const elapsed = Math.round(performance.now() - started);
+          const wait = canUseBackup ? Math.max(0, MESH_AFTER_MS - elapsed) : Math.max(2000, P2P_WAIT - elapsed);
           if (direct) {
             if (await direct.waitRtc(p.id, wait, !!retryId)) return 'open';
           } else {
@@ -1061,7 +1066,7 @@ export function useSendShuttle() {
             if (retryId && !rtc.isOpen(p.id)) rtc.restart(p.id);
             if (rtc.isOpen(p.id) || await rtc.waitOpen(p.id, wait, fileId)) return 'open';
           }
-          if (!previous && plan.backups.length && canContinue()) {
+          if (canUseBackup && canContinue()) {
             patchTransfer(fileId, { retryingDirect: true });
             const result = await backups();
             if (result !== 'unavailable') return result;

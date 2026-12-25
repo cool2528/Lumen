@@ -678,7 +678,10 @@ async function checkMesh() {
   pages.push(sender.page, receiver.page);
   await sender.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('2 人'));
   await choose(sender.page);
-  await pair(sender.page,receiver.page,true);
+  await Promise.all([
+    receiver.page.waitForFunction(() => window.meshOffers.includes('easytier'), null, { timeout: 10000 }),
+    pair(sender.page,receiver.page,true),
+  ]);
   await fileCard(receiver.page,'retry.bin');
   await fileCard(sender.page,'retry.bin');
   await verifyNative(receiver.host,sources[2],sender.host.sent[0].id,'easytier');
