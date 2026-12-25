@@ -11,10 +11,10 @@
  *         npm run serve      (构建前端后启动)
  * 环境变量：
  *   PORT              默认 8787
- *   LUMEN_DATA        中转文件目录，默认 ./data
- *   LUMEN_WEB_DIST    前端构建产物目录
- *   LUMEN_HOST        监听地址，默认 0.0.0.0
- *   LUMEN_TAILNET_HOST  Tailscale 模式监听地址，同时监听本机回环
+ *   SENDSHUTTLE_DATA        中转文件目录，默认 ./data
+ *   SENDSHUTTLE_WEB_DIST    前端构建产物目录
+ *   SENDSHUTTLE_HOST        监听地址，默认 0.0.0.0
+ *   SENDSHUTTLE_TAILNET_HOST  Tailscale 模式监听地址，同时监听本机回环
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -40,11 +40,13 @@ import { advertise, lanAddresses, type Advertiser } from './discovery.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const TAILNET_HOST = process.env.LUMEN_TAILNET_HOST || '';
-const HOST = TAILNET_HOST ? '127.0.0.1' : process.env.LUMEN_HOST || '0.0.0.0';
+// 新变量优先。空串可显式清除从父进程继承的旧值，例如退出组网模式。
+const config = (key: string) => process.env[`SENDSHUTTLE_${key}`] ?? process.env[`LUMEN_${key}`];
+const TAILNET_HOST = config('TAILNET_HOST') || '';
+const HOST = TAILNET_HOST ? '127.0.0.1' : config('HOST') || '0.0.0.0';
 const hosts = [...new Set([TAILNET_HOST || HOST, HOST])];
-const DATA_DIR = path.resolve(process.env.LUMEN_DATA || path.resolve(HERE, '../data'));
-const WEB_DIST = path.resolve(process.env.LUMEN_WEB_DIST || path.resolve(HERE, '../../web/dist'));
+const DATA_DIR = path.resolve(config('DATA') || path.resolve(HERE, '../data'));
+const WEB_DIST = path.resolve(config('WEB_DIST') || path.resolve(HERE, '../../web/dist'));
 
 const hub = new RoomHub(Boolean(TAILNET_HOST));
 const store = new FileStore(DATA_DIR);

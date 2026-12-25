@@ -784,7 +784,7 @@ fn read_connection(settings_path: &Path) -> ConnectionSettings {
             settings = saved;
         }
     }
-    if let Ok(env_url) = std::env::var("LUMEN_URL") {
+    if let Ok(env_url) = std::env::var("SENDSHUTTLE_URL").or_else(|_| std::env::var("LUMEN_URL")) {
         if !env_url.trim().is_empty() {
             if let Ok(origin) = normalize_origin(&env_url) {
                 settings.cloud_url = origin;
@@ -1063,10 +1063,10 @@ async fn spawn_server(app: &AppHandle, shared: &Shared, tailnet_host: Option<Str
     hide_window_std(&mut cmd)
         .arg(&script)
         .env("PORT", port.to_string())
-        .env("LUMEN_HOST", host)
-        .env("LUMEN_TAILNET_HOST", tailnet_host.clone().unwrap_or_default())
-        .env("LUMEN_WEB_DIST", &web_dist)
-        .env("LUMEN_DATA", &data_dir)
+        .env("SENDSHUTTLE_HOST", host)
+        .env("SENDSHUTTLE_TAILNET_HOST", tailnet_host.clone().unwrap_or_default())
+        .env("SENDSHUTTLE_WEB_DIST", &web_dist)
+        .env("SENDSHUTTLE_DATA", &data_dir)
         .stdin(Stdio::null());
     let child = cmd
         .spawn()
@@ -1595,7 +1595,7 @@ fn native_triple() -> &'static str {
 }
 
 fn resolve_native_peer() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("LUMEN_NATIVE_P2P_BIN") {
+    if let Ok(p) = std::env::var("SENDSHUTTLE_NATIVE_P2P_BIN").or_else(|_| std::env::var("LUMEN_NATIVE_P2P_BIN")) {
         let pb = PathBuf::from(&p);
         if pb.exists() {
             return Some(pb);
@@ -1674,7 +1674,7 @@ async fn native_p2p_status() -> Value {
 
 #[tauri::command]
 async fn native_p2p_stun_test(stun_server: Option<String>) -> Result<Value, String> {
-    let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 LUMEN_NATIVE_P2P_BIN）".to_string())?;
+    let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 SENDSHUTTLE_NATIVE_P2P_BIN）".to_string())?;
     let result_path = std::env::temp_dir().join(format!("lumen-native-stun-{}.json", random_hex(6)));
     let result_arg = result_path.to_string_lossy().to_string();
     let stun = match stun_server.filter(|s| !s.trim().is_empty()) {
@@ -1749,7 +1749,7 @@ async fn native_p2p_manual_start(app: AppHandle, shared: State<'_, Shared>, role
     if role != "offer" && role != "answer" {
         return Err("无效的配对角色".into());
     }
-    let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 LUMEN_NATIVE_P2P_BIN）".to_string())?;
+    let bin = resolve_native_peer().ok_or_else(|| "未找到 NativeP2P 组件（请确认已随应用打包，或设置 SENDSHUTTLE_NATIVE_P2P_BIN）".to_string())?;
     stop_native_session(&shared);
     let result_path = std::env::temp_dir().join(format!("lumen-native-manual-{}-{}.json", role, random_hex(6)));
 

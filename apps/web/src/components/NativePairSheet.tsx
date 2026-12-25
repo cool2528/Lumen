@@ -171,7 +171,7 @@ export default function NativePairSheet({ peers = [], incomingSignal, onSendSign
             ) : status.available ? (
               <p className="native-status ok">已就绪 · {status.version || 'NativeP2P'}</p>
             ) : (
-              <p className="native-status">未找到 NativeP2P 组件（打包版应随附；开发版可用环境变量 LUMEN_NATIVE_P2P_BIN 指定 p2p_peer 路径）</p>
+              <p className="native-status">未找到 NativeP2P 组件（打包版应随附；开发版可用环境变量 SENDSHUTTLE_NATIVE_P2P_BIN 指定 p2p_peer 路径）</p>
             )}
           </section>
 

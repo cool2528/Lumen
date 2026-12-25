@@ -161,7 +161,7 @@ function installTauriShim(): void {
 installTauriShim();
 
 // 原生 App 的页面来自本地 WebView，服务端地址由用户设置，可随时修改。
-export const IS_NATIVE_APP = import.meta.env?.VITE_LUMEN_NATIVE_APP === 'true';
+export const IS_NATIVE_APP = (import.meta.env?.VITE_SENDSHUTTLE_NATIVE_APP ?? import.meta.env?.VITE_LUMEN_NATIVE_APP) === 'true';
 export const IS_DESKTOP_APP = !!window.lumenDesktop?.isDesktop;
 export let DESKTOP_CONNECTION = IS_DESKTOP_APP ? window.lumenDesktop?.connection || null : null;
 const SERVER_KEY = 'lumen-server-origin';
@@ -175,7 +175,7 @@ function desktopInviteOrigin(connection: LumenDesktopConnection): string | null 
 export let HOME_ORIGIN = DESKTOP_CONNECTION
   ? DESKTOP_CONNECTION.mode === 'cloud' ? DESKTOP_CONNECTION.cloudUrl : DESKTOP_CONNECTION.localOrigin
   : IS_DESKTOP_APP ? DEFAULT_SERVICE
-  : IS_NATIVE_APP ? localStorage.getItem(SERVER_KEY) || import.meta.env.VITE_LUMEN_SERVER_URL || DEFAULT_SERVICE : location.origin;
+  : IS_NATIVE_APP ? localStorage.getItem(SERVER_KEY) || import.meta.env.VITE_SENDSHUTTLE_SERVER_URL || import.meta.env.VITE_LUMEN_SERVER_URL || DEFAULT_SERVICE : location.origin;
 export let ORIGIN = HOME_ORIGIN;
 export let ROOM_MODE = DESKTOP_CONNECTION?.mode;
 let homeInvite: string | null = DESKTOP_CONNECTION ? desktopInviteOrigin(DESKTOP_CONNECTION) : HOME_ORIGIN;

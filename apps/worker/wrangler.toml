@@ -3,7 +3,7 @@
 # 全免费、零绑卡：Workers + Durable Objects + KV + Assets
 # 三步上线：
 #   1) wrangler login
-#   2) wrangler kv namespace create LUMEN_FILES    （把返回的 id 填到下方）
+#   2) wrangler kv namespace create SENDSHUTTLE_FILES    （把返回的 id 填到下方）
 #   3) npm run build && npm run deploy:worker
 #
 # 免费额度足够个人/小团队：
@@ -29,7 +29,7 @@ tag = "v1"
 # 免费套餐支持 SQLite-backed Durable Objects。
 new_sqlite_classes = ["ChatRoom"]
 
-# KV 命名空间：把 `wrangler kv namespace create LUMEN_FILES` 输出的 id 填到 id 字段。
+# KV 命名空间：把 `wrangler kv namespace create SENDSHUTTLE_FILES` 输出的 id 填到 id 字段。
 # GitHub Actions 部署时会用 CLOUDFLARE_KV_NAMESPACE_ID secret 自动替换占位符。
 [[kv_namespaces]]
 binding = "FILES"

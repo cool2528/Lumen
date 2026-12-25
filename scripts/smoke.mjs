@@ -67,7 +67,7 @@ async function main() {
     : [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'apps/server/src/index.ts')];
   child = spawn(process.execPath, serverArgs, {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), LUMEN_HOST: '127.0.0.1', LUMEN_DATA: dataDir },
+    env: { ...process.env, PORT: String(PORT), SENDSHUTTLE_HOST: '127.0.0.1', SENDSHUTTLE_DATA: dataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stderr.on('data', (d) => process.stderr.write(`[server] ${d}`));

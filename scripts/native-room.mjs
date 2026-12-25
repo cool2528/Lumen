@@ -11,7 +11,9 @@ export const root = path.resolve(import.meta.dirname, '..');
 const serverEntry = path.join(root, 'apps/server/dist/index.mjs');
 const web = path.join(root, 'apps/web/dist');
 
-export async function launchBrowser(name = process.env.LUMEN_BROWSER || 'chrome') {
+export const testBrowser = process.env.SENDSHUTTLE_BROWSER || process.env.LUMEN_BROWSER || 'chrome';
+
+export async function launchBrowser(name = testBrowser) {
   if (name === 'firefox') return firefox.launch();
   if (name === 'webkit') return webkit.launch();
   const paths = name === 'edge'
@@ -31,8 +33,8 @@ export async function startRoom(data) {
   await new Promise(resolve => reservation.close(resolve));
   const url = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, [serverEntry], {
-    env: { ...process.env, PORT: String(port), LUMEN_HOST: '127.0.0.1', LUMEN_TAILNET_HOST: '',
-      LUMEN_DATA: data, LUMEN_WEB_DIST: web },
+    env: { ...process.env, PORT: String(port), SENDSHUTTLE_HOST: '127.0.0.1', SENDSHUTTLE_TAILNET_HOST: '',
+      SENDSHUTTLE_DATA: data, SENDSHUTTLE_WEB_DIST: web },
     windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'],
   });
   for (let i = 0; i < 60 && server.exitCode === null; i++) {

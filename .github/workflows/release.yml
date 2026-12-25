@@ -199,8 +199,8 @@ jobs:
         run: npm ci
       - name: 构建原生 App 的前端
         env:
-          VITE_LUMEN_NATIVE_APP: 'true'
-          VITE_LUMEN_SERVER_URL: ${{ vars.LUMEN_SERVER_URL || 'https://glmd.de5.net' }}
+          VITE_SENDSHUTTLE_NATIVE_APP: 'true'
+          VITE_SENDSHUTTLE_SERVER_URL: ${{ vars.SENDSHUTTLE_SERVER_URL || vars.LUMEN_SERVER_URL || 'https://glmd.de5.net' }}
         run: npm run build:web
       - name: 生成 Android 工程
         working-directory: apps/mobile

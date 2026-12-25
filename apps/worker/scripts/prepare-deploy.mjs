@@ -5,11 +5,11 @@ export function deployment(environment, event, ref) {
   if (ref !== 'refs/heads/main') throw new Error('部署仅允许使用 main 分支');
   if (environment === 'preview' && ['push', 'workflow_dispatch'].includes(event)) {
     return { name: 'lumen-preview', config: 'wrangler.preview.toml',
-      title: 'LUMEN_FILES_PREVIEW', placeholder: 'REPLACE_WITH_PREVIEW_KV_NAMESPACE_ID' };
+      title: 'SENDSHUTTLE_FILES_PREVIEW', previous: 'LUMEN_FILES_PREVIEW', placeholder: 'REPLACE_WITH_PREVIEW_KV_NAMESPACE_ID' };
   }
   if (environment === 'production' && event === 'workflow_dispatch') {
     return { name: 'lumen', config: 'wrangler.toml',
-      title: 'LUMEN_FILES', placeholder: 'REPLACE_WITH_KV_NAMESPACE_ID' };
+      title: 'SENDSHUTTLE_FILES', previous: 'LUMEN_FILES', placeholder: 'REPLACE_WITH_KV_NAMESPACE_ID' };
   }
   throw new Error('生产部署只能在 Actions 手动选择 production');
 }
@@ -32,19 +32,22 @@ export async function namespace(target, env, request = fetch) {
     if (!json.success || !json.result) throw new Error('Cloudflare KV 请求未成功');
     return json;
   };
-  let found;
+  // 已部署的 Worker 继续读取原命名空间，新账号才按新名称创建。
+  let found, current;
   for (let page = 1; ; page++) {
     const list = await api(`?per_page=100&page=${page}`);
-    found = list.result.find(item => expected ? item.id === expected : item.title === target.title);
+    found = list.result.find(item => expected ? item.id === expected : item.title === target.previous);
+    current ??= list.result.find(item => item.title === target.title);
     if (found || page >= (list.result_info?.total_pages ?? 1)) break;
   }
-  if (expected && (!found || found.title === 'LUMEN_FILES_PREVIEW')) {
+  if (expected && (!found || ['LUMEN_FILES_PREVIEW', 'SENDSHUTTLE_FILES_PREVIEW'].includes(found.title))) {
     throw new Error('生产 KV 不存在或指向预览环境');
   }
+  found ??= current;
   if (!found) {
     found = (await api('', { method: 'POST', body: JSON.stringify({ title: target.title }) })).result;
   }
-  if (!validId(found.id) || (!expected && found.title !== target.title)) throw new Error('无法匹配当前环境的 KV');
+  if (!validId(found.id) || (!expected && ![target.title, target.previous].includes(found.title))) throw new Error('无法匹配当前环境的 KV');
   return found.id;
 }
 

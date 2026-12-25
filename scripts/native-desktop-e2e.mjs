@@ -10,7 +10,7 @@ import { link, mkdtemp, mkdir, readdir, rm, writeFile, open } from 'node:fs/prom
 import { tmpdir, networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { root, launchBrowser, startRoom } from './native-room.mjs';
+import { root, testBrowser, launchBrowser, startRoom } from './native-room.mjs';
 import { checkRoomProtocol } from './room-protocol.mjs';
 
 const fixture = process.env.LUMEN_ROOM_PEER || path.join(root,
@@ -35,7 +35,7 @@ async function desktop(page, folder, sources) {
   const child = spawn(fixture, [folder, ...sources], {
     stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
     env: { ...process.env, LUMEN_TEST_BIND: process.env.LUMEN_TEST_BIND ??
-      (process.env.LUMEN_BROWSER === 'firefox' ? '' : '127.0.0.1') },
+      (testBrowser === 'firefox' ? '' : '127.0.0.1') },
   });
   const lines = createInterface({ input: child.stdout });
   const ready = Promise.withResolvers();
@@ -245,7 +245,7 @@ async function checkTurn(browser, url) {
   // to reach that interface. Never bind to a wildcard or a remote address.
   const local = Object.values(networkInterfaces()).flat().filter(i => i.family === 'IPv4');
   const lan = local.find(i => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address));
-  const bind = process.env.LUMEN_TEST_TURN_BIND || lan?.address || '127.0.0.1';
+  const bind = process.env.SENDSHUTTLE_TEST_TURN_BIND || process.env.LUMEN_TEST_TURN_BIND || lan?.address || '127.0.0.1';
   assert.ok(local.some(i => i.address === bind));
   const relay = spawn(iceServer, ['--bind', bind, '--external', bind, '--port','0','--seconds','120'], {
     env: { ...process.env, P2P_TURN_USER: 'test', P2P_TURN_PASS: password }, windowsHide: true,

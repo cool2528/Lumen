@@ -25,9 +25,9 @@ const server = spawn(process.execPath, [path.join(root, 'apps/server/dist/index.
   env: {
     ...process.env,
     PORT: String(PORT),
-    LUMEN_HOST: '127.0.0.1',
-    LUMEN_DATA: dataDir,
-    LUMEN_WEB_DIST: path.join(root, 'apps/web/dist'),
+    SENDSHUTTLE_HOST: '127.0.0.1',
+    SENDSHUTTLE_DATA: dataDir,
+    SENDSHUTTLE_WEB_DIST: path.join(root, 'apps/web/dist'),
   },
   stdio: 'ignore',
 });

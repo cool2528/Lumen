@@ -9,7 +9,7 @@ import { mkdtemp, readFile, readdir, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { root, startRoom, launchBrowser } from './native-room.mjs';
+import { root, testBrowser, startRoom, launchBrowser } from './native-room.mjs';
 
 const executable = 'p2p_webrtc_probe' + (process.platform === 'win32' ? '.exe' : '');
 const probe = process.env.NATIVEP2P_WEBRTC_PROBE || ['build-desktop', 'build-rtc']
@@ -126,7 +126,7 @@ const { server, url } = await startRoom(data);
 let browser;
 try {
   browser = await launchBrowser();
-  console.log(process.env.LUMEN_BROWSER || 'chrome', browser.version());
+  console.log(testBrowser, browser.version());
   await roundTrip(browser, url, false, 1024 * 1024 + 137);
   await roundTrip(browser, url, true, 2 * 1024 * 1024);
   await roundTrip(browser, url, true, 0);

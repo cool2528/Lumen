@@ -30,8 +30,24 @@ test('隔离生产和预览命名空间，失败时不创建其他资源', async
   assert.equal(requests, 1);
   const created = await namespace(stage, env, async (_, options) => {
     if (!options.method) return Response.json({ success: true, result: [prod] });
-    assert.deepEqual(JSON.parse(options.body), { title: preview.title });
-    return Response.json({ success: true, result: preview });
+    assert.deepEqual(JSON.parse(options.body), { title: 'SENDSHUTTLE_FILES_PREVIEW' });
+    return Response.json({ success: true, result: { ...preview, title: stage.title } });
   });
   assert.equal(created, preview.id);
+});
+
+test('改名后复用原有空间，新旧预览 ID 都不能作为生产空间', async () => {
+  const production = deployment('production', 'workflow_dispatch', ref);
+  const stage = deployment('preview', 'push', ref);
+  const next = { id: '3'.repeat(32), title: production.title };
+  const nextPreview = { id: '4'.repeat(32), title: stage.title };
+  const pages = async url => Response.json({ success: true, result_info: { total_pages: 2 },
+    result: url.endsWith('page=1') ? [next, nextPreview] : [prod, preview] });
+  assert.equal(await namespace(production, env, pages), prod.id);
+  assert.equal(await namespace(stage, env, pages), preview.id);
+  assert.equal(await namespace(production, { ...env, CLOUDFLARE_KV_NAMESPACE_ID: next.id }, pages), next.id);
+  await assert.rejects(namespace(production, { ...env, CLOUDFLARE_KV_NAMESPACE_ID: nextPreview.id }, pages), /预览/);
+  const fresh = async () => Response.json({ success: true, result: [next, nextPreview] });
+  assert.equal(await namespace(production, env, fresh), next.id);
+  assert.equal(await namespace(stage, env, fresh), nextPreview.id);
 });

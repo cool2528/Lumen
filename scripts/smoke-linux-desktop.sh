@@ -16,7 +16,7 @@ index="$PWD/apps/web/dist/index.html"
 profile=$(mktemp -d)
 cd "$profile"
 export HOME="$profile" XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache"
-export GDK_BACKEND=x11 LUMEN_URL=http://127.0.0.1
+export GDK_BACKEND=x11 SENDSHUTTLE_URL=http://127.0.0.1
 setsid "/usr/bin/$1" > startup.log 2>&1 &
 pid=$!
 cleanup() {
