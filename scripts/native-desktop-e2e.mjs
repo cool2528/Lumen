@@ -78,7 +78,7 @@ async function desktop(page, folder, sources) {
     });
   });
   const host = {
-    received, sent, folder, pid: child.pid, trustedConnections: 0,
+    received, sent, folder, pid: child.pid, trustedConnections: 0, pauseOnSend: false,
     breakNextQuicSend() { failQuicSend = true; },
     async stop() {
       closing = true;
@@ -91,16 +91,23 @@ async function desktop(page, folder, sources) {
     },
   };
   hosts.push(host);
+  const post = action => {
+    const p = Promise.withResolvers();
+    pending.set(++request, p);
+    child.stdin.write(JSON.stringify({ request, action }) + '\n');
+    return p.promise;
+  };
   await page.exposeFunction('nativeCommand', action => {
     if (action.op === 'open') engines.set(action.session, action.turn ? 'turn' : action.engine);
     if (action.op === 'send' && engines.get(action.session) === 'quic' && failQuicSend) {
       failQuicSend = false;
       throw new Error('injected disconnect before file send');
     }
-    const p = Promise.withResolvers();
-    pending.set(++request, p);
-    child.stdin.write(JSON.stringify({ request, action }) + '\n');
-    return p.promise;
+    const sent = post(action);
+    if (action.op !== 'send' || !host.pauseOnSend) return sent;
+    // 两条命令按顺序写入同一管道，避免等待浏览器收到回执时本地中继已经传完。
+    const paused = post({ op: 'pause', id: action.meta.id, session: action.session, paused: true });
+    return Promise.all([sent, paused]).then(([result]) => result);
   });
   return { host, files: await ready.promise };
 }
@@ -294,21 +301,23 @@ async function checkTurn(browser, url) {
 
     // Hold the in-band abort behind the file. A slow TURN connection must not
     // delay cancellation on either receiver, even while the file is paused.
+    left.host.pauseOnSend = true;
     await left.page.evaluate(() => {
       const transport = window.lumenDesktop.transport;
       const command = transport.command;
       const blocked = new Promise(resolve => { window.releaseAbort = resolve; });
       transport.command = async action => {
         if (action.op === 'cancel') await blocked;
-        await command(action);
-        if (action.op === 'send') {
-          await command({ op: 'pause', id: action.meta.id, session: action.session, paused: true });
-        }
+        return command(action);
       };
     });
     await startTurn('turn-cancel.bin', 1);
     const receivers = [right.page, web.page];
-    await Promise.all(receivers.map(page => fileCard(page, 'turn-cancel.bin', 'active')));
+    await Promise.all(receivers.map(async page => {
+      const card = await fileCard(page, 'turn-cancel.bin', 'active');
+      await card.getByRole('progressbar', { name: '对方已暂停' }).waitFor();
+    }));
+    left.host.pauseOnSend = false;
     const { id, size } = await left.page.evaluate(() => window.announced[1]);
     const hasPart = async () => (await readdir(path.join(temp, 'turnright2'), { recursive: true }))
       .some(name => name.endsWith(id + '-' + size + '.part'));
