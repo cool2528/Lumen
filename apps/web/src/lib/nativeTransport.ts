@@ -29,7 +29,7 @@ type LinkSignal = {
   fileId?: string;
   state?: PendingState;
 };
-export type NativeSignal = LinkSignal | ({ kind: 'native-file'; v: 2; op: 'routes' } & MeshSupport);
+export type NativeSignal = LinkSignal | ({ kind: 'native-file'; v: 2; op: 'routes'; quic?: boolean } & Partial<MeshSupport>);
 export type TrustedDevice = { name: string; fingerprint: string };
 export type PairRequest = { peer: string; session: string; sas: string; fingerprint?: string; trustedName?: string; engine?: Paired };
 type NativeEvent = { session: string } & (
@@ -150,6 +150,7 @@ export class NativeTransport {
   readonly quic = !!DESKTOP_CONNECTION?.nativeQuic;
   private readonly mesh = meshSupport(DESKTOP_CONNECTION, ROOM_MODE === 'cloud');
   private readonly remote = new Map<string, MeshSupport>();
+  private readonly quicPeers = new Set<string>();
   private readonly announced = new Set<string>();
   private readonly bridge = window.lumenDesktop!.transport!;
   private readonly links = {
@@ -174,22 +175,31 @@ export class NativeTransport {
   setMyId(id: string): void {
     if (id === this.self) return;
     for (const link of [...this.sessions.values()]) this.close(link, 'identity-change');
+    this.resetAnnouncements();
+    this.self = id;
+  }
+
+  resetAnnouncements(): void {
+    this.quicPeers.clear();
     this.remote.clear();
     this.announced.clear();
-    this.self = id;
   }
 
   isOpen(peer: string, engine: Engine): boolean {
     return !!this.links[engine].get(peer)?.open;
   }
 
-  // v1 clients already ignore unknown versions of native-file. This works
-  // through existing room servers without changing their join schema.
+  // Older rooms strip nativeFiles from join. Send the capability directly
+  // as well. Absence of tailscale means there is no embedded mesh support.
   announce(peer: string): void {
-    if (!this.mesh || this.announced.has(peer)) return;
-    if (this.hooks.sendSignal(peer, { kind: 'native-file', v: 2, op: 'routes', ...this.mesh })) {
+    if ((!this.mesh && !this.quic) || this.announced.has(peer)) return;
+    if (this.hooks.sendSignal(peer, { kind: 'native-file', v: 2, op: 'routes', quic: this.quic, ...this.mesh })) {
       this.announced.add(peer);
     }
+  }
+
+  advertisedQuic(peer: string): boolean {
+    return this.quic && this.quicPeers.has(peer);
   }
 
   plan(peer: string) {
@@ -490,8 +500,14 @@ export class NativeTransport {
 
   receive(peer: string, signal: NativeSignal): void {
     if (signal.op === 'routes') {
-      if (!this.mesh || signal.v !== 2 || typeof signal.tailscale !== 'boolean') return;
-      this.remote.set(peer, { tailscale: signal.tailscale, prefer: isMesh(signal.prefer) ? signal.prefer : undefined });
+      if (signal.v !== 2) return;
+      if (signal.quic === true) this.quicPeers.add(peer);
+      else this.quicPeers.delete(peer);
+      if (this.mesh && typeof signal.tailscale === 'boolean') {
+        this.remote.set(peer, { tailscale: signal.tailscale, prefer: isMesh(signal.prefer) ? signal.prefer : undefined });
+      } else this.remote.delete(peer);
+      diagnostic('native.routes', { peer, quic: this.advertisedQuic(peer), easytier: this.remote.has(peer),
+        tailscale: !!(this.mesh?.tailscale && this.remote.get(peer)?.tailscale) });
       this.announce(peer);
       return;
     }
@@ -739,6 +755,7 @@ export class NativeTransport {
 
   destroy(peer: string): void {
     this.announced.delete(peer);
+    this.quicPeers.delete(peer);
     this.remote.delete(peer);
     for (const link of this.turns.values()) if (link.peer === peer) this.close(link, 'peer-left');
     for (const links of Object.values(this.links)) {

@@ -491,7 +491,8 @@ export function useSendShuttle() {
           case 'welcome': {
             if (!entered && !visitingRoom()) pushRoom(roomCode, peer.name);
             entered = true;
-            diagnostic('room.welcome', { self: msg.you?.id ?? peer.id, peers: msg.peers?.length, liveFiles: msg.liveFiles === true });
+            diagnostic('room.welcome', { self: msg.you?.id ?? peer.id, peers: msg.peers?.length, liveFiles: msg.liveFiles === true,
+              nativeFiles: msg.you?.nativeFiles === 1 });
             setStatus('online');
             setError(null);
             setLocked(Boolean(msg.locked));
@@ -619,7 +620,7 @@ export function useSendShuttle() {
             }
             if (tailnetRef.current) break;
             if (sig.kind === 'native-file') {
-              if (sig.v === 2 || sender.nativeFiles === 1) native?.receive(msg.from, sig);
+              if (sig.v === 2 || sender.nativeFiles === 1 || native?.advertisedQuic(msg.from)) native?.receive(msg.from, sig);
             } else if (sig.kind === 'turn' && native?.rtc && native.turnSignal(msg.from, sig)) {
               break;
             } else if (sig.kind === 'turn' || !native?.rtc) {
@@ -684,6 +685,7 @@ export function useSendShuttle() {
       },
       countdown: setReconnectIn,
       interrupted(code) {
+        nativeRef.current?.resetAnnouncements();
         setManagedTurn(false);
         for (const pending of turnRequests.current.values()) pending.finish({ error: 'unavailable' });
         rtcRef.current?.closeLivePeers();
@@ -1012,7 +1014,7 @@ export function useSendShuttle() {
           const started = performance.now();
           const previous = delivery.routes.get(p.id);
           const plan = native?.plan(p.id) ?? { backups: [] };
-          const canQuic = selfCapable && p.nativeFiles === 1;
+          const canQuic = (selfCapable && p.nativeFiles === 1) || native?.advertisedQuic(p.id);
           const canContinue = () => active() && peersRef.current.some(peer => peer.id === p.id)
             && connectionRef.current?.socket?.readyState === WebSocket.OPEN;
           const paired = async (engine: 'quic' | MeshEngine) => {

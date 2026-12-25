@@ -144,6 +144,10 @@ async function join(browser, url, id, sources, options = {}) {
       else {
         const msg = JSON.parse(data);
         if (msg.t === 'join') window.roomSocket = this;
+        if (options.legacyRoom && msg.t === 'join') {
+          delete msg.peer.nativeFiles;
+          data = JSON.stringify(msg);
+        }
         if (options.legacyLimit && msg.t === 'join') {
           delete msg.peer.receiveLimit;
           data = JSON.stringify(msg);
@@ -384,8 +388,9 @@ const { url, server, harness } = worker ? await startPreview() : await startRoom
 const browser = await launchBrowser();
 const pages = [];
 async function checkDirect() {
-  const a = await join(browser, url, 'aanative01', sources);
-  const b = await join(browser, url, 'zznative02', [fallback]);
+  // Existing cloud deployments can forward signals but strip the QUIC flag.
+  const a = await join(browser, url, 'aanative01', sources, { legacyRoom: worker });
+  const b = await join(browser, url, 'zznative02', [fallback], { legacyRoom: worker });
   const c = await join(browser, url, 'middleweb', null, { legacyLimit: large });
   pages.push(a.page,b.page,c.page);
   await a.page.waitForFunction(() => document.querySelector('.link-head span')?.textContent?.includes('3 人'));
