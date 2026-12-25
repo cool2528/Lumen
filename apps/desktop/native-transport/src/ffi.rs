@@ -143,6 +143,8 @@ unsafe fn bytes<'a>(data: *const u8, n: usize) -> &'a [u8] {
 }
 
 pub enum RtcEvent {
+    Pair(String),
+    Confirm(bool),
     Signal(Value),
     State(String),
     Text(Vec<u8>),

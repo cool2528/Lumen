@@ -24,7 +24,7 @@ impl Pair {
         let root = std::env::temp_dir().join(format!("lumen-测试-{:016x}", rand::random::<u64>()));
         let peers = [0, 1].map(|side| {
             let tx = tx.clone();
-            Transport::with_devices(
+            let host = Transport::with_devices(
                 Host {
                     config: Config {
                         root: root.join(side.to_string()),
@@ -38,7 +38,11 @@ impl Pair {
                     }),
                 },
                 devices[side].clone(),
-            )
+            );
+            match std::env::var_os("SENDSHUTTLE_TEST_MESH") {
+                Some(path) => host.with_mesh(path.into(), None),
+                None => host,
+            }
         });
         Self {
             peers,
@@ -102,7 +106,12 @@ impl Pair {
             let (side, event) = self.next();
             match event["kind"].as_str().unwrap() {
                 "pair" => {
-                    assert_eq!(event["fingerprint"].as_str().unwrap().len(), 64);
+                    if engine == "quic" {
+                        assert_eq!(event["fingerprint"].as_str().unwrap().len(), 64);
+                    } else {
+                        assert!(event["fingerprint"].is_null());
+                        assert_eq!(event["sas"].as_str().unwrap().len(), 6);
+                    }
                     assert_eq!(event["trustedName"].is_string(), trusted[side]);
                     codes[side] = event["sas"].clone();
                     if codes.iter().all(|sas| sas.is_string()) {
@@ -122,7 +131,7 @@ impl Pair {
                 _ => panic!("negotiation failed: {event}"),
             }
         }
-        if engine == "quic" {
+        if engine != "rtc" {
             assert!(codes[0].is_string());
         }
     }
@@ -309,7 +318,11 @@ fn real_transports() {
     let bytes: Vec<u8> = (0..8 * 1024 * 1024 + 193)
         .map(|i| (i % 251) as u8)
         .collect();
-    for engine in ["rtc", "quic"] {
+    let mut engines = vec!["rtc", "quic"];
+    if std::env::var_os("SENDSHUTTLE_TEST_MESH").is_some() {
+        engines.push("easytier");
+    }
+    for engine in engines {
         eprintln!("testing {engine}");
         pair.connect(engine);
         let source = pair.root.join("changed.bin");
@@ -338,7 +351,7 @@ fn real_transports() {
             pair.preparation_controls(&bytes);
         }
         pair.start("pausetest123", &bytes);
-        if engine == "rtc" {
+        if engine != "quic" {
             pair.command(0, json!({"op":"pause","id":"pausetest123","paused":true}));
         }
         pair.finish_with_pause(&bytes, false, Some("pausetest123"));
@@ -369,8 +382,8 @@ fn real_transports() {
         pair.connect(engine);
         let replacement = vec![0x5a; bytes.len()];
         pair.start("replacement1", &replacement);
-        // WebRTC 对已有前缀做一次确认，QUIC 在 offer 前已经校验清单。
-        pair.finish(&replacement, engine == "rtc");
+        // 有序通道对已有前缀做一次确认，QUIC 在 offer 前已经校验清单。
+        pair.finish(&replacement, engine != "quic");
         pair.start("abortfile123", &bytes);
         loop {
             let (side, event) = pair.next();

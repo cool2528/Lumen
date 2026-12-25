@@ -1,6 +1,7 @@
 //! SendShuttle desktop transports. Only trusted host code supplies local paths.
 //! WebView commands carry opaque tokens, room signaling and transfer metadata.
 mod ffi;
+mod mesh;
 mod quic;
 mod rtc;
 
@@ -151,11 +152,13 @@ pub enum Action {
     },
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
     Rtc,
     Quic,
+    Easytier,
+    Tailscale,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +169,7 @@ pub enum Signal {
     Ice { candidate: Ice },
     Key { key: [u8; 32] },
     Frame { frame: Vec<u8> },
+    Mesh { hello: Value },
 }
 
 #[derive(Deserialize)]
@@ -299,6 +303,7 @@ struct Session {
     rx: Receiver<Message>,
     start: Instant,
     probes: Option<StunDestinations>,
+    mesh: Option<Arc<mesh::Mesh>>,
     turn: Option<Turn>,
 }
 
@@ -342,7 +347,7 @@ impl Session {
         let result = fs::create_dir_all(&self.folder)
             .map_err(|_| "disk")
             .and_then(|_| match engine {
-                Engine::Rtc => rtc::run(self, offer),
+                Engine::Rtc | Engine::Easytier | Engine::Tailscale => rtc::run(self, offer, engine),
                 Engine::Quic => quic::run(self, offer),
             });
         if let Err(reason) = result {
@@ -353,6 +358,7 @@ impl Session {
 
 struct Worker {
     bus: Arc<Bus>,
+    engine: Engine,
     join: Option<JoinHandle<()>>,
 }
 
@@ -375,6 +381,7 @@ pub struct Transport {
     sources: Mutex<HashMap<String, Arc<Source>>>,
     preparer: Arc<quic::Preparer>,
     probes: OnceLock<StunDestinations>,
+    mesh: Option<Arc<mesh::Mesh>>,
 }
 
 impl Transport {
@@ -391,7 +398,14 @@ impl Transport {
             sources: Mutex::new(HashMap::new()),
             preparer: Arc::default(),
             probes: OnceLock::new(),
+            mesh: None,
         }
+    }
+
+    /// The executable and optional account are selected by the trusted desktop host.
+    pub fn with_mesh(mut self, executable: PathBuf, account: Option<PathBuf>) -> Self {
+        self.mesh = Some(Arc::new(mesh::Mesh::new(executable, account)));
+        self
     }
 
     /// Only call from a system picker/drop handler, or with a host-owned staging file.
@@ -457,6 +471,11 @@ impl Transport {
                 if !valid_key(&session) || !valid_key(&scope) {
                     return Err("无效的会话标识".into());
                 }
+                if matches!(engine, Engine::Easytier | Engine::Tailscale)
+                    && (session.len() != 16 || self.mesh.is_none())
+                {
+                    return Err("应用内组网不可用".into());
+                }
                 if let Some(relay) = &turn {
                     if !matches!(engine, Engine::Rtc)
                         || relay.file_id.len() != 12
@@ -474,6 +493,8 @@ impl Transport {
                     Engine::Rtc if turn.is_some() => "turn",
                     Engine::Rtc => "rtc",
                     Engine::Quic => "quic",
+                    Engine::Easytier => "easytier",
+                    Engine::Tailscale => "tailscale",
                 };
                 let folder = self.partials.join(protocol).join(scope);
                 let (tx, rx) = mpsc::sync_channel(512);
@@ -496,6 +517,7 @@ impl Transport {
                     bus: bus.clone(),
                     rx,
                     start: Instant::now(),
+                    mesh: self.mesh.clone(),
                     probes: (matches!(engine, Engine::Rtc)
                         && turn.is_none()
                         && !self.host.config.stun.is_empty())
@@ -514,6 +536,7 @@ impl Transport {
                     session,
                     Worker {
                         bus,
+                        engine,
                         join: Some(join),
                     },
                 );
@@ -532,7 +555,15 @@ impl Transport {
                 remember,
             } => {
                 let label = remember.filter(|s| accept && !s.is_empty() && s.len() <= 160);
-                self.bus(&session)?.decide(accept, label);
+                let peers = self.peers.lock().unwrap();
+                let peer = peers.get(&session).ok_or("传输会话已关闭")?;
+                match peer.engine {
+                    Engine::Easytier | Engine::Tailscale => {
+                        peer.bus.post(Message::Rtc(ffi::RtcEvent::Confirm(accept)))
+                    }
+                    Engine::Quic => peer.bus.decide(accept, label),
+                    Engine::Rtc => return Err("当前连接不需要确认".into()),
+                }
             }
             Action::Pause {
                 session,
@@ -584,6 +615,9 @@ impl Transport {
     pub fn close_all(&self) {
         let peers = std::mem::take(&mut *self.peers.lock().unwrap());
         drop(peers);
+        if let Some(mesh) = &self.mesh {
+            mesh.close();
+        }
         self.sources.lock().unwrap().clear();
         // Reconnects close individual sessions. Leaving the room ends resume
         // eligibility, but ready-* files still belong to the host's save UI.

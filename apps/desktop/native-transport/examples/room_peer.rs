@@ -27,6 +27,10 @@ fn main() {
         emit: Box::new(|event| println!("{}", json!({"event":event}))),
         register: Box::new(|_, _, _| {}),
     });
+    let transport = match std::env::var_os("SENDSHUTTLE_TEST_MESH") {
+        Some(path) => transport.with_mesh(path.into(), None),
+        None => transport,
+    };
     let files: Vec<_> = args
         .map(|p| transport.source(p.into(), false).unwrap())
         .collect();

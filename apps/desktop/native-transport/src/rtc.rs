@@ -91,8 +91,34 @@ struct ReceiverFile {
     activity: Instant,
 }
 
+// Both channels carry the same ordered file protocol, including cumulative
+// acknowledgements, resume, cancellation and the final digest.
+enum Peer<'a> {
+    Rtc(ffi::Rtc<'a>),
+    Mesh(mesh::Peer),
+}
+
+impl Peer<'_> {
+    fn send(&self, data: &[u8], binary: bool) -> Result<bool, &'static str> {
+        match self {
+            Self::Rtc(p) => p.send(data, binary),
+            Self::Mesh(p) => p.send(data, binary),
+        }
+    }
+
+    fn signal(&self, data: Signal) -> Result<(), &'static str> {
+        match (self, data) {
+            (Self::Rtc(p), signal) => p.signal(signal),
+            (Self::Mesh(p), Signal::Mesh { hello }) => {
+                p.command(json!({"op":"signal", "hello":hello}))
+            }
+            _ => Err("signal"),
+        }
+    }
+}
+
 struct Channel<'a> {
-    peer: ffi::Rtc<'a>,
+    peer: Peer<'a>,
     session: &'a Session,
     outgoing: Option<Sender>,
     incoming: Option<ReceiverFile>,
@@ -101,8 +127,10 @@ struct Channel<'a> {
 
 impl Channel<'_> {
     fn stats(&self) {
-        if let Some(event) = self.peer.stats() {
-            self.session.emit(event);
+        if let Peer::Rtc(peer) = &self.peer {
+            if let Some(event) = peer.stats() {
+                self.session.emit(event);
+            }
         }
     }
 
@@ -534,6 +562,12 @@ impl Channel<'_> {
     fn process(&mut self, msg: Message) -> Result<(), &'static str> {
         match msg {
             Message::Rtc(event) => match event {
+                RtcEvent::Pair(sas) => self.session.emit(json!({"kind":"pair", "sas":sas})),
+                RtcEvent::Confirm(accept) => {
+                    if let Peer::Mesh(peer) = &self.peer {
+                        peer.command(json!({"op":"confirm","accept":accept}))?;
+                    }
+                }
                 RtcEvent::Signal(data) => self.session.emit(json!({"kind":"signal","data":data})),
                 RtcEvent::State(state) => {
                     if state == "closed" {
@@ -587,8 +621,18 @@ impl Channel<'_> {
     }
 }
 
-pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
-    let peer = ffi::Rtc::new(session, offer)?;
+pub(super) fn run(session: &Session, offer: bool, engine: Engine) -> Result<(), &'static str> {
+    let peer = match engine {
+        Engine::Rtc => Peer::Rtc(ffi::Rtc::new(session, offer)?),
+        Engine::Easytier | Engine::Tailscale => Peer::Mesh(
+            session
+                .mesh
+                .as_ref()
+                .unwrap()
+                .open(session, engine, offer)?,
+        ),
+        Engine::Quic => unreachable!(),
+    };
     let mut link = Channel {
         peer,
         session,
@@ -614,8 +658,11 @@ pub(super) fn run(session: &Session, offer: bool) -> Result<(), &'static str> {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if probing {
-            if let Some(servers) = session.probes.as_ref().and_then(|pool| pool.get()) {
-                while probe_index < servers.len() && link.peer.probe(servers[probe_index]) {
+            if let (Peer::Rtc(peer), Some(servers)) = (
+                &link.peer,
+                session.probes.as_ref().and_then(|pool| pool.get()),
+            ) {
+                while probe_index < servers.len() && peer.probe(servers[probe_index]) {
                     probe_index += 1;
                 }
                 probing = probe_index < servers.len();
