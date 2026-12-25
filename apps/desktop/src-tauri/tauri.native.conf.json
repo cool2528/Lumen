@@ -3,7 +3,7 @@
   "identifier": "com.lumen.desktop.native",
   "mainBinaryName": "lumen-native",
   "bundle": {
-    "externalBin": ["binaries/lumen-native-node", "binaries/lumen-native-peer"],
+    "externalBin": ["binaries/lumen-native-node", "binaries/lumen-native-peer", "binaries/sendshuttle-mesh"],
     "resources": {
       "binaries/native-notices": "native-notices"
     },

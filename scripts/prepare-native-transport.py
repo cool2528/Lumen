@@ -20,6 +20,46 @@ def run(*args, cwd=ROOT):
     subprocess.run(list(map(str, args)), cwd=cwd, check=True)
 
 
+def stage_mesh(host, suffix, test):
+    """Build only the desktop userspace helper. Include licenses from the actual dependency graph."""
+    source = DESKTOP / "mesh"
+    target = BIN / f"sendshuttle-mesh-{host}{suffix}"
+    env = {**os.environ, "CGO_ENABLED": "0", "GOWORK": "off"}
+
+    def go(*args, capture=False):
+        result = subprocess.run(["go", *map(str, args)], cwd=source, env=env, check=True,
+                                stdout=subprocess.PIPE if capture else None, encoding="utf-8")
+        return result.stdout
+
+    go("build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o", target, ".")
+    run(target, "--version")
+    if test:
+        go("mod", "verify")
+        go("test", "-mod=readonly", "-timeout=120s", "./...")
+    deps = go("list", "-mod=readonly", "-deps", "-f",
+              "{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}", ".", capture=True)
+    toolchain = Path(go("env", "GOROOT", capture=True).strip())
+    notices = [
+        "SendShuttle Mesh · AGPL-3.0-only · https://github.com/cool2528/SendShuttle\n"
+        "Rebuild or replace the helper with the source in apps/desktop/mesh.\n"
+        "EasyTier is distributed under LGPL 3.0. The unmodified embedded core comes from\n"
+        "https://github.com/EasyTier/EasyTier/tree/469614084533781d4352668042a31594718f604a\n"
+        "The exact Go dependencies and checksums are in go.mod and go.sum.",
+        "Go\n" + (toolchain / "LICENSE").read_text(encoding="utf-8"),
+        (ROOT / "LICENSE").read_text(encoding="utf-8"),
+        (source / "COPYING-GPL-3.0.txt").read_text(encoding="utf-8"),
+    ]
+    for line in sorted(set(deps.splitlines()) - {""}):
+        module, version, directory = line.split("|")
+        files = sorted(f for f in Path(directory).iterdir() if f.is_file() and
+                       re.fullmatch(r"(?:LICENSE|LICENCE|COPYING|NOTICE)(?:[.-](?:txt|md|rst|apache|mit))?", f.name, re.I))
+        if not files:
+            raise SystemExit(f"Missing Go module license: {module} {version}")
+        notices.append(f"{module} {version}\n" + "\n".join(f.read_text(encoding="utf-8") for f in files))
+    (BIN / "native-notices/Mesh.txt").write_text("\n\n".join(notices), encoding="utf-8")
+    return target
+
+
 def stage_notices(source, openssl):
     rtc = source / "build-deps/libdatachannel"
     openssl_license = os.environ.get("OPENSSL_LICENSE_FILE")
@@ -145,7 +185,7 @@ def main():
     parser.add_argument("--sdk-sha256", help="Trusted SHA-256 digest of --sdk")
     parser.add_argument("--openssl", type=Path, default=os.environ.get("OPENSSL_ROOT_DIR"))
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
-    parser.add_argument("--test", action="store_true", help="Run Rust transfers and, for source builds, CTest")
+    parser.add_argument("--test", action="store_true", help="Run Go and Rust transfers and, for source builds, CTest")
     parser.add_argument("--bundle", action="store_true", help="Build a local NSIS, DMG or DEB with Tauri")
     args = parser.parse_args()
     if bool(args.sdk) != bool(args.sdk_sha256):
@@ -172,11 +212,14 @@ def main():
     if node.is_file() and node_license.is_file():
         shutil.copy2(node, BIN / f"lumen-native-node-{host}{suffix}")
         shutil.copyfile(node_license, BIN / "native-notices/Node.txt")
+    mesh = stage_mesh(host, suffix, args.test)
+    os.environ["SENDSHUTTLE_TEST_MESH"] = str(mesh)
     os.environ["NATIVEP2P_LINK_MANIFEST"] = str(manifest)
     print(f"NATIVEP2P_LINK_MANIFEST={manifest}", flush=True)
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
             output.write(f"NATIVEP2P_LINK_MANIFEST={manifest}\n")
+            output.write(f"SENDSHUTTLE_TEST_MESH={mesh}\n")
             if args.test and not args.sdk:
                 output.write(f"NATIVEP2P_WEBRTC_PROBE={build / 'bin' / ('p2p_webrtc_probe' + suffix)}\n")
                 output.write(f"NATIVEP2P_ICE_SERVER={build / 'bin' / ('p2p_ice_server' + suffix)}\n")

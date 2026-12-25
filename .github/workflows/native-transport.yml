@@ -58,6 +58,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: SendShuttle/apps/desktop/mesh/go.sum
       - uses: dtolnay/rust-toolchain@stable
       - name: 准备 GTK 和 WebKit
         if: runner.os == 'Linux'
@@ -142,6 +146,9 @@ jobs:
             cmp "$file" "$resources/native-notices/$(basename "$file")"
           done
           "$bin/lumen-native-peer$ext" --version
+          "$bin/sendshuttle-mesh$ext" --version
+          grep -q 'tailscale.com v' "$resources/native-notices/Mesh.txt"
+          grep -q 'easytier-go v' "$resources/native-notices/Mesh.txt"
           "$bin/lumen-native-node$ext" scripts/smoke.mjs --bundled
       - name: 在 Windows 临时运行器试装并卸载
         if: runner.os == 'Windows'
@@ -152,10 +159,11 @@ jobs:
           if (Test-Path -LiteralPath $dest) { throw "Install directory already exists" }
           $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /NS /D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode) { throw "Installation failed" }
-          foreach ($name in 'lumen-native.exe','lumen-native-peer.exe','lumen-native-node.exe','uninstall.exe') {
+          foreach ($name in 'lumen-native.exe','lumen-native-peer.exe','lumen-native-node.exe','sendshuttle-mesh.exe','uninstall.exe') {
             if (!(Test-Path -LiteralPath (Join-Path $dest $name))) { throw "Missing $name" }
           }
           & "$dest\lumen-native-peer.exe" --version
+          & "$dest\sendshuttle-mesh.exe" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $remove = Start-Process -FilePath "$dest\uninstall.exe" -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
           if ($remove.ExitCode -or (Test-Path -LiteralPath "$dest\lumen-native.exe")) { throw "Uninstall failed" }
@@ -165,6 +173,7 @@ jobs:
           sudo dpkg -i apps/desktop/src-tauri/target/release/bundle/deb/SendShuttle\ Native_*.deb
           test -x /usr/bin/lumen-native
           /usr/bin/lumen-native-peer --version
+          /usr/bin/sendshuttle-mesh --version
           /usr/bin/lumen-native-node --version
           xvfb-run -a dbus-run-session -- bash scripts/smoke-linux-desktop.sh lumen-native
           sudo dpkg --purge lumen-native
@@ -174,8 +183,8 @@ jobs:
           node node_modules/playwright-core/cli.js install chromium firefox
           node scripts/native-webrtc-e2e.mjs
           SENDSHUTTLE_BROWSER=firefox node scripts/native-webrtc-e2e.mjs
-          node scripts/native-desktop-e2e.mjs --large --turn
-          WRANGLER_SEND_METRICS=false node scripts/native-desktop-e2e.mjs --worker
+          node scripts/native-desktop-e2e.mjs --large --turn --mesh
+          WRANGLER_SEND_METRICS=false node scripts/native-desktop-e2e.mjs --worker --mesh
       - name: 验证 Edge 双向收发
         if: runner.os == 'Windows'
         run: SENDSHUTTLE_BROWSER=edge node scripts/native-webrtc-e2e.mjs

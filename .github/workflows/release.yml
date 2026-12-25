@@ -14,7 +14,7 @@ on:
         default: true
         type: boolean
       include_native:
-        description: '同时构建 SendShuttle Native 双协议桌面版'
+        description: '同时构建 SendShuttle Native 桌面版'
         default: false
         type: boolean
   push:

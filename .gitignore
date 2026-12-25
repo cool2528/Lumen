@@ -18,3 +18,6 @@ apps/desktop/src-tauri/binaries/node-*
 apps/desktop/src-tauri/binaries/p2p-peer-*
 apps/desktop/src-tauri/binaries/native-notices/
 apps/desktop/src-tauri/binaries/lumen-native-*
+apps/desktop/src-tauri/binaries/sendshuttle-mesh-*
+apps/desktop/mesh/mesh
+apps/desktop/mesh/mesh.exe
