@@ -15,22 +15,26 @@ on:
         description: '包含 WebRTC SDK 的 cool2528/native-p2p 完整提交 SHA'
         required: true
         type: string
+      app_version:
+        description: '与四平台构建相同的试用版本'
+        required: true
+        type: string
+        default: '1.2.0-rc.13'
 
 permissions:
   contents: read
 
 jobs:
   desktop:
+    env:
+      SENDSHUTTLE_COMMIT: daacbe5b60fa61034818dff521751005f3b49b01
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2022, platform: windows-x64, bundle: 'nsis/SendShuttle Native_*.exe' }
-          - { os: macos-15, platform: macos-arm64, bundle: 'dmg/SendShuttle Native_*.dmg' }
-          - { os: macos-15-intel, platform: macos-x64, bundle: 'dmg/SendShuttle Native_*.dmg' }
-          - { os: ubuntu-24.04, platform: linux-x64, bundle: 'deb/SendShuttle Native_*.deb' }
+          - { os: macos-26, platform: macos-arm64, bundle: 'dmg/SendShuttle Native_*.dmg' }
     defaults:
       run:
         shell: bash
@@ -38,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.SENDSHUTTLE_COMMIT }}
           path: SendShuttle
           persist-credentials: false
       - name: 校验原生源码版本
@@ -92,7 +97,7 @@ jobs:
           NATIVE_COMMIT: ${{ inputs.native_commit }}
         run: |
           test "$(git -C ../native-p2p rev-parse HEAD)" = "$NATIVE_COMMIT"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$SENDSHUTTLE_COMMIT"
           npm ci
           npm run typecheck
           node --import tsx --test scripts/rtc.test.mjs
