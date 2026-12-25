@@ -138,6 +138,7 @@ async function channelPair(t, { intercept = x => x, writer } = {}) {
   });
   a.dc = dc(receiver, b);
   b.dc = dc(sender, a);
+  sender.links.set('receiver', a);
   t.after(() => {
     sender.dispose();
     receiver.dispose();
@@ -148,13 +149,30 @@ async function channelPair(t, { intercept = x => x, writer } = {}) {
   });
   return {
     chunks, completed, errors, controls, aborted, pauses,
-    pause(paused) {
-      sender.links.set('receiver', a);
-      try { sender.pauseFile('samplefile01', paused); } finally { sender.links.delete('receiver'); }
-    },
+    channel: a.dc,
+    pause: paused => sender.pauseFile('samplefile01', paused),
+    cancel: () => sender.cancelFile('samplefile01'),
     send: bytes => sender.sendOne(a, { id: 'samplefile01', file: new File([bytes], 'test.bin') }),
   };
 }
+
+test('WebRTC 缓冲区积压时取消立即唤醒发送方，后续文件仍可发送', async t => {
+  const pair = await channelPair(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  pair.channel.bufferedAmount = 8 * 1024 * 1024;
+  const pending = pair.send(Buffer.from('cancel'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pair.controls.at(-1).k, 'ready');
+  pair.cancel();
+  const rejected = assert.rejects(pending, /传输已取消/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(pair.controls.some(m => m.k === 'abort' && m.reason === '传输已取消'));
+  await rejected;
+  assert.deepEqual(pair.aborted, [true]);
+  pair.channel.bufferedAmount = 0;
+  await pair.send(Buffer.from('next'));
+  assert.equal(Buffer.concat(pair.chunks).toString(), 'next');
+});
 
 test('WebRTC 内容被修改或最终摘要缺失时双方都不能报成功', async t => {
   for (const change of ['bytes', 'digest']) {

@@ -989,7 +989,7 @@ export class RtcManager {
           const chunkSize = link.mode === 'live' ? LIVE_CHUNK_SIZE : CHUNK_SIZE;
           for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
             const slice = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.byteLength));
-            await this.drain(dc);
+            await this.drain(dc, outgoing);
             if (outgoing.paused) await this.waitOutgoing(link, outgoing, () => !outgoing.paused, 0);
             if (outgoing.error) throw new Error(outgoing.error);
             dc.send(slice);
@@ -1073,15 +1073,17 @@ export class RtcManager {
     });
   }
 
-  private drain(dc: FileChannel): Promise<void> {
-    if (dc.readyState !== 'open' || dc.bufferedAmount < HIGH_WATER) return Promise.resolve();
+  private drain(dc: FileChannel, outgoing: Outgoing): Promise<void> {
+    if (outgoing.error || dc.readyState !== 'open' || dc.bufferedAmount < HIGH_WATER) return Promise.resolve();
     return new Promise<void>((resolve) => {
-      const timer = setInterval(() => {
-        if (dc.readyState !== 'open' || dc.bufferedAmount < HIGH_WATER / 2) {
-          clearInterval(timer);
-          resolve();
-        }
-      }, 12);
+      const wake = () => {
+        if (!outgoing.error && dc.readyState === 'open' && dc.bufferedAmount >= HIGH_WATER / 2) return;
+        clearInterval(timer);
+        outgoing.waiters.delete(wake);
+        resolve();
+      };
+      const timer = setInterval(wake, 12);
+      outgoing.waiters.add(wake);
     });
   }
 
