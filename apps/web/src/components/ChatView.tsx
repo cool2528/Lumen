@@ -51,6 +51,7 @@ function PairPrompt({ pair, name, confirm }: {
       <section className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         <p className="sheet-sub">正在与「{name}」配对传文件</p>
+        {pair.engine === 'akkio' && <p className="sheet-sub">双方已选择 Akkio 洛杉矶公共中转。确认后，本房间内与这台设备的文件将通过该节点端到端加密传输。</p>}
         {pair.engine === 'tailscale' && <p className="sheet-sub">通过已授权的专网传输，可能经 Tailscale 中继。</p>}
         <div className="pair-sas" dir="ltr">{pair.sas}</div>
         <p className="sheet-sub">{trusted
@@ -173,7 +174,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
     [lumen.typingPeers, lumen.peers],
   );
   const p2pOpen = Object.values(lumen.links).filter((s) => s === 'open').length;
-  const hasTailnet = Object.entries(lumen.linkDetails).some(([id, d]) => lumen.links[id] === 'open' && d.engine === 'tailscale');
+  const hasTailnet = Object.entries(lumen.linkDetails).some(([id, d]) => lumen.links[id] === 'open' && (d.engine === 'tailscale' || d.pairType === 'relay'));
   const p2pConnecting = Object.values(lumen.links).filter((s) => s === 'connecting').length;
   const online = lumen.status === 'online';
   const mode = lumen.tailnet ? 'tailnet' : serviceMode;
@@ -495,7 +496,7 @@ export default function ChatView({ lumen, pendingShare, onShareConsumed, theme, 
                   <PlatformIcon platform={p.platform} width={15} height={15} />
                   <em>{PLATFORM_LABEL[p.platform || 'web'] || 'Web'}</em>
                 </span>
-                {lumen.links[p.id] === 'open' && <span className="member-link">{lumen.linkDetails[p.id]?.engine === 'tailscale' ? '专网' : '直连'}</span>}
+                {lumen.links[p.id] === 'open' && <span className="member-link">{lumen.linkDetails[p.id]?.pairType === 'relay' ? '中继' : lumen.linkDetails[p.id]?.engine === 'tailscale' ? '专网' : '直连'}</span>}
               </div>
             ))}
             <div className="members-foot">

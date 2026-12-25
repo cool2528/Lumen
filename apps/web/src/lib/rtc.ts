@@ -52,7 +52,7 @@ export type IncomingWriter = {
  * WebRTC 和原生通道共用的链路信息。浏览器的可选字段来自选中的 candidate-pair。
  */
 export type LinkDetailInfo = {
-  engine?: 'webrtc' | 'native' | 'native-rtc' | 'native-quic' | 'easytier' | 'tailscale';
+  engine?: 'webrtc' | 'native' | 'native-rtc' | 'native-quic' | 'easytier' | 'tailscale' | 'akkio';
   pairType?: 'direct' | 'relay' | 'predicted' | 'manual';
   candidateType?: string;
   remoteCandidateType?: string;

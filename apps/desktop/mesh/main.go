@@ -124,6 +124,17 @@ func (p *peer) connect(ctx context.Context, open command, t *tailnet, me *identi
 	if open.Engine == "tailscale" {
 		return t.connect(ctx, p.id, open.Server, exchange)
 	}
+	if open.Engine == "akkio" {
+		other, err := exchange(hello{Key: me.key.PublicKey().Bytes()})
+		if err != nil {
+			return nil, err
+		}
+		secret, err := me.networkSecret(p.id, other.Key)
+		if err != nil {
+			return nil, err
+		}
+		return viaGateway(ctx, open.Server, "ss-"+p.id, secret, dialAkkio)
+	}
 	if open.Engine != "easytier" {
 		return nil, errProtocol
 	}

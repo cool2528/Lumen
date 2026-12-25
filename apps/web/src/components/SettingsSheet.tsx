@@ -342,10 +342,13 @@ export default function SettingsSheet({ settings, theme, onThemeChange, inRoom, 
                         <option value="auto">自动选择</option>
                         <option value="easytier">优先 EasyTier</option>
                         <option value="tailscale" disabled={!authorized || !showDesktopCloud}>优先 Tailscale</option>
+                        {showDesktopCloud && <option value="akkio">优先 Akkio 公共中转</option>}
                         <option value="off">关闭组网</option>
                       </select>
                     </label>
-                    <p className="field-hint">EasyTier 无需账号，直连时自动建立临时专网，离房后清除。</p>
+                    <p className="field-hint">{s.nativeMesh === 'akkio'
+                      ? '仅双方都选择时，优先通过 EasyTier 连接 Akkio 洛杉矶公益节点。节点可见双方 IP 与流量，文件端到端加密。共享额度有限，服务可能下线。'
+                      : 'EasyTier 无需账号，直连时自动建立临时专网，离房后清除。'}</p>
                     {window.lumenDesktop?.transport?.tailnet && (
                       <div className="set-switch-row">
                         <span>Tailscale · {authorized ? '已授权' : '可选'}

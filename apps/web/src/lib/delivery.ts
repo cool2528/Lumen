@@ -1,6 +1,6 @@
 import type { Peer } from '@sendshuttle/shared';
 
-export type Route = 'rtc' | 'quic' | 'easytier' | 'tailscale' | 'webview' | 'turn' | 'native-turn' | 'live';
+export type Route = 'rtc' | 'quic' | 'easytier' | 'tailscale' | 'akkio' | 'webview' | 'turn' | 'native-turn' | 'live';
 
 const phaseLabels = {
   queued: '正在排队',
@@ -111,7 +111,7 @@ export class Delivery {
 
   get directOnly(): boolean {
     for (const [id, route] of this.routes) {
-      if (!this.delivered.has(id) && (route === 'quic' || route === 'easytier' || route === 'tailscale' || (route === 'rtc' && this.progress.has(id)))) return true;
+      if (!this.delivered.has(id) && (route === 'quic' || route === 'easytier' || route === 'tailscale' || route === 'akkio' || (route === 'rtc' && this.progress.has(id)))) return true;
     }
     return false;
   }

@@ -29,6 +29,18 @@ test('只选择双方共同可用的应用内组网线路，时区仅决定备�
   assert.equal(meshSupport({ ...local, meshAvailable:false }, true), undefined);
 });
 
+test('仅云端双方都选择 Akkio 才允许公共中转', () => {
+  const config = { nativeRtc:true, nativeMesh:'akkio', meshAvailable:true };
+  const consent = meshSupport(config, true);
+  const localOnly = meshSupport(config, false);
+  const automatic = meshSupport({ ...config, nativeMesh:'auto' }, true);
+  assert.deepEqual(meshPlan('a','b',consent,consent), { first:'akkio', backups:['easytier'] });
+  for (const other of [localOnly, automatic]) {
+    assert.deepEqual(meshPlan('a','b',consent,other), { first:undefined, backups:['easytier'] });
+    assert.deepEqual(meshPlan('b','a',other,consent), { first:undefined, backups:['easytier'] });
+  }
+});
+
 test('双方偏好不同仍能达成一致，单端授权不会触发 Tailscale', () => {
   const left = { tailscale:true, prefer:'tailscale' };
   const right = { tailscale:true, prefer:'easytier' };

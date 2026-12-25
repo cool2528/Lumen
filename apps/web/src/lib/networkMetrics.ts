@@ -25,7 +25,7 @@ export class NetworkMetrics {
 
   complete(route: Route) {
     if (route === 'tailscale') this.tailnet++;
-    else if (route === 'turn' || route === 'native-turn' || route === 'live') this.relayed++;
+    else if (route === 'turn' || route === 'native-turn' || route === 'live' || route === 'akkio') this.relayed++;
     else this.direct++;
     diagnostic('network.delivered', { route, ...this.totals() });
   }

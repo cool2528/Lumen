@@ -91,12 +91,63 @@ func (s *easyStream) Close() error {
 func easyTier(ctx context.Context, stream net.Conn, server bool, name, secret string) (net.Conn, error) {
 	local := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 11010}
 	remote := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2), Port: 11011}
-	ip := "10.54.0.1/30"
-	if !server {
+	b := easyConfig(server, name, secret).SecureMode()
+	if server {
+		b.AddListeners("udp://0.0.0.0:11010")
+	} else {
 		local, remote = remote, local
-		ip = "10.54.0.2/30"
+		b.AddPeers("udp://" + remote.String())
 	}
 	factory := &directSockets{link: &datagrams{stream, local, remote}}
+	return startEasyTier(ctx, server, factory, b)
+}
+
+// A relay session can open just one kind of socket. The address visible to
+// EasyTier is synthetic. No destination from a peer or IPC reaches the dialer.
+const gatewayAlias = "192.0.2.3:33355"
+
+type gatewaySockets struct {
+	directSockets
+	dial func(context.Context) (net.Conn, error)
+}
+
+func (s *gatewaySockets) ConnectTCP(ctx context.Context, o platform.TCPConnectOptions) (net.Conn, error) {
+	if o.Purpose != platform.TCPConnectManual || o.RemoteAddr.String() != gatewayAlias {
+		return nil, os.ErrPermission
+	}
+	return s.dial(ctx)
+}
+
+func dialAkkio(ctx context.Context) (net.Conn, error) {
+	d := net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
+		addr, err := netip.ParseAddrPort(address)
+		if err != nil || !addr.Addr().IsGlobalUnicast() || addr.Addr().IsPrivate() {
+			return os.ErrPermission
+		}
+		return nil
+	}}
+	return d.DialContext(ctx, "tcp", "lax.akkio.cc:33355")
+}
+
+func viaGateway(ctx context.Context, server bool, name, secret string, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	// Standard shared gateways use the ordinary EasyTier handshake. The private
+	// network remains encrypted and the file stream still requires mutual TLS
+	// and a matching code before either side can send file data.
+	b := easyConfig(server, name, secret).AddPeers("tcp://" + gatewayAlias)
+	return startEasyTier(ctx, server, &gatewaySockets{dial: dial}, b)
+}
+
+func easyConfig(server bool, name, secret string) *et.InstanceConfigBuilder {
+	ip := "10.54.0.1/30"
+	if !server {
+		ip = "10.54.0.2/30"
+	}
+	return et.NewInstanceConfigBuilder(name).NetworkSecret(secret).Hostname("sendshuttle").
+		IPv4(netip.MustParsePrefix(ip)).STUNServers().STUNServersV6().
+		P2P(et.P2PPolicy{Disable: true}).HolePunching(et.HolePunchingPolicy{}).Encryption(true)
+}
+
+func startEasyTier(ctx context.Context, server bool, factory platform.SocketFactory, b *et.InstanceConfigBuilder) (net.Conn, error) {
 	host, err := et.New(ctx, et.Options{Platform: platform.Services{Sockets: factory}})
 	if err != nil {
 		return nil, err
@@ -107,14 +158,6 @@ func easyTier(ctx context.Context, stream net.Conn, server bool, name, secret st
 			host.Close(context.Background())
 		}
 	}()
-	b := et.NewInstanceConfigBuilder(name).NetworkSecret(secret).Hostname("sendshuttle").
-		IPv4(netip.MustParsePrefix(ip)).STUNServers().STUNServersV6().
-		P2P(et.P2PPolicy{Disable: true}).Encryption(true).SecureMode()
-	if server {
-		b.AddListeners("udp://0.0.0.0:11010")
-	} else {
-		b.AddPeers("udp://" + remote.String())
-	}
 	cfg, err := b.Build()
 	if err != nil {
 		return nil, err

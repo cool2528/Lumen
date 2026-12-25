@@ -54,6 +54,7 @@ enum MeshMode {
     Auto,
     Easytier,
     Tailscale,
+    Akkio,
     Off,
 }
 

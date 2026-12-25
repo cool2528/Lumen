@@ -130,6 +130,7 @@ pub(super) async fn native_transport(
         let enabled = match engine {
             Engine::Rtc => settings.native_rtc,
             Engine::Quic => settings.native_quic,
+            Engine::Akkio => settings.native_mesh == MeshMode::Akkio && settings.mode == "cloud",
             Engine::Easytier => settings.native_mesh != MeshMode::Off,
             Engine::Tailscale => settings.native_mesh != MeshMode::Off && settings.mode == "cloud",
         };

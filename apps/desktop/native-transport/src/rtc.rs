@@ -624,7 +624,7 @@ impl Channel<'_> {
 pub(super) fn run(session: &Session, offer: bool, engine: Engine) -> Result<(), &'static str> {
     let peer = match engine {
         Engine::Rtc => Peer::Rtc(ffi::Rtc::new(session, offer)?),
-        Engine::Easytier | Engine::Tailscale => Peer::Mesh(
+        Engine::Easytier | Engine::Tailscale | Engine::Akkio => Peer::Mesh(
             session
                 .mesh
                 .as_ref()

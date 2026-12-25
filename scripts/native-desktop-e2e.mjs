@@ -24,8 +24,9 @@ const large = process.argv.includes('--large');
 const testTurn = process.argv.includes('--turn');
 const turnOnly = process.argv.includes('--turn-only');
 const meshOnly = process.argv.includes('--mesh-only');
+const akkioOnly = process.argv.includes('--akkio-only');
 const testMesh = meshOnly || process.argv.includes('--mesh');
-if (testMesh) assert.ok(process.env.SENDSHUTTLE_TEST_MESH, '测试组网需要 SENDSHUTTLE_TEST_MESH 指向当前构建的程序');
+if (testMesh || akkioOnly) assert.ok(process.env.SENDSHUTTLE_TEST_MESH, '测试组网需要 SENDSHUTTLE_TEST_MESH 指向当前构建的程序');
 
 async function digest(file) {
   const hash = createHash('sha256');
@@ -640,6 +641,27 @@ async function checkPreparation() {
   console.log('✓ QUIC 取消后的迟到首包和完成回调只清理临时文件，不加入待保存列表');
 }
 
+// This explicit, opt-in check contacts the public gateway with a synthetic
+// 256-byte file. The normal test suite uses only local nodes.
+async function checkAkkio() {
+  const options = { room: 'RELAY3', meshAvailable: true, nativeMesh: 'akkio', dropDirect: true, legacyRoom: true };
+  const receiver = await join(browser, url, 'aagateway1', [], options);
+  const sender = await join(browser, url, 'zzgateway2', [sources[0]], options);
+  pages.push(receiver.page, sender.page);
+  await sender.page.waitForFunction(() => window.nativeDiagnostics.some(d => d.name === 'native.routes' && d.easytier));
+  await choose(sender.page);
+  await Promise.all(pages.map(p => p.getByRole('dialog').filter({hasText:'Akkio'}).waitFor()));
+  assert.deepEqual(await sender.page.evaluate(() => window.announced), []);
+  await pair(sender.page, receiver.page, true);
+  for (const p of pages) {
+    const card = await fileCard(p, 'reject.bin');
+    assert.match(await card.innerText(), /Akkio 加密中转/);
+    assert.ok(!await p.evaluate(() => window.leakedMesh));
+  }
+  await verifyNative(receiver.host, sources[0], sender.host.sent[0].id, 'akkio');
+  console.log('✓ 双方主动启用 Akkio，禁用直连后公共节点转发测试文件，双方核对安全码且文件校验通过');
+}
+
 async function checkMesh() {
   const options = { room: 'MESH23', meshAvailable: true, nativeMesh: 'auto' };
   const a = await join(browser, url, 'aaengine01', sources, { ...options, nativeMesh: 'easytier' });
@@ -696,8 +718,9 @@ async function checkMesh() {
 
 try {
   if (harness) await checkRoomProtocol(url);
-  if (!turnOnly && !meshOnly) await checkDirect();
-  if (large && !turnOnly && !meshOnly) await checkPreparation();
+  if (akkioOnly) await checkAkkio();
+  if (!turnOnly && !meshOnly && !akkioOnly) await checkDirect();
+  if (large && !turnOnly && !meshOnly && !akkioOnly) await checkPreparation();
   if (testMesh) await checkMesh();
   if (testTurn || turnOnly) await checkTurn(browser, url);
   for (const page of pages) {

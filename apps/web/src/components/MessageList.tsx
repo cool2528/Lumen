@@ -448,7 +448,7 @@ function Row({
 /* ───────────────────── 文件卡片 ───────────────────── */
 
 const routeLabels: Record<Route, string> = {
-  quic: 'QUIC', easytier: 'EasyTier', tailscale: 'Tailscale', rtc: '原生 WebRTC', webview: 'WebRTC', turn: 'TURN',
+  quic: 'QUIC', easytier: 'EasyTier', akkio: 'Akkio 加密中转', tailscale: 'Tailscale', rtc: '原生 WebRTC', webview: 'WebRTC', turn: 'TURN',
   'native-turn': 'TURN / UDP', live: '实时转发',
 };
 
@@ -465,7 +465,7 @@ function DeliveryDetails({ transfer }: { transfer: TransferState }) {
           <li key={m.id}>
             <span className="receipt-name" title={m.name}>{m.name}</span>
             <span title={m.route && routeLabels[m.route]}>{!m.route ? '待连接'
-              : m.route === 'live' ? '实时转发' : m.route === 'turn' || m.route === 'native-turn' ? '中继' : '直传'}</span>
+              : m.route === 'akkio' ? '加密中转' : m.route === 'live' ? '实时转发' : m.route === 'turn' || m.route === 'native-turn' ? '中继' : '直传'}</span>
             <span>{m.delivered ? '已送达' : m.error ? '未完成' : m.phase ? phaseInfo(m.phase).text : `${Math.floor(m.progress * 100)}%`}</span>
             {m.error && <span className="receipt-error">{m.error}</span>}
           </li>
@@ -527,6 +527,7 @@ function FileCard({
   const percent = Math.floor(progress * 100);
   const mode = transfer?.mode || file.mode;
   const route = transfer?.route ?? (transfer?.recipients?.length === 1 ? transfer.recipients[0].route : undefined);
+  const usesAkkio = route === 'akkio' || transfer?.recipients?.some(r => r.route === 'akkio');
   const usesTailnet = route === 'tailscale' || transfer?.recipients?.some(r => r.route === 'tailscale');
   const canStore = !!fallback.store && file.size <= MAX_STORAGE_RELAY;
   const showOther = !!fallback.turn || !!(fallback.managed && fallback.live) || canStore;
@@ -576,7 +577,8 @@ function FileCard({
           <span
             className="mode-tag"
             title={
-              usesTailnet ? '已授权的专网可能经 Tailscale 中继，文件在两端加密传输'
+              usesAkkio ? '通过 Akkio 公共节点中转，文件内容端到端加密'
+              : usesTailnet ? '已授权的专网可能经 Tailscale 中继，文件在两端加密传输'
                 : mode === 'p2p'
                 ? `${route ? routeLabels[route] + ' · ' : ''}文件内容直接传到对方设备`
                 : mode === 'turn' ? '经发送方选择的 TURN 服务器中继'
@@ -587,7 +589,8 @@ function FileCard({
                     : '小文件直接内嵌在消息中'
             }
           >
-            {usesTailnet ? route === 'tailscale' ? '专网传输' : '含专网传输'
+            {usesAkkio ? route === 'akkio' ? 'Akkio 加密中转' : '含加密中转'
+              : usesTailnet ? route === 'tailscale' ? '专网传输' : '含专网传输'
               : mode === 'p2p' ? '文件直传' : mode === 'turn' ? transfer?.managedTurn ? 'rstream 中继' : 'TURN 中继'
               : mode === 'live' ? liveLabel : mode === 'relay' ? '暂存 24 小时' : '聊天图片'}
           </span>
@@ -657,7 +660,7 @@ function FileCard({
             {transfer?.error || '传输未完成'}
             {mine && transfer?.retryable !== false && (
               <button className="link-btn" onClick={() => onRetry(file.id)}>
-                {liveLabel === 'Tailscale 传输' ? '重试' : '重试直连'}
+                {usesAkkio ? '重试中转' : liveLabel === 'Tailscale 传输' ? '重试' : '重试直连'}
               </button>
             )}
           </div>

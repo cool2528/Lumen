@@ -155,7 +155,7 @@ export class NativeTransport {
   private readonly bridge = window.lumenDesktop!.transport!;
   private readonly links = {
     rtc: new Map<string, Link>(), quic: new Map<string, Link>(),
-    easytier: new Map<string, Link>(), tailscale: new Map<string, Link>(),
+    easytier: new Map<string, Link>(), tailscale: new Map<string, Link>(), akkio: new Map<string, Link>(),
   };
   private readonly turns = new Map<string, Link>();
   private readonly sessions = new Map<string, Link>();
@@ -207,7 +207,7 @@ export class NativeTransport {
   }
 
   paired(peer: string): Paired | undefined {
-    return (['quic', 'easytier', 'tailscale'] as const).find(engine => this.isOpen(peer, engine));
+    return (['quic', 'easytier', 'tailscale', 'akkio'] as const).find(engine => this.isOpen(peer, engine));
   }
 
   private create(peer: string, engine: Engine, id = randomId(16)): Link {
@@ -351,7 +351,7 @@ export class NativeTransport {
           link.timer = window.setTimeout(() => this.close(link, 'turn-idle'), 45_000);
         } else this.detail(link);
         diagnostic('native.open', { peer, engine, elapsedMs: event.elapsedMs,
-          route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : 'direct' });
+          route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : engine === 'akkio' ? 'relay' : 'direct' });
         break;
       case 'error':
         this.close(link, event.reason, true);
@@ -431,7 +431,7 @@ export class NativeTransport {
     this.hooks.onLinkDetail?.(link.peer, {
       engine: isMesh(link.engine) ? link.engine : link.engine === 'rtc' ? 'native-rtc' : 'native-quic',
       protocol: isMesh(link.engine) ? 'TLS 1.3 / TCP' : link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP',
-      pairType: link.engine === 'tailscale' ? undefined : 'direct', ...ice,
+      pairType: link.engine === 'tailscale' ? undefined : link.engine === 'akkio' ? 'relay' : 'direct', ...ice,
     });
   }
 
@@ -518,6 +518,7 @@ export class NativeTransport {
       if (signal.v !== 1 || !this.quic) return;
     } else {
       if (signal.v !== 2 || !isMesh(engine) || !this.mesh || !this.remote.has(peer)) return;
+      if (engine === 'akkio' && this.plan(peer).first !== 'akkio') return;
       if (engine === 'tailscale' && (!this.mesh.tailscale || !this.remote.get(peer)?.tailscale)) return;
     }
     let link = this.links[engine].get(peer);
@@ -685,7 +686,7 @@ export class NativeTransport {
   cancelIncoming(peer: string, id: string, route?: Engine | 'native-turn'): void {
     const turn = this.turns.get(peer + '/' + id);
     const link = route && route !== 'native-turn' ? this.links[route].get(peer)
-      : turn ?? [this.links.rtc, this.links.easytier, this.links.tailscale].map(m => m.get(peer)).find(l => l?.incoming.has(id));
+      : turn ?? [this.links.rtc, this.links.easytier, this.links.tailscale, this.links.akkio].map(m => m.get(peer)).find(l => l?.incoming.has(id));
     if (link?.incoming.has(id)) this.command(link, { op: 'cancel', id, discard: true });
     else if (link?.turn && !link.turn.sender) this.close(link, 'cancelled');
   }
@@ -750,7 +751,7 @@ export class NativeTransport {
       else if (engine === 'rtc' || !this.rtc) this.hooks.onLinkState(peer, 'closed');
     }
     diagnostic('native.close', { peer, engine, reason, elapsedMs: Math.round(performance.now() - link.since),
-      route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : 'direct' });
+      route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : engine === 'akkio' ? 'relay' : 'direct' });
   }
 
   destroy(peer: string): void {

@@ -32,7 +32,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
   const [expanded, setExpanded] = useState<string | null>(null);
   const everyone = (me ? [me, ...peers.filter((p) => p.id !== me.id)] : peers);
   const directCount = peers.filter((p) => p.id !== me?.id && links[p.id] === 'open').length;
-  const hasTailnet = peers.some(p => links[p.id] === 'open' && linkDetails[p.id]?.engine === 'tailscale');
+  const hasTailnet = peers.some(p => links[p.id] === 'open' && (linkDetails[p.id]?.engine === 'tailscale' || linkDetails[p.id]?.pairType === 'relay'));
   const engines = [...new Set(everyone.filter(p => p.id !== me?.id && links[p.id] === 'open')
     .map(p => engineName(linkDetails[p.id])))];
 
@@ -100,7 +100,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
 
       {(metrics.attempts > 0 || metrics.relayPercent != null) && (
         <details className="network-metrics">
-          <summary>本次发送{metrics.successPercent != null && ` · ${hasTailnet || metrics.tailnet ? '连接' : '直连'}成功率 ${metrics.successPercent}%`}</summary>
+          <summary>本次发送{metrics.successPercent != null && ` · ${hasTailnet || metrics.tailnet || metrics.relayed ? '连接' : '直连'}成功率 ${metrics.successPercent}%`}</summary>
           <dl className="link-detail">
             <div className="link-detail-row"><dt>连接成功 / 尝试</dt><dd>{metrics.opened} / {metrics.attempts}</dd></div>
             {!!metrics.tailnet && <div className="link-detail-row"><dt>专网送达 · 单独统计</dt><dd>{metrics.tailnet}</dd></div>}
@@ -170,6 +170,7 @@ export default function LinkPanel({ me, peers, links, turnPeers, linkDetails, me
 }
 
 function engineName(detail?: LinkDetailInfo): string {
+  if (detail?.engine === 'akkio') return 'EasyTier · Akkio 公共中转';
   if (detail?.engine === 'easytier') return 'EasyTier';
   if (detail?.engine === 'tailscale') return 'Tailscale（可能经中继）';
   if (detail?.engine === 'native-quic') return 'NativeP2P QUIC';
