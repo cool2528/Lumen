@@ -415,12 +415,12 @@ try {
   await shared.locator('.attach-clear').click();
   await shared.evaluate(() => {
     const send = RTCDataChannel.prototype.send;
-    const delayed = new Set(['late.bin', 'declined.bin', 'missed.bin']);
+    const delayed = new Set(['late.bin', 'declined.bin', 'both.bin', 'missed.bin']);
     let suppressAbort;
     RTCDataChannel.prototype.send = function (body) {
       if (typeof body === 'string') {
         const msg = JSON.parse(body);
-        if (msg.k === 'meta' && msg.name === 'next.bin') {
+        if (msg.k === 'meta' && (msg.name === 'next.bin' || msg.name === 'both.bin')) {
           window.replayMeta = () => send.call(this, body);
         }
         if (msg.k === 'meta' && delayed.delete(msg.name)) {
@@ -480,6 +480,15 @@ try {
   check('同一文件的重复首包不会覆盖已经收完但尚未保存的文件', savedUrl?.startsWith('blob:')
     && await completed.locator('a[download]').getAttribute('href') === savedUrl);
 
+  // 双方都取消时，接收端的本地提示优先，发送端的取消仍要阻止重复首包。
+  await offerSmall('both.bin');
+  await shared.waitForFunction(() => !!window.releaseMeta);
+  await shareReceiver.getByLabel('取消传输 both.bin').click();
+  await shared.getByLabel('取消传输 both.bin').click();
+  await shared.evaluate(() => window.roomSocket.send(JSON.stringify({ t: 'chat', kind: 'text', text: '双方已取消' })));
+  await shareReceiver.getByText('双方已取消', { exact: true }).waitFor();
+  await shared.evaluate(() => { window.releaseMeta(); window.replayMeta(); });
+
   // 模拟重连时错过定向文件卡片。确认房间取消信令先送达，再放行迟到的首包。
   await shared.evaluate(() => {
     const send = WebSocket.prototype.send;
@@ -498,6 +507,8 @@ try {
   await shareReceiver.locator('.filecard.done').filter({ hasText: 'after-missed.bin' }).waitFor();
   check('错过文件卡片时仍记得原发送者的取消，不会卡在接收中',
     !await shareReceiver.locator('.filecard').filter({ hasText: /^missed\.bin/ }).count());
+  check('双方同时取消后重复首包也不会复活任务', await shareReceiver.locator('.filecard.failed')
+    .filter({ hasText: 'both.bin' }).getByText('已取消', { exact: true }).isVisible());
   await shared.close();
   await shareReceiver.close();
 

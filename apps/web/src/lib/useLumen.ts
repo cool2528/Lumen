@@ -218,6 +218,14 @@ export function useLumen() {
     return card;
   }, []);
 
+  const markSenderCancelled = useCallback((card: IncomingCard) => {
+    // 本机拒收只针对本次尝试。双方同时取消时记住发送方的终态，patchTransfer 会保留本机提示。
+    const { id } = card.meta;
+    card.terminal = 'cancelled';
+    cancelledIds.current.delete(id);
+    patchTransfer(id, { status: 'failed', error: '对方已取消发送', cancelled: true, waiting: undefined }, card.peer);
+  }, [patchTransfer]);
+
   const handleIncomingStart = useCallback(async (from: string, meta: IncomingMeta, flow: boolean, mode: StreamMode, integrity: boolean): Promise<IncomingWriter> => {
     if (!FILE_ID.test(meta.id) || !Number.isSafeInteger(meta.size) || meta.size < 0) {
       throw new Error('无效的接收文件信息');
@@ -586,11 +594,9 @@ export function useLumen() {
               const { fileId } = sig;
               if (typeof fileId !== 'string' || !FILE_ID.test(fileId)) break;
               const card = incomingMeta.current.get(fileId);
-              if ((card && (card.peer !== msg.from || card.terminal)) || cancelledIds.current.has(fileId)
-                || native?.isReceivingQuic(msg.from, fileId)) break;
+              if ((card && (card.peer !== msg.from || card.terminal)) || native?.isReceivingQuic(msg.from, fileId)) break;
               if (card) {
-                card.terminal = 'cancelled';
-                patchTransfer(fileId, { status: 'failed', error: '对方已取消发送', cancelled: true, waiting: undefined }, msg.from);
+                markSenderCancelled(card);
               } else {
                 // 重连可能错过实时卡片。提前到达的取消不能替其他发送者占用文件编号。
                 const pending = earlyCancels.current;
@@ -689,7 +695,7 @@ export function useLumen() {
     });
     connectionRef.current = connection;
     connection.start();
-  }, [addTransfer, disconnect, patchTransfer, pushMessage, sendRaw, trackIncoming, updatePeers]);
+  }, [addTransfer, disconnect, markSenderCancelled, pushMessage, sendRaw, trackIncoming, updatePeers]);
 
   const reconnectNow = useCallback(() => {
     if (!connectionRef.current?.reconnect()) return;
@@ -793,12 +799,12 @@ export function useLumen() {
         }),
         onNativeWaiting: (from, id, state) => {
           const card = incomingMeta.current.get(id);
-          if (card?.peer !== from || card.terminal || cancelledIds.current.has(id)) return false;
+          if (card?.peer !== from || card.terminal) return false;
           if (state === 'cancelled') {
-            card.terminal = 'cancelled';
-            patchTransfer(id, { status: 'failed', waiting: undefined, error: '对方已取消发送', cancelled: true }, from);
+            markSenderCancelled(card);
             return true;
           }
+          if (cancelledIds.current.has(id)) return false;
           setTransfers(prev => {
             const t = prev[id];
             if (t?.peer !== from || t.cancelled || t.status === 'active' || t.status === 'done') return prev;
@@ -843,7 +849,7 @@ export function useLumen() {
         openSocket(peer, roomCode);
       });
     },
-    [addTransfer, handleIncomingDone, handleIncomingError, handleIncomingProgress, handleIncomingStart, openSocket, patchTransfer, sendRaw, trackIncoming],
+    [addTransfer, handleIncomingDone, handleIncomingError, handleIncomingProgress, handleIncomingStart, markSenderCancelled, openSocket, patchTransfer, sendRaw, trackIncoming],
   );
 
   const sendText = useCallback(
