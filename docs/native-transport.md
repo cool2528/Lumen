@@ -45,7 +45,13 @@
 
 **日常使用**　两端保留「自动选择」即可。桌面端优先复用已配对连接，通常先尝试 NativeP2P QUIC 和已预热的 WebRTC。遇到网络不通，双方均支持组网时再尝试备用线路。浏览器和旧版仍走原有协议。拒绝安全码会终止整批发送。已开始传输的文件只在原通道重试。
 
-**EasyTier 直连**　每一对设备为本次连接建立独立的临时网络。房间定向信令交换临时公钥、证书与 ICE 候选。两端通过 X25519 和 HKDF 得到网络密钥，密钥不发到房间。Pion ICE 只协商 UDP 直连，云端房间使用现有 STUN 列表，局域网房间不访问公共 STUN。EasyTier 只获得一条已选定的 UDP 连接和一个内部 TCP 端口，不加入公共节点，不创建虚拟网卡、系统路由、代理或子网出口。双方都被严格 NAT 或防火墙阻断时，这条路径也可能失败。
+**EasyTier 直连**　每对设备建立一个临时网络。房间定向信令交换临时公钥、证书与 ICE 候选。两端通过 X25519 和 HKDF 得到网络密钥，密钥不发到房间。Pion ICE 先协商一条 UDP 直连。云端房间使用现有 STUN 列表，局域网房间不访问公共 STUN。
+
+**辅助打洞**　两端均支持新版协议、云端房间可用、两端都有公网 IPv4 映射时，双方可以在初次 ICE 未通后启用 EasyTier 的 UDP 打洞。已绑定网卡或指定少于 8 个 UDP 端口的配置保留原 ICE 流程。辅助节点只存在于一端的应用进程内，通过房间定向传递控制消息（`SSP1`）。此路径不会自动接入第三方公共节点。EasyTier 只能使用本机已配置的 STUN 服务和对方公告的公网映射地址，不创建虚拟网卡、系统路由、代理或子网出口。
+
+双方各自检查 EasyTier 的下一跳和跳数，确认到达对方的一跳直连后先断开辅助通道，再建立文件连接并核对安全码。受限网络仍可能无法打通。这时会继续尝试双方支持的其他线路。房间加密转发使用独立通道（`SST1`），需要双方确认。
+
+**诊断日志**　`native.punch` 表示已开始尝试。查看同一文件的 `transfer.complete`，`engine=easytier`、`route=direct`、`assisted=true` 表示辅助打洞成功，`engine=room`、`route=relay` 表示文件走房间加密转发。`requestedMode` 记录发起时的选择。多人发送时，`transfer.route` 的 `mixed` 表示本次发送有多种路径，请分别查看每个收件人的完成记录。
 
 **Tailscale（可选）**　在进入云端房间前，两端分别在「设置 → 文件传输 → 自定义直连协议」点「去授权」。系统浏览器会打开 Tailscale 官方登录页，授权后会添加一个名为 SendShuttle 的应用节点。双方设备需在同一个允许互访的专网中。如果两台电脑都已授权却不在同一专网，应用会继续尝试其他可用线路，无需切换账号。
 
@@ -69,7 +75,9 @@
 
 ## 使用预编译 SDK 构建
 
-SendShuttle Native `1.2.0-rc.13` 从 [NativeP2P 提交 `821b866`](https://github.com/cool2528/native-p2p/tree/821b866456684e55df4a524aa77b5a058b1beb4c) 构建。该提交在 [v0.4.2](https://github.com/cool2528/native-p2p/releases/tag/v0.4.2) 基础上修复了 Windows 双栈套接字丢失 IPv4 网卡的问题，并区分已认证后的 ICE 路径失败和认证阶段超时。复现此构建请使用该提交的源码或对应 SDK，可在 SDK 的 `DELIVERY.json` 中核对 `git_revision`。
+SendShuttle Native `1.2.0-rc.14` 使用 [NativeP2P 提交 `d2b7ad0`](https://github.com/cool2528/native-p2p/tree/d2b7ad064b409164b8f90a9c25db1fb65986b251)。该提交包含 Windows 双栈修复，并允许在首个 STUN 服务无响应时继续收集备用映射。请使用此提交的源码或对应 SDK，可在 SDK 的 `DELIVERY.json` 中核对 `git_revision`。
+
+双方均声明支持备用直连时，QUIC 在双方交换完所有候选后连续 8 秒没有收到任何经过认证的 ICE 请求或响应，就可以提前尝试备用直连。已收到认证流量、候选未交换完成和旧版客户端连接均保留原 30 秒上限。拒绝配对或身份验证失败仍会终止发送。
 
 通过可信渠道核对校验清单的来源，取其中对应 SDK 的 64 位十六进制 SHA-256 摘要。安装 Python 3.11+、Node.js 22.12+、Go 1.27.4+（CI 使用 1.27.5）、Rust stable 和本机 Tauri 2 编译依赖，Windows 还需要 Git Bash。以下命令在 SendShuttle 根目录执行。
 
