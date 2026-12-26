@@ -38,7 +38,11 @@ func TestRestrictedEasyTier(t *testing.T) {
 			if !server {
 				local, remote = right, leftInfo
 			}
-			c, err := directLink(ctx, local, remote, server, true)
+			if err := addCandidates(local, remote, true); err != nil {
+				results <- attempt{nil, err}
+				return
+			}
+			c, err := nominate(ctx, local, remote, server)
 			if err != nil {
 				results <- attempt{nil, err}
 				return

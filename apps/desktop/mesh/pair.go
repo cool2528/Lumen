@@ -27,6 +27,7 @@ type hello struct {
 	Certificate []byte   `json:"cert"`
 	Key         []byte   `json:"key,omitempty"`
 	ICE         *iceInfo `json:"ice,omitempty"`
+	Assist      bool     `json:"assist,omitempty"`
 	Node        string   `json:"node,omitempty"`
 }
 

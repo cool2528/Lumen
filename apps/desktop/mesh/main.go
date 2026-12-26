@@ -75,6 +75,7 @@ func writeFrame(w io.Writer, id string, f frame) error {
 type command struct {
 	Op      string     `json:"op"`
 	Engine  string     `json:"engine"`
+	Assist  bool       `json:"assist,omitempty"`
 	Server  bool       `json:"server"`
 	ICE     iceOptions `json:"options"`
 	Hello   hello      `json:"hello"`
@@ -106,6 +107,10 @@ func (p *peer) event(v any) error {
 		return err
 	}
 	return p.send(frame{control, data})
+}
+
+func (p *peer) path(stage string) error {
+	return p.event(map[string]string{"kind": "path", "stage": stage})
 }
 
 func (p *peer) connect(ctx context.Context, open command, t *tailnet, me *identity, remote *hello) (net.Conn, error) {
@@ -147,30 +152,7 @@ func (p *peer) connect(ctx context.Context, open command, t *tailnet, me *identi
 	if open.Engine != "easytier" {
 		return nil, errProtocol
 	}
-	agent, info, err := gather(ctx, open.ICE)
-	if err != nil {
-		return nil, err
-	}
-	var wire net.Conn
-	defer func() {
-		if wire == nil {
-			agent.Close()
-		}
-	}()
-	other, err := exchange(hello{Key: me.key.PublicKey().Bytes(), ICE: info})
-	if err != nil {
-		return nil, err
-	}
-	secret, err := me.networkSecret(p.id, other.Key)
-	if err != nil {
-		return nil, err
-	}
-	conn, err := directLink(ctx, agent, other.ICE, open.Server, net.ParseIP(open.ICE.Bind).IsLoopback())
-	if err != nil {
-		return nil, err
-	}
-	wire, err = easyTier(ctx, conn, open.Server, "ss-"+p.id, secret)
-	return wire, err
+	return p.connectEasyTier(ctx, open, me, exchange)
 }
 
 func (p *peer) run(ctx context.Context, open command, t *tailnet) error {
@@ -179,7 +161,11 @@ func (p *peer) run(ctx context.Context, open command, t *tailnet) error {
 		return err
 	}
 	var remote hello
-	setup, cancel := context.WithTimeout(ctx, 18*time.Second)
+	timeout := 18 * time.Second
+	if open.Engine == "easytier" && open.Assist {
+		timeout = 22 * time.Second
+	}
+	setup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	wire, err := p.connect(setup, open, t, me, &remote)
 	if err != nil {
@@ -269,6 +255,8 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, t *tailnet) error {
 			}
 			if cmd.Engine == "room" {
 				p.tunnel = make(chan []byte, 512)
+			} else if cmd.Engine == "easytier" && cmd.Assist {
+				p.tunnel = make(chan []byte, 64)
 			}
 			peers[id] = p
 			workers.Go(func() {

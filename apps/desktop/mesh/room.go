@@ -6,9 +6,9 @@ import "net"
 // A full TLS 1.3 record with overhead fits in one IPC message after base64.
 const tunnelChunk = 20 * 1024
 
-// The helper has no room credentials. It exchanges only TLS bytes with the
-// host, which supplies an ordered, peer-scoped WebSocket path. Closing the
-// local TLS endpoint unblocks the reader, even after the setup context ends.
+// The host owns the room and supplies an ordered, peer-scoped WebSocket.
+// A room relay carries TLS. A direct connection uses a separate prefix and
+// closes this stream after discovery, before opening its file port.
 func (p *peer) roomStream() net.Conn {
 	local, wire := net.Pipe()
 	done := make(chan struct{})

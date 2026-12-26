@@ -9,12 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/easytier/easytier/easytier-go/platform/netstd"
 	"github.com/pion/ice/v4"
 	"github.com/pion/stun/v4"
 )
 
-// The existing room supplies rendezvous. EasyTier gets a single nominated UDP
-// pair, never credentials for a public network or unrestricted host sockets.
+// The existing room supplies rendezvous. Try a nominated UDP pair before
+// requesting EasyTier's own assisted hole punching.
 type iceInfo struct {
 	User       string   `json:"user"`
 	Password   string   `json:"password"`
@@ -139,12 +140,88 @@ func addCandidates(agent *ice.Agent, other *iceInfo, loopback bool) error {
 	return nil
 }
 
-func directLink(ctx context.Context, a *ice.Agent, remote *iceInfo, server, loopback bool) (net.Conn, error) {
-	if err := addCandidates(a, remote, loopback); err != nil {
-		return nil, err
-	}
+func nominate(ctx context.Context, a *ice.Agent, remote *iceInfo, server bool) (net.Conn, error) {
 	if server {
 		return a.Accept(ctx, remote.User, remote.Password)
 	}
 	return a.Dial(ctx, remote.User, remote.Password)
+}
+
+func (p *peer) connectEasyTier(ctx context.Context, open command, me *identity, exchange func(hello) (hello, error)) (net.Conn, error) {
+	agent, info, err := gather(ctx, open.ICE)
+	if err != nil {
+		return nil, err
+	}
+	// A successful ICE stream takes ownership of the agent. Release the
+	// sockets before starting a second stack, including when setup fails.
+	defer func() {
+		if agent != nil {
+			agent.Close()
+		}
+	}()
+	servers := assistServers(ctx, open, info)
+	other, err := exchange(hello{Key: me.key.PublicKey().Bytes(), ICE: info, Assist: len(servers) > 0})
+	if err != nil {
+		return nil, err
+	}
+	secret, err := me.networkSecret(p.id, other.Key)
+	if err != nil {
+		return nil, err
+	}
+	if err = addCandidates(agent, other.ICE, net.ParseIP(open.ICE.Bind).IsLoopback()); err != nil {
+		return nil, err
+	}
+	var sockets *punchSockets
+	if remoteIP, ok := reflexive4(other.ICE); ok && other.Assist && len(servers) > 0 {
+		sockets = &punchSockets{udp: netstd.SocketFactory{}, peer: remoteIP, stun: servers, ports: open.ICE.Ports}
+	}
+	check := ctx
+	if sockets != nil {
+		var cancel context.CancelFunc
+		check, cancel = context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+	}
+	conn, err := nominate(check, agent, other.ICE, open.Server)
+	name := "ss-" + p.id
+	if sockets != nil {
+		control := p.roomStream()
+		defer control.Close()
+		stop := context.AfterFunc(ctx, func() { control.Close() })
+		defer stop()
+		// Nomination can finish at only one end just before the timeout.
+		// Agree on one transport before starting either private stack.
+		direct, e := agreePath(control, open.Server, err == nil)
+		if e != nil {
+			return nil, e
+		}
+		if !direct {
+			agent.Close()
+			agent = nil
+			if e = p.path("assisting"); e != nil {
+				return nil, e
+			}
+			return assistedLink(ctx, control, open.Server, name, secret, sockets)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	wire, err := easyTier(ctx, conn, open.Server, name, secret)
+	if err == nil {
+		agent = nil
+	}
+	return wire, err
+}
+
+func assistServers(ctx context.Context, open command, info *iceInfo) []netip.AddrPort {
+	// Keep the full ICE window when the user pins an interface or a range
+	// too small to hold the listener and EasyTier's concurrent UDP probes.
+	lo, hi := open.ICE.Ports[0], open.ICE.Ports[1]
+	if !open.Assist || open.ICE.Bind != "" || (lo != 0 && int(hi)-int(lo)+1 < 8) {
+		return nil
+	}
+	if _, ok := reflexive4(info); !ok {
+		return nil
+	}
+	return stunEndpoints(ctx, open.ICE.STUN)
 }

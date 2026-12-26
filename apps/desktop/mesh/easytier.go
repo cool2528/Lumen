@@ -147,30 +147,38 @@ func easyConfig(server bool, name, secret string) *et.InstanceConfigBuilder {
 		P2P(et.P2PPolicy{Disable: true}).HolePunching(et.HolePunchingPolicy{}).Encryption(true)
 }
 
-func startEasyTier(ctx context.Context, server bool, factory platform.SocketFactory, b *et.InstanceConfigBuilder) (net.Conn, error) {
-	host, err := et.New(ctx, et.Options{Platform: platform.Services{Sockets: factory}})
-	if err != nil {
-		return nil, err
-	}
-	var conn net.Conn
-	defer func() {
-		if conn == nil {
-			host.Close(context.Background())
-		}
-	}()
+func startInstance(ctx context.Context, factory platform.SocketFactory, b *et.InstanceConfigBuilder) (*et.Host, *et.Instance, error) {
 	cfg, err := b.Build()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	host, err := et.New(ctx, et.Options{Platform: platform.Services{Sockets: factory}})
+	if err != nil {
+		return nil, nil, err
 	}
 	instance, err := host.CreateInstance(ctx, cfg)
+	if err == nil {
+		err = instance.Start(ctx)
+	}
+	if err != nil {
+		host.Close(context.Background())
+		return nil, nil, err
+	}
+	return host, instance, nil
+}
+
+func startEasyTier(ctx context.Context, server bool, factory platform.SocketFactory, b *et.InstanceConfigBuilder) (net.Conn, error) {
+	host, instance, err := startInstance(ctx, factory, b)
 	if err != nil {
 		return nil, err
 	}
-	if err = instance.Start(ctx); err != nil {
-		return nil, err
-	}
-	conn, err = easyConnect(ctx, instance, server)
+	return connectInstance(ctx, host, instance, server)
+}
+
+func connectInstance(ctx context.Context, host *et.Host, instance *et.Instance, server bool) (net.Conn, error) {
+	conn, err := easyConnect(ctx, instance, server)
 	if err != nil {
+		host.Close(context.Background())
 		return nil, err
 	}
 	return &easyStream{Conn: conn, host: host}, nil
