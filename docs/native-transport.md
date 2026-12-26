@@ -71,6 +71,8 @@
 
 在构建目录配置好测试用组网程序后，运行 `node scripts/native-desktop-e2e.mjs --encrypted-only` 可在本地 Worker 模拟两端没有共同 UDP 地址族，验证拒绝、确认、落盘校验和暂停中取消。只有手动指定 `--akkio-only` 的测试会用两个临时节点通过 Akkio 发送 256 字节随机样本，常规测试不接入公益节点。
 
+已安装 Playwright WebKit 的开发环境可设置 `SENDSHUTTLE_BROWSER=webkit` 再运行上述 `--encrypted-only` 测试。即使 WebView 没有提供 `RTCPeerConnection`，这项测试也会通过真实原生进程验证文件通道。
+
 **系统支持**　Windows x64、macOS 13+（Apple 芯片与 Intel）、Linux x64。[Go 1.27 需要 macOS 13](https://go.dev/doc/go1.27#darwin)。在 macOS 12 上，应用保留原有 QUIC 和 WebRTC 并隐藏内置组网功能。普通版、浏览器和移动端不打包组网程序。
 
 ## 使用预编译 SDK 构建

@@ -128,12 +128,15 @@ async function join(browser, url, id, sources, options = {}) {
   await page.addInitScript(({ url, id, files, options }) => {
     localStorage.setItem(files ? 'lumen.peerId@' + url : 'lumen.peerId', id);
     const BrowserRtc = window.RTCPeerConnection;
-    window.RTCPeerConnection = class extends BrowserRtc {
-      constructor(config) {
-        const local = options.stun ? [{ urls: options.stun }] : [];
-        super({ ...config, iceServers: config.iceTransportPolicy === 'relay' ? config.iceServers : local });
-      }
-    };
+    // A native-only WebView can lack the browser RTC implementation.
+    if (BrowserRtc) {
+      window.RTCPeerConnection = class extends BrowserRtc {
+        constructor(config) {
+          const local = options.stun ? [{ urls: options.stun }] : [];
+          super({ ...config, iceServers: config.iceTransportPolicy === 'relay' ? config.iceServers : local });
+        }
+      };
+    }
     if (options.noRtc) window.RTCPeerConnection = undefined;
     const send = WebSocket.prototype.send;
     window.announced = [];
