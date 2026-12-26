@@ -54,6 +54,7 @@ export type IncomingWriter = {
 export type LinkDetailInfo = {
   engine?: 'webrtc' | 'native' | 'native-rtc' | 'native-quic' | 'easytier' | 'tailscale' | 'akkio' | 'room';
   pairType?: 'direct' | 'relay' | 'predicted' | 'manual';
+  assisted?: boolean;
   candidateType?: string;
   remoteCandidateType?: string;
   protocol?: string;

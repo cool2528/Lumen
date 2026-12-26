@@ -2,7 +2,7 @@
 type Preference = 'easytier' | 'tailscale' | 'akkio';
 export type MeshEngine = Preference | 'room';
 export type MeshMode = 'auto' | 'off' | Preference;
-export type MeshSupport = { tailscale: boolean; prefer?: Preference; room?: boolean };
+export type MeshSupport = { tailscale: boolean; prefer?: Preference; room?: boolean; assist?: boolean };
 export type MeshPlan = { first?: MeshEngine; backups: MeshEngine[] };
 
 export function isPreference(engine?: string): engine is Preference {

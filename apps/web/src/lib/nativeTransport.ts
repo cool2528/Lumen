@@ -13,7 +13,8 @@ type Engine = 'rtc' | Paired;
 type MeshData = { kind: 'mesh'; hello: Record<string, unknown> };
 type Tunnel = { kind: 'tunnel'; payload: string };
 const TUNNEL_CHUNK = 20 * 1024;
-const tunnelPrefix = (id: string) => new TextEncoder().encode('SST1' + id);
+const ROOM_TUNNEL = 'SST1';
+const PUNCH_TUNNEL = 'SSP1';
 type TurnServer = NonNullable<ReturnType<typeof nativeTurnServer>>;
 type Turn = { fileId: string; session: string; sender: boolean };
 type IceStats = {
@@ -37,6 +38,7 @@ export type TrustedDevice = { name: string; fingerprint: string };
 export type PairRequest = { peer: string; session: string; sas: string; fingerprint?: string; trustedName?: string; engine?: Paired };
 type NativeEvent = { session: string } & (
   | IceStats
+  | { kind: 'assisting' }
   | { kind: 'quic-stats'; rttMs: number; bytesSent: number; bytesReceived: number }
   | { kind: 'prepared'; id: string; reused: boolean }
   | { kind: 'window'; id: string; bytes: number }
@@ -89,6 +91,7 @@ class Link {
   readonly ready = new Promise<Result>(resolve => { this.resolve = resolve; });
   commands = Promise.resolve();
   tunnelPending = 0;
+  tunnelPrefix?: Uint8Array;
   timer?: number;
   trustTimer?: number;
   generation?: string;
@@ -99,6 +102,8 @@ class Link {
   turn?: Turn;
   retrying = false;
   started = false;
+  assist = false;
+  assisting = false;
   authenticating = false;
   confirmed = false;
   open = false;
@@ -211,7 +216,8 @@ export class NativeTransport {
 
   private support(peer: string) {
     if (!this.mesh) return;
-    return { ...this.mesh, room: ROOM_MODE === 'cloud' && !!this.hooks.roomSocket(peer) };
+    const room = ROOM_MODE === 'cloud' && !!this.hooks.roomSocket(peer);
+    return { ...this.mesh, room, assist: room };
   }
 
   plan(peer: string) {
@@ -227,16 +233,15 @@ export class NativeTransport {
     if (link) this.close(link, 'signaling');
   }
 
-  // TLS bytes use the service's existing directed binary frames, never the
-  // JSON signal or chat history. The session prefix distinguishes ordinary
-  // live file chunks and stale connections between the same two devices.
+  // Separate room TLS frames from the temporary EasyTier discovery channel.
+  // The helper tears down discovery before it opens the private file socket.
   receiveTunnel(peer: string, bytes: Uint8Array): boolean {
-    const link = this.links.room.get(peer);
-    if (!link?.started) return false;
-    const prefix = tunnelPrefix(link.session);
-    if (!prefix.every((v, i) => bytes[i] === v)) return false;
+    const link = bytes[2] === PUNCH_TUNNEL.charCodeAt(2) ? this.links.easytier.get(peer) : this.links.room.get(peer);
+    const prefix = link?.tunnelPrefix;
+    if (!link || !prefix || !prefix.every((v, i) => bytes[i] === v)) return false;
+    if (link.engine === 'easytier' && (link.authenticating || link.open)) return true;
     const body = bytes.subarray(prefix.length);
-    if (!body.length || body.length > TUNNEL_CHUNK || link.tunnelPending >= 512) {
+    if (!body.length || body.length > TUNNEL_CHUNK || link.tunnelPending >= (link.engine === 'room' ? 512 : 64)) {
       this.close(link, 'overloaded', true);
       return true;
     }
@@ -247,9 +252,10 @@ export class NativeTransport {
   }
 
   private sendTunnel(link: Link, payload: string): void {
+    if (link.engine === 'easytier' && (link.authenticating || link.open)) return;
     const socket = this.hooks.roomSocket(link.peer);
-    if (link.engine !== 'room' || !socket) return this.close(link, 'signaling');
-    const prefix = tunnelPrefix(link.session);
+    const prefix = link.tunnelPrefix;
+    if (!prefix || !socket) return this.close(link, 'signaling');
     const encrypted = atob(payload);
     const packet = new Uint8Array(prefix.length + encrypted.length);
     packet.set(prefix);
@@ -259,11 +265,12 @@ export class NativeTransport {
 
   private create(peer: string, engine: Engine, id = randomId(16)): Link {
     const link = new Link(peer, engine, id);
+    link.assist = (engine === 'easytier' || engine === 'quic') && !!this.remote.get(peer)?.assist && !!this.support(peer)?.assist;
     this.links[engine].set(peer, link);
     this.sessions.set(id, link);
     if (!this.scopes.has(peer)) this.scopes.set(peer, randomId(16));
     if (engine === 'rtc') this.hooks.onLinkState(peer, 'connecting');
-    else if (isMesh(engine)) link.timer = window.setTimeout(() => this.close(link, 'mesh-timeout', true), 20_000);
+    else if (isMesh(engine)) link.timer = window.setTimeout(() => this.close(link, 'mesh-timeout', true), link.assist ? 24_000 : 20_000);
     else link.timer = window.setTimeout(() => {
       if (link.open || link.authenticating) return;
       if (this.isOpen(peer, 'rtc')) this.close(link, 'pre-key-timeout', true);
@@ -287,6 +294,10 @@ export class NativeTransport {
 
   private start(link: Link, server?: TurnServer): void {
     link.started = true;
+    if (link.engine === 'room' || (link.engine === 'easytier' && link.assist)) {
+      const tag = link.engine === 'room' ? ROOM_TUNNEL : PUNCH_TUNNEL;
+      link.tunnelPrefix = new TextEncoder().encode(tag + link.session);
+    }
     const offer = link.turn ? link.turn.sender : this.self < link.peer;
     if (link.engine === 'rtc' && !link.turn) {
       if (offer) link.generation = link.session;
@@ -294,7 +305,7 @@ export class NativeTransport {
         () => !link.open && this.sessions.get(link.session) === link,
         (event, fields) => diagnostic(event, { ...fields, engine: 'native-rtc', peer: link.peer }));
     }
-    this.command(link, { op: 'open', engine: link.engine, offer, scope: this.scopes.get(link.peer),
+    this.command(link, { op: 'open', engine: link.engine, offer, scope: this.scopes.get(link.peer), assist: link.assist,
       turn: link.turn ? { fileId: link.turn.fileId, server } : undefined });
   }
 
@@ -326,6 +337,10 @@ export class NativeTransport {
     if (!link) return;
     const { peer, engine } = link;
     switch (event.kind) {
+      case 'assisting':
+        link.assisting = true;
+        diagnostic('native.punch', { peer, engine, elapsedMs: Math.round(performance.now() - link.since) });
+        break;
       case 'signal': {
         if (event.data.kind === 'tunnel') {
           this.sendTunnel(link, event.data.payload);
@@ -479,6 +494,7 @@ export class NativeTransport {
     this.hooks.onLinkState(link.peer, 'open');
     this.hooks.onLinkDetail?.(link.peer, {
       engine: isMesh(link.engine) ? link.engine : link.engine === 'rtc' ? 'native-rtc' : 'native-quic',
+      assisted: link.assisting,
       protocol: link.engine === 'room' ? 'TLS 1.3 / WebSocket'
         : isMesh(link.engine) ? 'TLS 1.3 / TCP' : link.engine === 'rtc' ? 'SCTP / DTLS / UDP' : 'QUIC / UDP',
       pairType: link.engine === 'tailscale' ? undefined : isEncryptedRelay(link.engine) ? 'relay' : 'direct', ...ice,
@@ -554,12 +570,13 @@ export class NativeTransport {
       if (signal.quic === true) this.quicPeers.add(peer);
       else this.quicPeers.delete(peer);
       if (this.mesh && typeof signal.tailscale === 'boolean') {
-        this.remote.set(peer, { tailscale: signal.tailscale, room: signal.room === true,
+        this.remote.set(peer, { tailscale: signal.tailscale, room: signal.room === true, assist: signal.assist === true && signal.room === true,
           prefer: isPreference(signal.prefer) ? signal.prefer : undefined });
       } else this.remote.delete(peer);
       diagnostic('native.routes', { peer, quic: this.advertisedQuic(peer), easytier: this.remote.has(peer),
         tailscale: !!(this.mesh?.tailscale && this.remote.get(peer)?.tailscale),
         encryptedRoom: !!(this.support(peer)?.room && this.remote.get(peer)?.room),
+        assist: !!(this.support(peer)?.assist && this.remote.get(peer)?.assist),
         akkio: this.mesh?.prefer === 'akkio' && this.remote.get(peer)?.prefer === 'akkio' });
       this.announce(peer);
       return;
