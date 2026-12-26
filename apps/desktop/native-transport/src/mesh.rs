@@ -25,7 +25,7 @@ struct Process {
 
 pub(super) struct Peer {
     id: String,
-    pub(super) room: bool,
+    pub(super) tunnel: bool,
     process: Arc<Process>,
 }
 
@@ -104,13 +104,13 @@ impl Mesh {
         sessions.insert(session.id.clone(), session.bus.clone());
         drop(sessions);
         let peer = Peer {
-            room: matches!(engine, Engine::Room),
+            tunnel: matches!(engine, Engine::Room) || session.assist,
             id: session.id.clone(),
             process,
         };
         let cfg = &session.host.config;
         peer.command(json!({
-            "op":"open", "engine":engine, "server":offer,
+            "op":"open", "engine":engine, "server":offer, "assist":session.assist,
             "options":{"stun":cfg.stun, "ports":cfg.ports, "bind":cfg.bind_address}
         }))?;
         Ok(peer)
@@ -159,6 +159,7 @@ fn read_frame(r: &mut impl Read, sessions: &Subscribers) -> io::Result<()> {
             let ev: Value = serde_json::from_slice(&data)?;
             match ev["kind"].as_str() {
                 Some("signal") => RtcEvent::Signal(ev["data"].clone()),
+                Some("path") if ev["stage"] == "assisting" => RtcEvent::Assisting,
                 Some("pair") => {
                     RtcEvent::Pair(ev["sas"].as_str().ok_or(io::ErrorKind::InvalidData)?.into())
                 }

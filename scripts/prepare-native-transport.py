@@ -100,6 +100,11 @@ def stage_notices(source, openssl):
         "For libdatachannel and its dependencies see THIRD_PARTY_NOTICES.md.\n", encoding="utf-8")
 
 
+def require_ice_timeout(header):
+    if b"np2p_external_create_with_ice_timeout" not in header:
+        raise SystemExit("NativeP2P SDK lacks silent ICE timeout support. Use the native_commit pinned in release.yml.")
+
+
 def stage_sdk(archive, expected, host):
     # Validate the digest supplied by the caller before reading any archive metadata.
     with archive.open("rb") as stream:
@@ -126,6 +131,8 @@ def stage_sdk(archive, expected, host):
             raise SystemExit("NativeP2P 0.4.1 or newer 0.4.x desktop SDK required for file preparation and verification events")
         if host not in platforms or sdk.get("platform") != platforms[host] or sdk.get("peer") != peer:
             raise SystemExit(f"NativeP2P SDK does not match Rust host {host}")
+        external = "include/nativep2p/external.h"
+        require_ice_timeout(package.read(external) if external in package.namelist() else b"")
         libraries = sdk["libraries"]
         pattern = r"lib/[\w-]+\.lib" if WINDOWS else r"lib/lib[\w-]+\.a"
         if (not libraries or len(libraries) != len(set(libraries))
@@ -165,6 +172,8 @@ def build_sdk(args):
     header = transfer.read_text(encoding="utf-8") if transfer.is_file() else ""
     if not all(api in header for api in required):
         raise SystemExit("--source requires NativeP2P 0.4.1+ with file preparation and verification events")
+    external = include / "external.h"
+    require_ice_timeout(external.read_bytes() if external.is_file() else b"")
     run(sys.executable, source / "scripts/prepare_webrtc.py", *([] if args.test else ["--sdk-only"]))
     extra = []
     if WINDOWS:

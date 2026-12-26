@@ -99,7 +99,11 @@ extern "C" {
     fn np2p_rtc_cleanup();
     fn np2p_identity_create() -> Handle;
     fn np2p_identity_destroy(identity: Handle);
-    fn np2p_external_create_with_identity(config: &ExternalConfig, identity: Handle) -> Handle;
+    fn np2p_external_create_with_ice_timeout(
+        config: &ExternalConfig,
+        identity: Handle,
+        no_response_seconds: c_int,
+    ) -> Handle;
     fn np2p_identity_public_key(engine: Handle, key: *mut u8) -> c_int;
     fn np2p_external_start(engine: Handle, key: *const u8) -> c_int;
     fn np2p_external_submit(engine: Handle, frame: *const u8, size: usize) -> c_int;
@@ -143,6 +147,7 @@ unsafe fn bytes<'a>(data: *const u8, n: usize) -> &'a [u8] {
 }
 
 pub enum RtcEvent {
+    Assisting,
     Pair(String),
     Confirm(bool),
     Signal(Value),
@@ -559,8 +564,11 @@ impl<'a> Quic<'a> {
             .get_or_init(Identity::new)
             .as_ref()
             .map_err(|e| *e)?;
+        // Yield only when both hosts advertised a second direct path and ICE
+        // has seen no authenticated traffic after finishing candidate exchange.
+        let no_response = if session.assist { 8 } else { 0 };
         let mut peer = Self {
-            engine: unsafe { np2p_external_create_with_identity(&cfg, identity.0) },
+            engine: unsafe { np2p_external_create_with_ice_timeout(&cfg, identity.0, no_response) },
             transfer: ptr::null_mut(),
             bus: &session.bus,
         };

@@ -109,7 +109,7 @@ impl Peer<'_> {
     fn signal(&self, data: Signal) -> Result<(), &'static str> {
         match (self, data) {
             (Self::Rtc(p), signal) => p.signal(signal),
-            (Self::Mesh(p), Signal::Tunnel { payload }) if p.room && payload.len() <= 27_308 => {
+            (Self::Mesh(p), Signal::Tunnel { payload }) if p.tunnel && payload.len() <= 27_308 => {
                 p.command(json!({"op":"tunnel", "payload":payload}))
             }
             (Self::Mesh(p), Signal::Mesh { hello }) => {
@@ -565,6 +565,7 @@ impl Channel<'_> {
     fn process(&mut self, msg: Message) -> Result<(), &'static str> {
         match msg {
             Message::Rtc(event) => match event {
+                RtcEvent::Assisting => self.session.emit(json!({"kind":"assisting"})),
                 RtcEvent::Pair(sas) => self.session.emit(json!({"kind":"pair", "sas":sas})),
                 RtcEvent::Confirm(accept) => {
                     if let Peer::Mesh(peer) = &self.peer {

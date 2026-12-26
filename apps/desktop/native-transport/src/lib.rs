@@ -118,6 +118,8 @@ pub enum Action {
         engine: Engine,
         offer: bool,
         turn: Option<Turn>,
+        #[serde(default)]
+        assist: bool,
     },
     Signal {
         session: String,
@@ -307,6 +309,7 @@ struct Session {
     start: Instant,
     probes: Option<StunDestinations>,
     mesh: Option<Arc<mesh::Mesh>>,
+    assist: bool,
     turn: Option<Turn>,
 }
 
@@ -474,6 +477,7 @@ impl Transport {
                 engine,
                 offer,
                 turn,
+                assist,
             } => {
                 if !valid_key(&session) || !valid_key(&scope) {
                     return Err("无效的会话标识".into());
@@ -529,6 +533,7 @@ impl Transport {
                     rx,
                     start: Instant::now(),
                     mesh: self.mesh.clone(),
+                    assist: assist && matches!(engine, Engine::Easytier | Engine::Quic),
                     probes: (matches!(engine, Engine::Rtc)
                         && turn.is_none()
                         && !self.host.config.stun.is_empty())
