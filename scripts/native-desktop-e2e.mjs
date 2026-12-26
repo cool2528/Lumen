@@ -674,10 +674,12 @@ async function checkEncryptedRoom() {
   const both = [sender.page, receiver.page];
   pages.push(...both);
   both.forEach(p => encryptedPages.add(p));
-  await sender.page.waitForFunction(() => window.nativeDiagnostics.some(d => d.name === 'native.routes' && d.quic));
+  await sender.page.waitForFunction(() => window.nativeDiagnostics.some(d => d.name === 'native.routes' && d.quic && d.assist));
   await choose(sender.page);
   await pair(sender.page, receiver.page, true);
+  const confirmedAt = Date.now();
   await Promise.all(both.map(p => p.getByRole('dialog').filter({hasText:'同意加密转发'}).waitFor({timeout:65000})));
+  console.log('✓ 无共同 UDP 地址族，确认直连后等待加密转发授权耗时 %d 毫秒', Date.now() - confirmedAt);
   assert.deepEqual(await sender.page.evaluate(() => window.announced), []);
   assert.deepEqual(await receiver.page.evaluate(() => window.meshOffers), ['easytier','room']);
   await pair(sender.page, receiver.page, false);
@@ -694,6 +696,13 @@ async function checkEncryptedRoom() {
     assert.ok(!await p.evaluate(() => window.leakedMesh));
   }
   await verifyNative(receiver.host, sources[1], sender.host.sent[0].id, 'room');
+  for (const page of both) {
+    const log = await page.evaluate(() => window.nativeDiagnostics);
+    assert.ok(log.some(d => d.name === 'transfer.complete' && d.engine === 'room' && d.route === 'relay'));
+    assert.ok(!log.some(d => d.name === 'native.punch' || d.assisted));
+  }
+  assert.ok(await sender.page.evaluate(() => window.nativeDiagnostics.some(d =>
+    d.name === 'transfer.route' && d.requestedMode === 'p2p' && d.engine === 'room' && d.route === 'relay')));
   sender.host.pauseOnSend = true;
   await choose(sender.page);
   const current = await fileCard(receiver.page, 'retry.bin', 'active');

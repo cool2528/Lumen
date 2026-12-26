@@ -1,7 +1,21 @@
 import type { Peer } from '@sendshuttle/shared';
-import { isMesh, type MeshEngine } from './mesh';
+import { isEncryptedRelay, isMesh, type MeshEngine } from './mesh';
 
 export type Route = 'rtc' | 'quic' | MeshEngine | 'webview' | 'turn' | 'native-turn' | 'live';
+
+// The file card carries the requested mode for protocol compatibility.
+// Diagnostics describe the path that actually carries each recipient's bytes.
+export function routeKind(engine: Route | 'relay') {
+  if (engine === 'turn' || engine === 'native-turn') return 'turn';
+  if (engine === 'tailscale') return 'tailnet';
+  if (engine === 'live' || engine === 'relay' || isEncryptedRelay(engine)) return 'relay';
+  return 'direct';
+}
+
+export function describeRoutes(engines: (Route | 'relay')[]) {
+  const kinds = new Set(engines.map(routeKind));
+  return { engine: [...new Set(engines)].join(','), route: kinds.size === 1 ? routeKind(engines[0]) : 'mixed' };
+}
 
 const phaseLabels = {
   queued: '正在排队',

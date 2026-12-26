@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileAudience } from '../packages/shared/src/index.ts';
 import { adjacentMapping } from '../apps/web/src/lib/iceMapping.ts';
 import { observeRtc } from '../apps/web/src/lib/diagnostics.ts';
-import { Delivery, phaseInfo, sampleRate } from '../apps/web/src/lib/delivery.ts';
+import { Delivery, describeRoutes, phaseInfo, sampleRate } from '../apps/web/src/lib/delivery.ts';
 import { meshPlan, meshSupport } from '../apps/web/src/lib/mesh.ts';
 import { nativeToken, releaseSource } from '../apps/web/src/lib/fileSource.ts';
 import { DIRECT_ACK, FLOW_WINDOW, TURN_ACK, TURN_WINDOW, FlowWindow } from '../apps/web/src/lib/flowWindow.ts';
@@ -14,6 +14,16 @@ import { NetworkMetrics } from '../apps/web/src/lib/networkMetrics.ts';
 import { invitationUrl, parseRoomTarget } from '../apps/web/src/lib/invitation.ts';
 import { RoomConnection } from '../apps/web/src/lib/roomConnection.ts';
 import { issueManagedTurn, turnProvider } from '../apps/worker/src/managedTurn.ts';
+
+test('文件诊断区分实际直连、加密转发和多人混合路径', () => {
+  assert.deepEqual(describeRoutes(['room']), { engine: 'room', route: 'relay' });
+  assert.deepEqual(describeRoutes(['easytier', 'easytier']), { engine: 'easytier', route: 'direct' });
+  assert.deepEqual(describeRoutes(['quic', 'room']), { engine: 'quic,room', route: 'mixed' });
+  assert.equal(describeRoutes(['webview', 'rtc']).route, 'direct');
+  assert.equal(describeRoutes(['akkio']).route, 'relay');
+  assert.equal(describeRoutes(['tailscale']).route, 'tailnet');
+  assert.equal(describeRoutes(['native-turn', 'turn']).route, 'turn');
+});
 
 test('只选择双方共同可用的应用内组网线路，时区仅决定备用顺序', () => {
   const local = { meshAvailable: true, nativeRtc: true, nativeMesh: 'auto', tailscaleAuthorized: true };

@@ -1,6 +1,6 @@
 import { encodeLiveFrame, randomId } from '@sendshuttle/shared';
 import { addressScope, diagnostic } from './diagnostics';
-import type { TransferPhase } from './delivery';
+import { routeKind, type TransferPhase } from './delivery';
 import { DESKTOP_CONNECTION, ROOM_MODE } from './env';
 import { nativeToken, type FileToken, type SendFile } from './fileSource';
 import { nativeCandidate, rtcPorts } from './rtcPorts';
@@ -110,6 +110,10 @@ class Link {
   current?: Task;
 
   constructor(readonly peer: string, readonly engine: Engine, public session: string) {}
+
+  get path() {
+    return { engine: this.engine, route: routeKind(this.turn ? 'native-turn' : this.engine), assisted: this.assisting || undefined };
+  }
 
   // A paused QUIC file can yield its slot to another file. Its last events
   // may already be in flight when pause arrives.
@@ -414,8 +418,7 @@ export class NativeTransport {
           this.hooks.onTurnState?.(link.turn.session, peer, true);
           link.timer = window.setTimeout(() => this.close(link, 'turn-idle'), 45_000);
         } else this.detail(link);
-        diagnostic('native.open', { peer, engine, elapsedMs: event.elapsedMs,
-          route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : isEncryptedRelay(engine) ? 'relay' : 'direct' });
+        diagnostic('native.open', { peer, ...link.path, elapsedMs: event.elapsedMs });
         break;
       case 'error':
         this.close(link, event.reason, true);
@@ -425,7 +428,7 @@ export class NativeTransport {
         link.pending.delete(event.meta.id);
         link.incoming.add(event.meta.id);
         this.hooks.onNativeStart(peer, event.meta, event.offset, link.turn ? 'turn' : 'p2p', link.turn ? 'native-turn' : engine);
-        diagnostic('transfer.start', { peer, engine, direction: 'in', transfer: event.meta.id,
+        diagnostic('transfer.start', { peer, ...link.path, direction: 'in', transfer: event.meta.id,
           bytes: event.meta.size, resumeOffset: event.offset });
         break;
       case 'phase': {
@@ -451,7 +454,7 @@ export class NativeTransport {
       case 'received':
         link.incoming.delete(event.meta.id);
         this.hooks.onIncomingDone(peer, event.meta, { onDisk: true, diskToken: event.token });
-        diagnostic('transfer.complete', { peer, engine, transfer: event.meta.id, direction: 'in', bytes: event.meta.size });
+        diagnostic('transfer.complete', { peer, ...link.path, transfer: event.meta.id, direction: 'in', bytes: event.meta.size });
         if (link.turn) link.timer = window.setTimeout(() => this.close(link, 'turn-ended'), 5000);
         break;
       case 'sent': {
@@ -459,7 +462,7 @@ export class NativeTransport {
         if (task?.id !== event.id || task.attempt !== event.attempt) break;
         link.remove(task);
         task.progress(task.file.size, task.file.size);
-        diagnostic('transfer.complete', { peer, engine, transfer: event.id, direction: 'out', bytes: task.file.size });
+        diagnostic('transfer.complete', { peer, ...link.path, transfer: event.id, direction: 'out', bytes: task.file.size });
         this.pump(link);
         break;
       }
@@ -711,7 +714,7 @@ export class NativeTransport {
       // 暂存完成前暂停又恢复，会有两个回调等待同一个令牌。
       if (link.current !== task || task.started || !link.open) return;
       const meta = { id, name: file.name.slice(0, 180), size: file.size, mime: file.type || 'application/octet-stream' };
-      diagnostic('transfer.start', { peer: link.peer, engine: link.engine, transfer: id, direction: 'out', bytes: file.size });
+      diagnostic('transfer.start', { peer: link.peer, ...link.path, transfer: id, direction: 'out', bytes: file.size });
       task.started = true;
       this.command(link, { op: 'send', token, meta, attempt });
       if (task.paused) this.command(link, { op: 'pause', id, paused: true });
@@ -824,8 +827,7 @@ export class NativeTransport {
       if (other?.open) this.detail(other);
       else this.hooks.onLinkState(peer, 'closed');
     }
-    diagnostic('native.close', { peer, engine, reason, elapsedMs: Math.round(performance.now() - link.since),
-      route: link.turn ? 'turn' : engine === 'tailscale' ? 'tailnet' : isEncryptedRelay(engine) ? 'relay' : 'direct' });
+    diagnostic('native.close', { peer, ...link.path, reason, elapsedMs: Math.round(performance.now() - link.since) });
   }
 
   destroy(peer: string): void {

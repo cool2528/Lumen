@@ -28,7 +28,7 @@ import { RtcManager, rtcSupported, type IncomingMeta, type IncomingWriter, type 
 import { NativeTransport, desktopEngineEnabled, type PairRequest } from './nativeTransport';
 import { isMesh, type MeshEngine } from './mesh';
 import { releaseSource, smallWebFile, type SendFile } from './fileSource';
-import { Delivery, sampleRate, type Rate, type Recipient, type Route, type TransferPhase } from './delivery';
+import { Delivery, describeRoutes, sampleRate, type Rate, type Recipient, type Route, type TransferPhase } from './delivery';
 import { NetworkMetrics } from './networkMetrics';
 import { nativeTurnServer } from './turn';
 import { downloadFile, uploadFile } from './relay';
@@ -39,6 +39,7 @@ type RoomSignal = SignalData | { kind: 'file-cancel'; fileId: string };
 type IncomingCard = {
   peer: string;
   meta: IncomingMeta;
+  route?: Route;
   announced?: boolean;
   terminal?: 'cancelled' | 'done';
 };
@@ -250,6 +251,7 @@ export function useSendShuttle() {
     if (card.terminal === 'cancelled') throw new Error('对方已取消发送');
     // 本机拒绝只针对这一次尝试。交给 onIncomingError 清除标记，允许对方重试。
     if (cancelledIds.current.has(meta.id)) throw new Error('对方已取消接收');
+    card.route = mode === 'p2p' ? 'webview' : mode;
     addTransfer({
       id: meta.id,
       name: meta.name,
@@ -257,7 +259,7 @@ export function useSendShuttle() {
       mime: meta.mime,
       dir: 'in',
       peer: from,
-      route: mode === 'p2p' ? 'webview' : mode,
+      route: card.route,
       progress: 0,
       status: 'active',
       mode,
@@ -845,6 +847,7 @@ export function useSendShuttle() {
         onNativeStart: (from, meta, offset, mode, route) => {
           const card = trackIncoming(from, meta);
           if (!card || card.terminal || cancelledIds.current.has(meta.id)) return native.cancelIncoming(from, meta.id, route);
+          card.route = route;
           const display = card.meta;
           addTransfer({
             id: meta.id, peer: from, name: display.name, mime: display.mime, size: meta.size,
@@ -1118,7 +1121,9 @@ export function useSendShuttle() {
       const currentIds = new Set(peersRef.current.filter(p => p.id !== meRef.current?.id).map(p => p.id));
       reachable = reachable.filter(id => currentIds.has(id));
       if (mode !== 'relay' && targets.length > 0 && reachable.length === targets.length) {
-        diagnostic('transfer.route', { transfer: fileId, mode, peers: targets.length, reachable: reachable.length });
+        const selected = reachable.map((id): Route => routes.get(id) ?? (mode === 'turn' ? 'turn' : 'live'));
+        diagnostic('transfer.route', { transfer: fileId, requestedMode: mode, ...describeRoutes(selected),
+          peers: targets.length, reachable: reachable.length });
         if (!delivery.announced) {
           const sent = sendRaw({
             t: 'chat', kind: 'file', text: '', to: reachable,
@@ -1132,7 +1137,7 @@ export function useSendShuttle() {
           }
           delivery.announced = true;
         }
-        for (const id of reachable) delivery.routes.set(id, routes.get(id) ?? (mode === 'turn' ? 'turn' : 'live'));
+        reachable.forEach((id, i) => delivery.routes.set(id, selected[i]));
         patchTransfer(fileId, { progress: delivery.fraction, recipients: delivery.snapshot(), status: 'active', mode });
         const remaining = new Set(reachable);
         let failure = '';
@@ -1202,7 +1207,7 @@ export function useSendShuttle() {
       }
 
       /* 3. 服务端中转 */
-      diagnostic('transfer.route', { transfer: fileId, mode: 'relay' });
+      diagnostic('transfer.route', { transfer: fileId, requestedMode: 'relay', ...describeRoutes(['relay']) });
       addTransfer({
         id: fileId, name: file.name, size: file.size, mime,
         dir: 'out', progress: 0, status: 'active', mode: 'relay', ts: Date.now(),
@@ -1323,7 +1328,9 @@ export function useSendShuttle() {
         return false;
       } else {
         update({ status: 'done', progress: 1, path: savedPath });
-        diagnostic('transfer.saved', { transfer: file.id, mode: file.mode, bytes: file.size });
+        const engine = incomingMeta.current.get(file.id)?.route ?? (file.mode === 'relay' ? 'relay' : undefined);
+        diagnostic('transfer.saved', { transfer: file.id, requestedMode: file.mode,
+          ...(engine && describeRoutes([engine])), bytes: file.size });
         return true;
       }
     } catch (err) {
